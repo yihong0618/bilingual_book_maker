@@ -7,17 +7,20 @@ import pickle
 import posixpath
 import re
 import shlex
+import stat
 import string
 import sys
 import time
+import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import copy, deepcopy
 from hashlib import sha256
 from pathlib import Path
-import traceback
 from threading import Lock
 from urllib.parse import quote
+from uuid import uuid4
 
 from bs4 import BeautifulSoup as bs
 from bs4 import Tag
@@ -238,6 +241,34 @@ def check_file_filters_against(book, only_filelist, exclude_filelist):
         lines.append(f"  the book's documents: {', '.join(documents)}")
         print("\n".join(lines))
         raise SystemExit(1)
+
+
+@contextmanager
+def _replacement_for(destination):
+    """Commit a unique sibling after all writes, retaining output permissions."""
+    destination = Path(destination)
+    try:
+        mode = stat.S_IMODE(destination.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
+    candidate = destination.with_name(f".{uuid4().hex}.tmp")
+    fd = os.open(
+        candidate,
+        os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+        mode if mode is not None else 0o666,
+    )
+    try:
+        os.close(fd)
+        yield candidate
+        if mode is not None:
+            candidate.chmod(mode)
+        os.replace(candidate, destination)
+    finally:
+        candidate.unlink(missing_ok=True)
+
+
+class _BookWriteError(Exception):
+    pass
 
 
 class EPUBBookLoader(BaseBookLoader):
@@ -933,18 +964,26 @@ class EPUBBookLoader(BaseBookLoader):
             )
 
     def _write_book(self, path, book):
-        """Write one epub, credited and with its fonts as the source had them.
-
-        The three steps always travel together, and the order matters: the
-        credit is stamped into the book before it is serialized, and the
-        obfuscation is put back on the bytes afterwards. `_stamp_disclosure`
-        is idempotent, so a book written twice is credited once.
-        """
+        """Publish only the finished archive, including its font declaration."""
         if self._dry_run:
             return
-        self._stamp_disclosure(book)
-        epub.write_epub(path, book, {})
-        self._reobfuscate_written(path)
+        stage = "write EPUB"
+        try:
+            with _replacement_for(path) as candidate:
+                self._stamp_disclosure(book)
+                with warnings.catch_warnings():
+                    # EbookLib warns even when we opt into raising the error.
+                    warnings.filterwarnings(
+                        "ignore",
+                        message="In the future throwing exceptions while writing will be default behavior.",
+                    )
+                    if not epub.write_epub(candidate, book, {"raise_exceptions": True}):
+                        raise OSError("EbookLib reported an unsuccessful write")
+                stage = "restore EPUB font obfuscation"
+                self._reobfuscate_written(candidate)
+                stage = "replace EPUB"
+        except Exception as exc:
+            raise _BookWriteError(f"Could not {stage} for {path}: {exc}") from exc
 
     def announce_saved_book(self, path):
         if not self._dry_run:
@@ -3166,6 +3205,7 @@ class EPUBBookLoader(BaseBookLoader):
             fixstart,
             fixend,
         )
+        self._stop_on_fatal_translation()
         self._write_book(f"{name_fix}", new_book)
         # --retranslate leaves by `exit(0)` right after this, so this is the
         # end of that run and the file it produced.
@@ -3889,8 +3929,7 @@ class EPUBBookLoader(BaseBookLoader):
                 print(PARALLEL_SET_ASIDE)
                 self.set_parallel_workers(1)
             if queue.mode == queue.COLLECT:
-                if not self._collect_message_batch(queue):
-                    return
+                self._collect_message_batch(queue)
         self._make_bilingual_book()
 
     def _collect_message_batch(self, queue):
@@ -3902,8 +3941,7 @@ class EPUBBookLoader(BaseBookLoader):
         and the copy writes no progress, recovery book or book
         (`_dry_run`). What it shares on purpose is the translator (and so
         the queue) and the classifier, whose verdicts reach the real pass
-        through the saved plan file. Returns False when the walk stopped on
-        a fatal error and nothing should be submitted.
+        through the saved plan file. A failed walk exits before submission.
         """
         memo = {id(self._progress_lock): self._progress_lock}
         for shared in (self.translate_model, self.classify_translator):
@@ -3926,8 +3964,6 @@ class EPUBBookLoader(BaseBookLoader):
         if self.plan_mode and not twin.plan_mode:
             self._give_up_plan()
         del twin
-        if self.translate_model._fatal_error_detected:
-            return False
         print(f"--batch-api: {len(queue.pending)} new request(s) for this book")
         self.translate_model.run_batch()
         good, bad = queue.summary()
@@ -3936,7 +3972,26 @@ class EPUBBookLoader(BaseBookLoader):
                 f"[yellow]--batch-api: {bad} request(s) came back without a "
                 f"usable translation; they are sent live now[/yellow]"
             )
-        return True
+
+    def _abort_book(self, message):
+        # Before planning (or with no new completed slots) an existing
+        # checkpoint is already the best recovery point. Do not replace it
+        # with an empty prefix from a failed run.
+        if len(self.p_to_save) > self._last_saved_progress or not os.path.exists(
+            self.bin_path
+        ):
+            try:
+                self._save_progress()
+            except Exception as exc:
+                message = f"{message}; could not save progress: {exc}"
+        builtins.print(" ".join(message.splitlines()), file=sys.stderr)
+        raise SystemExit(1)
+
+    def _stop_on_fatal_translation(self):
+        if self.translate_model._fatal_error_detected:
+            self._abort_book(
+                "Fatal translation error detected. Aborting book creation."
+            )
 
     def _make_bilingual_book(self):
         # Before the plan is built and before anything is translated: a
@@ -3955,12 +4010,7 @@ class EPUBBookLoader(BaseBookLoader):
             language=self.language_tag,
         )
 
-        # Check for fatal errors before starting
-        if self.translate_model._fatal_error_detected:
-            print(
-                "[bold red]Fatal translation error detected. Aborting book creation.[/bold red]"
-            )
-            return
+        self._stop_on_fatal_translation()
 
         # Before plan mode, not behind it: the budget is pinned for grouped
         # and ungrouped session runs alike, so a run that never enters plan
@@ -4082,11 +4132,7 @@ class EPUBBookLoader(BaseBookLoader):
                     for future in as_completed(future_to_item):
                         # Check for fatal error
                         if self.translate_model._fatal_error_detected:
-                            print(
-                                "[bold red]Fatal translation error detected. Stopping book creation.[/bold red]"
-                            )
-                            chapter_pbar.close()
-                            return
+                            break
 
                         item = future_to_item[future]
                         try:
@@ -4111,6 +4157,9 @@ class EPUBBookLoader(BaseBookLoader):
                             chapter_pbar.update(1)
 
                 chapter_pbar.close()
+                # The executor has joined: no worker can add to progress
+                # after we checkpoint the completed prefix.
+                self._stop_on_fatal_translation()
                 self._print_usage()
                 if failed_chapters:
                     # fail loud: a partial book must not masquerade as done
@@ -4135,10 +4184,7 @@ class EPUBBookLoader(BaseBookLoader):
                     item = chapter_plan.item
                     # Check for fatal error before processing each item
                     if self.translate_model._fatal_error_detected:
-                        print(
-                            "[bold red]Fatal translation error detected. Stopping book creation.[/bold red]"
-                        )
-                        return
+                        break
 
                     index = self.process_item(
                         item,
@@ -4150,24 +4196,14 @@ class EPUBBookLoader(BaseBookLoader):
                         chapter_plan=chapter_plan,
                     )
 
-                    # Check for fatal error after processing
-                    if self.translate_model._fatal_error_detected:
-                        print(
-                            "[bold red]Fatal translation error detected. Aborting book creation.[/bold red]"
-                        )
-                        pbar.close()
-                        return
-
                 # Close progress bar
                 pbar.close()
+                self._stop_on_fatal_translation()
                 self._print_usage()
-
-                if self.accumulated_num > 1:
-                    name, _ = os.path.splitext(self.epub_name)
-                    self._write_book(f"{name}_bilingual.epub", new_book)
             name, _ = os.path.splitext(self.epub_name)
             if self.batch_flag:
                 self.translate_model.batch()
+                self._stop_on_fatal_translation()
             else:
                 self._write_book(f"{name}_bilingual.epub", new_book)
                 self.announce_saved_book(f"{name}_bilingual.epub")
@@ -4179,41 +4215,19 @@ class EPUBBookLoader(BaseBookLoader):
             # run is exactly as resumable as an unbatched one.
             if self.accumulated_num == 1 or self.plan_mode:
                 print("you can resume it next time")
-                self._save_progress()
-                self._save_temp_book()
+                try:
+                    self._save_progress()
+                    self._save_temp_book()
+                except Exception as exc:
+                    builtins.print(f"Interrupt recovery failed: {exc}", file=sys.stderr)
             # A halted run has no finished book. 0 told every caller — a
             # script, a shell, an agent — that it did, and the shell's own
             # code for a process killed by SIGINT is 130.
             sys.exit(130)
-        except Exception as e:
-            # Handle connection errors gracefully
-            error_msg = str(e)
-            if getattr(e, "user_facing", False):
-                # The message is the whole explanation — a traceback on top
-                # of it only buries what the reader needs.
-                print(f"[bold red]{escape(error_msg)}[/bold red]")
-            elif "Connection" in error_msg or "connection" in error_msg:
-                print(
-                    f"[bold red]Translation failed: Connection error - {error_msg}[/bold red]"
-                )
-                print("Please check your network connection or API server status.")
-            else:
-                traceback.print_exc()
-            if self.accumulated_num == 1 or self.plan_mode:
-                print("Saving progress...")
-                try:
-                    self._save_progress()
-                    self._save_temp_book()
-                except Exception:
-                    # `_save_temp_book` re-raises so a failed recovery book is
-                    # never silent, but here it is already reported and the
-                    # run's own failure is the one that owes the caller an
-                    # exit code — letting it escape would lose the sys.exit
-                    # below and report the wrong cause.
-                    traceback.print_exc()
-            # the run failed and there is no output book; exiting 0 would
-            # tell every caller the opposite
-            sys.exit(1)
+        except _BookWriteError as exc:
+            self._abort_book(str(exc))
+        except Exception as exc:
+            self._abort_book(f"Translation failed: {exc}")
 
     def load_state(self):
         try:

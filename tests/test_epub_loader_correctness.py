@@ -573,6 +573,58 @@ def test_epub_sequential_translation_failure_exits_nonzero(tmp_path, monkeypatch
     assert exc.value.code != 0
 
 
+@pytest.mark.parametrize("signal", ["flag", "exception"])
+def test_fatal_translation_only_checkpoints_completed_work(
+    tmp_path, monkeypatch, capsys, signal
+):
+    class StopAfterOne(RecordingModel):
+        def translate(self, text):
+            if self.calls:
+                if signal == "exception":
+                    raise RuntimeError("translator stopped")
+                self._fatal_error_detected = True
+                return self.TRANSLATION_ERROR_MARKER
+            return super().translate(text)
+
+    chapters = [("chapter.xhtml", ["one", "two"])]
+    loader, output = _make_loader(tmp_path, monkeypatch, chapters, model=StopAfterOne)
+    loader.quiet = True
+    with pytest.raises(SystemExit) as stopped:
+        loader.make_bilingual_book()
+
+    assert stopped.value.code == 1
+    assert not output.exists()
+    assert not output.with_name("book_bilingual_temp.epub").exists()
+    assert "Bilingual book saved:" not in capsys.readouterr().out
+    resumed, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
+    assert resumed.p_to_save == ["<T>one</T>"]
+
+
+def test_accumulated_sequential_run_writes_and_announces_once(
+    tmp_path, monkeypatch, capsys
+):
+    loader, output = _make_loader(
+        tmp_path, monkeypatch, [("chapter.xhtml", ["one", "two"])]
+    )
+    loader.accumulated_num = 200
+    writes = []
+    write_epub = epub.write_epub
+
+    def count_write(path, book, options):
+        writes.append(path)
+        return write_epub(path, book, options)
+
+    monkeypatch.setattr(epub, "write_epub", count_write)
+    loader.make_bilingual_book()
+
+    assert len(writes) == 1
+    assert (
+        capsys.readouterr().out.splitlines().count(f"Bilingual book saved: {output}")
+        == 1
+    )
+    assert "&lt;T&gt;two&lt;/T&gt;" in _document_texts(output)["chapter.xhtml"]
+
+
 def test_epub_parallel_checkpoint_order_is_deterministic(tmp_path, monkeypatch):
     OrderedCompletionModel.a_started.clear()
     OrderedCompletionModel.b_finished.clear()

@@ -12,8 +12,10 @@ pass on any key it computed, right or wrong.
 """
 
 import hashlib
+import os
 import re
 import zipfile
+from pathlib import Path
 
 import pytest
 from ebooklib import epub
@@ -406,6 +408,80 @@ def test_re_obfuscating_nothing_leaves_the_file_untouched(tmp_path):
 
     assert path.read_bytes() == before
     assert path.stat().st_ino == inode, "the archive was rewritten anyway"
+
+
+@pytest.mark.parametrize("retranslate", [False, True], ids=["new-run", "retranslate"])
+@pytest.mark.parametrize("stage", ["writer", "fonts", "replace"])
+def test_failed_publication_preserves_the_finished_edition(
+    tmp_path, monkeypatch, capsys, retranslate, stage
+):
+    monkeypatch.chdir(tmp_path)
+    path = _write_source(tmp_path / "book.epub", LONG_FONT, IDPF_ALGORITHM)
+    first = _load(path)
+    first.quiet = True
+    first.make_bilingual_book()
+    output = tmp_path / "book_bilingual.epub"
+    loader = _load(path)
+    loader.quiet = True
+    if retranslate:
+        output = output.rename(tmp_path / "finished.epub")
+        loader.retranslate = [str(output), "chapter.xhtml", "Body text", "Body text"]
+
+    before = output.read_bytes()
+    files = set(tmp_path.iterdir())
+    capsys.readouterr()
+    reason = f"injected {stage} failure"
+    if stage == "writer":
+        # EbookLib has already opened and partially populated the ZIP. Its
+        # default is to swallow this OSError and return False.
+        def fail_writing(writer):
+            writer.out.close()
+            raise OSError(reason)
+
+        monkeypatch.setattr(epub.EpubWriter, "_write_items", fail_writing)
+    elif stage == "fonts":
+
+        def fail_declaration(members):
+            raise ValueError(reason)
+
+        monkeypatch.setattr(
+            "book_maker.loader.font_obfuscation.build_encryption_xml", fail_declaration
+        )
+    else:
+        replace = os.replace
+
+        def fail_replace(src, dst):
+            if Path(dst) == output:
+                raise OSError(reason)
+            replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", fail_replace)
+
+    with pytest.raises(SystemExit) as stopped:
+        loader.make_bilingual_book()
+
+    assert stopped.value.code == 1
+    assert output.read_bytes() == before
+    assert set(tmp_path.iterdir()) == files  # no candidate or recovery book
+    loader.load_state()
+    assert loader.p_to_save
+    captured = capsys.readouterr()
+    assert "Bilingual book saved:" not in captured.out + captured.err
+    assert "Traceback" not in captured.out + captured.err
+    errors = [
+        line for line in (captured.out + captured.err).splitlines() if reason in line
+    ]
+    assert len(errors) == 1 and str(output) in errors[0]
+
+
+def test_a_required_font_cannot_be_silently_skipped(tmp_path):
+    path = _write_source(tmp_path / "book.epub", LONG_FONT, IDPF_ALGORITHM)
+    loader = _load(path)
+    loader.origin_book.items.remove(loader.origin_book.get_item_with_id("font"))
+    with pytest.raises(SystemExit) as stopped:
+        loader.make_bilingual_book()
+    assert stopped.value.code == 1
+    assert not (tmp_path / "book_bilingual.epub").exists()
 
 
 # ebooklib stamps dcterms:modified from the wall clock to the second, so two

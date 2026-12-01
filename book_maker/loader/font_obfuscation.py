@@ -32,6 +32,7 @@ import posixpath
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
+from pathlib import Path
 from xml.sax.saxutils import escape
 from urllib.parse import quote, unquote
 
@@ -289,10 +290,7 @@ def reobfuscate_written_epub(path, fonts):
 
     identifier = read_package(path).unique_identifier
     if not identifier:
-        # Nothing to derive a key from. Leaving the fonts plain is worse
-        # than the alternative only in theory: a package with no usable
-        # unique-identifier is broken in ways this cannot repair.
-        return []
+        raise ValueError("written package has no identifier for font obfuscation")
 
     opf_dir = _written_opf_dir(path)
     plan = {}
@@ -303,22 +301,20 @@ def reobfuscate_written_epub(path, fonts):
         elif font.algorithm == ADOBE_ALGORITHM:
             key, window = _adobe_key(identifier), ADOBE_WINDOW
         else:
-            continue
-        if key is not None:
-            plan[member] = (key, window, font.algorithm)
-
-    if not plan:
-        return []
+            raise ValueError(f"unknown obfuscation algorithm for {member}")
+        if key is None:
+            raise ValueError(f"cannot derive the obfuscation key for {member}")
+        plan[member] = (key, window, font.algorithm)
 
     temp_path = f"{path}.reobfuscating"
     try:
         with zipfile.ZipFile(path) as source:
-            present = set(source.namelist())
-            declared = [
-                (member, plan[member][2]) for member in plan if member in present
-            ]
-            if not declared:
-                return []
+            missing = plan.keys() - source.namelist()
+            if missing:
+                raise ValueError(
+                    f"font missing from written archive: {', '.join(sorted(missing))}"
+                )
+            declared = [(member, plan[member][2]) for member in plan]
             with zipfile.ZipFile(temp_path, "w") as target:
                 for info in source.infolist():
                     if info.filename == ENCRYPTION_PATH:
@@ -333,8 +329,6 @@ def reobfuscate_written_epub(path, fonts):
                     target.writestr(info, data)
                 target.writestr(ENCRYPTION_PATH, build_encryption_xml(declared))
         os.replace(temp_path, path)
-    except Exception:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        raise
+    finally:
+        Path(temp_path).unlink(missing_ok=True)
     return [member for member, _ in declared]
