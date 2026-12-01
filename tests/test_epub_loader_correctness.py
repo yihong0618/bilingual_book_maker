@@ -596,8 +596,93 @@ def test_fatal_translation_only_checkpoints_completed_work(
 
     assert stopped.value.code == 1
     assert not output.exists()
-    assert not output.with_name("book_bilingual_temp.epub").exists()
+    # A fatal flag stops with the checkpoint alone; an exception also
+    # leaves the recovery EPUB, as error recovery always has.
+    recovery = output.with_name("book_bilingual_temp.epub")
+    assert recovery.exists() == (signal == "exception")
     assert "Bilingual book saved:" not in capsys.readouterr().out
+    resumed, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
+    assert resumed.p_to_save == ["<T>one</T>"]
+
+
+class UserFacingError(Exception):
+    user_facing = True
+
+
+@pytest.mark.parametrize("kind", ["unexpected", "user-facing", "connection"])
+def test_a_translation_exception_is_reported_by_kind_and_recovered(
+    tmp_path, monkeypatch, capsys, kind
+):
+    raised = {
+        "unexpected": RuntimeError("translator stopped"),
+        "user-facing": UserFacingError("Set the API key and run again"),
+        "connection": RuntimeError("Connection refused by the server"),
+    }[kind]
+
+    class StopAfterOne(RecordingModel):
+        def translate(self, text):
+            if self.calls:
+                raise raised
+            return super().translate(text)
+
+    monkeypatch.setenv("COLUMNS", "1000")  # one physical line per message
+    chapters = [("chapter.xhtml", ["one", "two"])]
+    loader, output = _make_loader(tmp_path, monkeypatch, chapters, model=StopAfterOne)
+    loader.quiet = True
+    with pytest.raises(SystemExit) as stopped:
+        loader.make_bilingual_book()
+
+    assert stopped.value.code == 1
+    captured = capsys.readouterr()
+    lines = captured.out.splitlines()
+    if kind == "unexpected":
+        assert "Traceback (most recent call last):" in captured.err
+        assert "RuntimeError: translator stopped" in captured.err
+    else:
+        assert "Traceback" not in captured.out + captured.err
+    if kind == "user-facing":
+        assert "Set the API key and run again" in lines
+    if kind == "connection":
+        assert (
+            "Translation failed: Connection error - Connection refused by the server"
+            in lines
+        )
+        assert "Please check your network connection or API server status." in lines
+    assert lines.count("Saving progress...") == 1
+    assert not output.exists()
+    recovery = _document_texts(output.with_name("book_bilingual_temp.epub"))
+    assert "&lt;T&gt;one&lt;/T&gt;" in recovery["chapter.xhtml"]
+    resumed, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
+    assert resumed.p_to_save == ["<T>one</T>"]
+
+
+def test_a_failed_recovery_book_is_reported_and_the_run_still_exits_1(
+    tmp_path, monkeypatch, capsys
+):
+    class StopAfterOne(RecordingModel):
+        def translate(self, text):
+            if self.calls:
+                raise RuntimeError("translator stopped")
+            return super().translate(text)
+
+    chapters = [("chapter.xhtml", ["one", "two"])]
+    loader, output = _make_loader(tmp_path, monkeypatch, chapters, model=StopAfterOne)
+    loader.quiet = True
+
+    def fail_write(path, book, options):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(epub, "write_epub", fail_write)
+    with pytest.raises(SystemExit) as stopped:
+        loader.make_bilingual_book()
+
+    assert stopped.value.code == 1
+    err = capsys.readouterr().err
+    # both tracebacks: the run's own failure, then the recovery book's
+    assert "RuntimeError: translator stopped" in err
+    assert "OSError: disk full" in err
+    assert not output.with_name("book_bilingual_temp.epub").exists()
+    assert not list(tmp_path.glob(".*.tmp")), "a write candidate was left behind"
     resumed, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
     assert resumed.p_to_save == ["<T>one</T>"]
 

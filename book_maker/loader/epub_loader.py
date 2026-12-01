@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import copy, deepcopy
 from hashlib import sha256
 from pathlib import Path
+import traceback
 from threading import Lock
 from urllib.parse import quote
 from uuid import uuid4
@@ -4246,8 +4247,35 @@ class EPUBBookLoader(BaseBookLoader):
             # Do not retry the save while handling its own failure.
             builtins.print(str(exc), file=sys.stderr)
             raise SystemExit(1)
-        except Exception as exc:
-            self._abort_book(f"Translation failed: {exc}")
+        except Exception as e:
+            # Handle connection errors gracefully
+            error_msg = str(e)
+            if getattr(e, "user_facing", False):
+                # The message is the whole explanation — a traceback on top
+                # of it only buries what the reader needs.
+                print(f"[bold red]{escape(error_msg)}[/bold red]")
+            elif "Connection" in error_msg or "connection" in error_msg:
+                print(
+                    f"[bold red]Translation failed: Connection error - {error_msg}[/bold red]"
+                )
+                print("Please check your network connection or API server status.")
+            else:
+                traceback.print_exc()
+            if self._failure_keeps_progress():
+                print("Saving progress...")
+                try:
+                    self._save_progress()
+                    self._save_temp_book()
+                except Exception:
+                    # `_save_temp_book` re-raises so a failed recovery book is
+                    # never silent, but here it is already reported and the
+                    # run's own failure is the one that owes the caller an
+                    # exit code — letting it escape would lose the sys.exit
+                    # below and report the wrong cause.
+                    traceback.print_exc()
+            # the run failed and there is no output book; exiting 0 would
+            # tell every caller the opposite
+            sys.exit(1)
 
     def load_state(self):
         try:
