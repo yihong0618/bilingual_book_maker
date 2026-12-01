@@ -9,6 +9,8 @@ Two questions, both answered before anything is paid for or published:
 * Does it contain a structure this pipeline does not carry end to end? Those
   are named and refused here, where the answer is "normalize the source",
   instead of being translated as prose or dropped on the way to the EPUB.
+  The export asks the same of the bilingual file, where a translation can
+  have made one; its refusal names the line to edit (`place_problems`).
 
 Pandoc's own reader decides what the document *is*; this module only walks
 the tree it returns. Three forms are checked on the raw text instead, because
@@ -73,9 +75,18 @@ CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 class Problem:
     kind: str
     location: str
+    # The 1-based line of the Markdown the problem is on, when that is known:
+    # a raw-text check's own line, or the line its block starts on once
+    # `place_problems` has found it. None otherwise.
+    line: int = None
 
     def __str__(self):
         return UNSUPPORTED_STRUCTURE.format(kind=self.kind, location=self.location)
+
+    @property
+    def where(self):
+        """`line N` when the line is known, else the location as found."""
+        return f"line {self.line}" if self.line else self.location
 
 
 @dataclass
@@ -218,6 +229,10 @@ class _Walker:
         self.depth = 0
         self.seen_ids = set()
         self.pending_anchors = []
+        # The line the counted block being walked starts on, and its entry
+        # in the lines `place_problems` found; None when not known.
+        self.block_line = None
+        self.node = None
 
     # -- locations ----------------------------------------------------
     def location(self):
@@ -225,8 +240,10 @@ class _Walker:
             return f'block {self.block_index} under heading "{self.heading}"'
         return f"block {self.block_index}"
 
-    def problem(self, kind, location=None):
-        self.report.problems.append(Problem(kind, location or self.location()))
+    def problem(self, kind, location=None, line=None):
+        if not location:
+            location, line = self.location(), self.block_line
+        self.report.problems.append(Problem(kind, location, line))
 
     def preserve(self, kind):
         self.report.preserved[kind] = self.report.preserved.get(kind, 0) + 1
@@ -235,26 +252,38 @@ class _Walker:
     def scan_raw(self, text):
         for match, line in _with_lines(text, CONTROL_CHARACTER):
             self.problem(
-                f"control character U+{ord(match.group()):04X}", f"line {line}"
+                f"control character U+{ord(match.group()):04X}", f"line {line}", line
             )
         text = blank_out_code(text)
         for match, line in _with_lines(text, REFERENCE_IMAGE):
-            self.problem("reference-style image", f"line {line}")
+            self.problem("reference-style image", f"line {line}", line)
         for match, line in _with_lines(text, HTML_IMAGE):
-            self.problem("HTML image", f"line {line}")
+            self.problem("HTML image", f"line {line}", line)
 
     # -- blocks -------------------------------------------------------
-    def blocks(self, blocks, top=True):
+    def blocks(self, blocks, top=True, lines=None):
+        """Walk a list of blocks; `top` counts each as a block of its own.
+
+        `lines` runs beside a counted list: each block's `_Line`, or None
+        where its line is not known. A block that is not counted (a list
+        item's paragraph) keeps the line of the counted block it is in.
+        """
         # `depth` is how deeply nested this list is; only the outermost one
         # holds the headings the Markdown loader also treats as headings.
         self.depth += 0 if top else 1
+        outer = self.block_line, self.node
         try:
-            for block in blocks:
+            for index, block in enumerate(blocks):
                 if top:
                     self.block_index += 1
+                    self.node = lines[index] if lines else None
+                    self.block_line = self.node.line if self.node else None
+                else:
+                    self.node = None
                 self.block(block)
         finally:
             self.depth -= 0 if top else 1
+            self.block_line, self.node = outer
 
     def block(self, block):
         kind = block.get("t")
@@ -301,7 +330,8 @@ class _Walker:
             if self.for_translation:
                 self.problem("source fenced div")
             # Divs are transparent to Pandoc's TOC; block quotes/lists are not.
-            self.blocks(content[1], top=True)
+            children = self.node.children if self.node else None
+            self.blocks(content[1], top=True, lines=children)
             return
         if kind == "BlockQuote":
             self.blocks(content, top=False)
@@ -413,7 +443,7 @@ class _Walker:
         if not target:
             return
         if target.startswith("#"):
-            self.pending_anchors.append((target[1:], self.location()))
+            self.pending_anchors.append((target[1:], self.location(), self.block_line))
             return
         scheme = urlparse(target).scheme.lower()
         if scheme:
@@ -434,9 +464,9 @@ class _Walker:
     def resolve_anchors(self):
         known = {identifier for _, _, identifier in self.report.headings if identifier}
         self.report.heading_ids = sorted(known)
-        for anchor, location in self.pending_anchors:
+        for anchor, location, line in self.pending_anchors:
             if anchor not in known:
-                self.problem(f"link to unknown anchor #{anchor}", location)
+                self.problem(f"link to unknown anchor #{anchor}", location, line)
 
 
 FENCE = re.compile(r"^(\s*)(`{3,}|~{3,}).*$")
@@ -450,24 +480,186 @@ def blank_out_code(text):
     a book that documents `<img>` must not be refused for printing it.
     """
     lines = text.splitlines()
-    out = []
+    return "\n".join(
+        "" if state else line for line, state in zip(lines, _fence_states(lines))
+    )
+
+
+# What `_fence_states` says of a line: prose, the line that opens a fenced
+# code block, or a line inside one (its closing fence included).
+PROSE, FENCE_OPENS, IN_FENCE = 0, 1, 2
+
+
+def _fence_states(lines):
+    """One `PROSE`, `FENCE_OPENS` or `IN_FENCE` per line, in order."""
+    states = []
     marker = None
     for line in lines:
         if marker is None:
             match = FENCE.match(line)
             if match:
                 marker = match.group(2)
-                out.append("")
+                states.append(FENCE_OPENS)
                 continue
-            out.append(line)
+            states.append(PROSE)
         else:
-            out.append("")
+            states.append(IN_FENCE)
             stripped = line.strip()
             if stripped.startswith(marker[0] * len(marker)) and set(stripped) <= {
                 marker[0]
             }:
                 marker = None
-    return "\n".join(out)
+    return states
+
+
+# -- where a problem's block starts ------------------------------------------
+# Pandoc's `markdown` reader reports no source positions (its `sourcepos`
+# extension is for the commonmark readers only), so the walker knows a block
+# by its count, which nobody can find in a file of tens of thousands of
+# lines. `place_problems` asks Pandoc instead: a comment carrying the line
+# number goes before every line that can start a block, the text is read
+# again, and a block straight after such a comment starts on that line.
+# The comments are trusted only where they changed nothing: with them taken
+# out, the blocks must be the document's own.
+LINE_MARKER = "<!-- {token} {line} -->"
+# A fenced div's opening line (`::: {.bbm-translation lang="zh-hans"}`): the
+# translation inside starts on the next line, with no blank line between.
+DIV_OPENS = re.compile(r"^:{3,}\s*(?:\{.*\}|[^\s:{]\S*)\s*:*\s*$")
+ATX_HEADING = re.compile(r"^#{1,6}(?:\s|$)")
+# Lines that start no block of their own, so a comment before one would be
+# taken for the line of the block after it: a link reference or footnote
+# definition, and a YAML metadata delimiter (a rule carries no problem).
+STARTS_NO_BLOCK = re.compile(r"^(?:\[[^\]\n]*\]:|(?:-{3,}|\.{3})\s*$)")
+
+
+@dataclass
+class _Line:
+    """The line a counted block starts on (None: not known), and for a Div
+    the same for each block inside it."""
+
+    line: int = None
+    children: list = None
+
+
+def place_problems(text, report, *, root, pandoc, for_translation=False):
+    """Give each problem `inspect` found in a block the line it starts on.
+
+    `text`, `root`, `pandoc` and `for_translation` are the ones `report` was
+    made with. Only the problems with no line yet are placed; one whose
+    block cannot be placed for certain keeps its location as it is, and so
+    does every one when Pandoc cannot read the marked text. Diagnostics
+    only: what is refused, and in what order, is `inspect`'s alone.
+    Returns `report`.
+    """
+    unplaced = [problem for problem in report.problems if problem.line is None]
+    if not unplaced:
+        return report
+    marked, token = _marked_text(text)
+    try:
+        original = parse_markdown(pandoc, text).get("blocks") or []
+        read = parse_markdown(pandoc, marked).get("blocks") or []
+    except PipelineError:
+        return report
+    before, after = LINE_MARKER.format(token=token, line="\0").split("\0")
+    pattern = re.compile(re.escape(before) + r"(\d+)" + re.escape(after))
+    lines = _lines_for(original, *_without_markers(read, pattern))
+    walker = _Walker(Report(), Path(root), for_translation=for_translation)
+    walker.blocks(original, lines=lines)
+    walker.resolve_anchors()
+    placed = walker.report.problems
+    # The same walk over the same document: anything else and no line is
+    # given rather than a wrong one.
+    if [(p.kind, p.location) for p in placed] != [
+        (p.kind, p.location) for p in unplaced
+    ]:
+        return report
+    for problem, twin in zip(unplaced, placed):
+        problem.line = twin.line
+    return report
+
+
+def _marked_text(text):
+    """`(text with a line-number comment before each block start, token)`.
+
+    A block can start on a line at column 0 after a blank line (or on the
+    first line), on the line after a fenced div's opening line, and on the
+    line after an ATX heading that itself starts a block. Nothing is marked
+    inside fenced code. The token is one `text` does not contain, so no
+    comment of the book's own is taken for a marker.
+    """
+    token = "bbm-line"
+    while token in text:
+        token += "x"
+    lines = text.split("\n")
+    out = []
+    may_start = True
+    for number, (line, state) in enumerate(zip(lines, _fence_states(lines)), 1):
+        starts = (
+            may_start
+            and state != IN_FENCE
+            and line[:1].strip() != ""
+            and not STARTS_NO_BLOCK.match(line)
+            and not (number == 1 and line.startswith("%"))  # a title block
+        )
+        if starts:
+            out += [LINE_MARKER.format(token=token, line=number), ""]
+        out.append(line)
+        may_start = state == PROSE and (
+            not line.strip()
+            or (starts and bool(DIV_OPENS.match(line) or ATX_HEADING.match(line)))
+        )
+    return "\n".join(out), token
+
+
+def _without_markers(blocks, pattern):
+    """`(blocks without the line markers, their _Line entries)`.
+
+    A block's line is the marker's straight before it; markers are looked
+    for where `_marked_text` puts them, among the top-level blocks and
+    inside fenced divs.
+    """
+    kept, entries = [], []
+    line = None
+    for block in blocks:
+        if block.get("t") == "RawBlock":
+            match = pattern.fullmatch((block["c"][1] or "").strip())
+            if match:
+                line = int(match.group(1))
+                continue
+        children = None
+        if block.get("t") == "Div":
+            attr, inner = block["c"]
+            inner, children = _without_markers(inner, pattern)
+            block = {"t": "Div", "c": [attr, inner]}
+        kept.append(block)
+        entries.append(_Line(line, children))
+        line = None
+    return kept, entries
+
+
+def _lines_for(original, read, entries):
+    """The `_Line` of each of the document's own top-level blocks, or None.
+
+    Where the marked text read back block for block as the document, every
+    block has its line. Where a marker changed how Pandoc read it (it split
+    a loose list, say), only the blocks before the first difference and
+    after the last keep theirs: the ones between could not be matched with
+    certainty.
+    """
+    if read == original:
+        return entries
+    lines = [None] * len(original)
+    head = 0
+    while head < min(len(original), len(read)) and original[head] == read[head]:
+        lines[head] = entries[head]
+        head += 1
+    tail = 1
+    while (
+        tail <= min(len(original), len(read)) - head and original[-tail] == read[-tail]
+    ):
+        lines[-tail] = entries[-tail]
+        tail += 1
+    return lines
 
 
 HTML_TABLE_START = re.compile(r"^\s*<table\b", re.I)
