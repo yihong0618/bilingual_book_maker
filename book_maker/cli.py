@@ -63,6 +63,7 @@ from book_maker.translator.base_translator import PriceTable
 from book_maker.translator.chatgptapi_translator import (
     PROMPT_ENV_MAP as CHATGPT_PROMPT_ENV_MAP,
 )
+from book_maker.translator.orcarouter_translator import ORCAROUTER_API_BASE
 from book_maker.translator.gemini_translator import (
     PROMPT_ENV_MAP as GEMINI_PROMPT_ENV_MAP,
 )
@@ -387,7 +388,9 @@ def resolve_endpoint(options):
     # OrcaRouter route: its class carries the gateway's address and its
     # smart-routing model, and the key comes from BBM_ORCAROUTER_API_KEY.
     if len(model_names) == 1 and model_names[0].lower() in ROUTE_DICT:
-        options.api_base = normalize_api_base(options.api_base, "openai")
+        options.api_base = normalize_api_base(
+            options.api_base or ORCAROUTER_API_BASE, "openai"
+        )
         return [model_names[0].lower()], "openai", ("BBM_ORCAROUTER_API_KEY",)
     # `--model codex` is rewritten to `--api_format codex` by the legacy shim;
     # `--model_list` is not, so a bare `codex` here came from --model_list and

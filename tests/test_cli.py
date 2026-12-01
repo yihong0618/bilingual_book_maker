@@ -793,6 +793,80 @@ def test_orcarouter_needs_no_endpoint_and_reads_its_own_key(tmp_path):
     assert "deprecated" not in proc.stdout
 
 
+@pytest.mark.parametrize(
+    "run_override,classify_override",
+    [(None, None), (None, "https://side.example/v1"), ("https://run.example/v1", None)],
+)
+def test_orcarouter_clients_bind_keys_after_resolving_the_address(
+    tmp_path, monkeypatch, run_override, classify_override
+):
+    from book_maker import cli
+    from book_maker.pipeline import docling_parser
+    from book_maker.translator import chatgptapi_translator
+
+    clients = []
+
+    class Client:
+        def __init__(self, *, api_key, base_url, **kwargs):
+            self.binding = (base_url, api_key)
+            self.headers = {}
+            clients.append(self)
+
+        def with_options(self, default_headers):
+            self.headers.update(default_headers)
+            return self
+
+    monkeypatch.setattr(chatgptapi_translator, "OpenAI", Client)
+    monkeypatch.setenv("BBM_API_KEY", "side-key")
+    models = []
+
+    def capture(loader):
+        models.extend([loader.translate_model.model, loader.classify_translator.model])
+
+    monkeypatch.setattr(cli.BOOK_LOADER_DICT["epub"], "make_bilingual_book", capture)
+    book = tmp_path / BOOK.name
+    book.write_bytes(BOOK.read_bytes())
+    args = [
+        "--book_name",
+        str(book),
+        "--model",
+        "orcarouter",
+        "--key",
+        "run-key",
+        "--plan-classify",
+        "model",
+        "--classify-model",
+        "judge",
+        "--extra_headers",
+        '{"X-Run": "run-only"}',
+    ]
+    if run_override:
+        args += ["--api_base", run_override]
+    if classify_override:
+        args += ["--classify-base-url", classify_override]
+    main([*args, "--plan-dry-run"])
+    assert not clients
+    main(args)
+    base = run_override or "https://api.orcarouter.ai/v1"
+    expected = [
+        (base, "run-key"),
+        (classify_override or base, "side-key" if classify_override else "run-key"),
+    ]
+    assert [client.binding for client in clients] == expected
+    assert clients[0].headers == {"X-Run": "run-only"}
+    assert clients[1].headers == ({} if classify_override else clients[0].headers)
+    assert models == ["orcarouter/auto", "judge"]
+
+    if not run_override and not classify_override:
+        options = cli.parse_args(args)
+        image = docling_parser.image_request(
+            SimpleNamespace(img_model="vision"), options
+        )
+        assert (image.model, image.base) == ("vision", base)
+        assert clients[2].binding == (base, "run-key")
+        assert clients[2].headers == clients[0].headers
+
+
 def _options(**kwargs):
     """The flags `resolve_endpoint` reads, defaulting to "not passed"."""
     from types import SimpleNamespace
@@ -1170,7 +1244,7 @@ class TestProviderPrecedence:
 
     def test_model_orcarouter_keeps_its_own_gateway_at_a_provider(self, provider_entry):
         # the OrcaRouter key would otherwise be sent to the provider's base;
-        # the route's class supplies the address, so none is filled in here
+        # both the route and its sidecars need the resolved address
         from book_maker.cli import resolve_endpoint
 
         provider_entry(
@@ -1182,7 +1256,7 @@ class TestProviderPrecedence:
         models, api_format, env_keys = resolve_endpoint(options)
 
         assert models == ["orcarouter"]
-        assert not options.api_base
+        assert options.api_base == "https://api.orcarouter.ai/v1"
         assert api_format == "openai"
         assert env_keys == ("BBM_ORCAROUTER_API_KEY",)
 
