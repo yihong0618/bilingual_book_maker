@@ -192,7 +192,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   不需要 key；`--model` 填 `http://localhost:8000/v1/models` 返回的模型 id。
 
   ```shell
-  rapid-mlx serve qwen3.5-4b-4bit --port 8000
+  rapid-mlx serve qwen3.5-4b-4bit
   python3 make_book.py --book_name test_books/animal_farm.epub --api_base http://localhost:8000/v1 --model mlx-community/Qwen3.5-4B-MLX-4bit --use_context session --no-thinking
   ```
 

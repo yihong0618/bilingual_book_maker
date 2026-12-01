@@ -209,7 +209,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   No key is needed; `--model` is an id from `http://localhost:8000/v1/models`.
 
   ```shell
-  rapid-mlx serve qwen3.5-4b-4bit --port 8000
+  rapid-mlx serve qwen3.5-4b-4bit
   python3 make_book.py --book_name test_books/animal_farm.epub --api_base http://localhost:8000/v1 --model mlx-community/Qwen3.5-4B-MLX-4bit --use_context session --no-thinking
   ```
 
