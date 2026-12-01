@@ -58,7 +58,7 @@ from book_maker.translator import (
     LLM_FORMATS,
     ROUTE_DICT,
 )
-from book_maker.redaction import redact
+from book_maker.redaction import public_address, redact
 from book_maker.translator.base_translator import PriceTable
 from book_maker.translator.chatgptapi_translator import (
     PROMPT_ENV_MAP as CHATGPT_PROMPT_ENV_MAP,
@@ -247,6 +247,10 @@ def is_local_endpoint(api_base):
     return (urlparse(api_base).hostname or "").lower() in LOCAL_HOSTS
 
 
+def _format_env_keys(api_format):
+    return FORMAT_ENV_KEYS.get(api_format, ("BBM_API_KEY",))
+
+
 def resolve_api_key(api_format, explicit_key, api_base, extra_env_keys=()):
     """The key to use, or a loud failure naming where one was looked for.
 
@@ -256,9 +260,7 @@ def resolve_api_key(api_format, explicit_key, api_base, extra_env_keys=()):
     OPENAI_API_KEY and BBM_GROQ_API_KEY exported, a groq command must not
     hand the OpenAI key to Groq.
     """
-    env_names = tuple(extra_env_keys) + FORMAT_ENV_KEYS.get(
-        api_format, ("BBM_API_KEY",)
-    )
+    env_names = tuple(extra_env_keys) + _format_env_keys(api_format)
     key = explicit_key or next((env[n] for n in env_names if env.get(n)), "")
     if key:
         return key
@@ -318,14 +320,20 @@ def apply_provider(options):
         options.api_base or route.api_base, options.api_format or route.api_format
     )
     entry_endpoint_kept = run_address == entry_address
+    options.api_format = options.api_format or route.api_format
     if not entry_endpoint_kept:
+        if route.env_key in _format_env_keys(options.api_format):
+            warning = (
+                f"its entry-specific key selection does not apply. {route.env_key} "
+                f"is still read as a fallback for the {options.api_format} format."
+            )
+        else:
+            warning = "its key variable is not read for another endpoint."
         print(
             f"[bold yellow]Warning:[/bold yellow] provider "
-            f"{options.provider} names {entry_address}, but this run calls "
-            f"{run_address}; its key variable is not read for another "
-            f"endpoint."
+            f"{options.provider} names {public_address(entry_address)}, but this run calls "
+            f"{public_address(run_address)}; {warning}"
         )
-    options.api_format = options.api_format or route.api_format
     options.api_base = options.api_base or route.api_base
     # Prices are the entry's to know and the meter's to apply; they ride
     # on the options until the translator exists.

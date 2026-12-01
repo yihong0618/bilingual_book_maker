@@ -1163,6 +1163,33 @@ class TestProviderPrecedence:
     request goes; a provider entry only says where it would go otherwise.
     """
 
+    @pytest.mark.parametrize("conventional", [True, False])
+    def test_moved_entry_warning_distinguishes_format_fallback(
+        self, provider_entry, conventional, monkeypatch, capsys
+    ):
+        from book_maker.cli import resolve_api_key, resolve_endpoint
+
+        entry = json.loads((REPO / "bbm_providers.example.json").read_text())[
+            "providers"
+        ]["openai"]
+        if not conventional:
+            entry["env_key"] = "PRIVATE_ENTRY_KEY"
+            monkeypatch.setenv("PRIVATE_ENTRY_KEY", "entry-value")
+        provider_entry(**entry)
+        monkeypatch.delenv("BBM_API_KEY", raising=False)
+        monkeypatch.setenv("OPENAI_API_KEY", "format-value")
+        options = _options(provider="p", api_base="https://elsewhere.example/v1")
+        _, fmt, names = resolve_endpoint(options)
+        assert names == ()
+        assert resolve_api_key(fmt, None, options.api_base, names) == "format-value"
+        warning = " ".join(capsys.readouterr().out.split())
+        expected = (
+            "OPENAI_API_KEY is still read as a fallback"
+            if conventional
+            else "its key variable is not read for another endpoint."
+        )
+        assert expected in warning
+
     def test_a_provider_alone_supplies_format_base_and_models(self, provider_entry):
         from book_maker.cli import resolve_endpoint
 
