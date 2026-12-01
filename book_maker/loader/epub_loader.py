@@ -4272,7 +4272,8 @@ class EPUBBookLoader(BaseBookLoader):
                 print(f"[bold red]{escape(error_msg)}[/bold red]")
             elif "Connection" in error_msg or "connection" in error_msg:
                 print(
-                    f"[bold red]Translation failed: Connection error - {error_msg}[/bold red]"
+                    "[bold red]Translation failed: Connection error - "
+                    f"{escape(error_msg)}[/bold red]"
                 )
                 print("Please check your network connection or API server status.")
             else:
