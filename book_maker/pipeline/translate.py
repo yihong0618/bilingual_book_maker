@@ -521,8 +521,9 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
         # any state to the new attempt. A kill before its first request
         # must not make the old translations look like progress on this run.
         bundle.work_file(TRANSLATE_STATE).unlink(missing_ok=True)
-    bundle.update_manifest(translation=translation)
-    bundle.set_stage(STAGE, "running", resumed=resume)
+    bundle.set_stage(
+        STAGE, "running", sections={"translation": translation}, resumed=resume
+    )
 
     completion = bundle.work_file(TRANSLATE_RESULT)
     completion.unlink(missing_ok=True)

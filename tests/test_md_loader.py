@@ -695,7 +695,9 @@ def test_parallel_checkpoint_keeps_batches_behind_a_pending_first_batch(
     loader.batch_size = 1
     # Clock at start, on accepting Two, on accepting Three, after saving.
     times = iter((0, 10))
-    monkeypatch.setattr("book_maker.loader.md_loader.monotonic", lambda: next(times, 30))
+    monkeypatch.setattr(
+        "book_maker.loader.md_loader.monotonic", lambda: next(times, 30)
+    )
     publish = loader._save_progress
 
     def observe_checkpoint():

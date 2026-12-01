@@ -731,6 +731,47 @@ def test_deleting_the_bilingual_file_translates_again(tmp_path, pandoc, fake_for
 
 
 @pytest.mark.parametrize(
+    "published", [False, True], ids=["before-start-write", "after-start-write"]
+)
+def test_starting_full_translation_cannot_publish_sample_as_full(
+    tmp_path, pandoc, fake_format, monkeypatch, published
+):
+    bundle = prepared(tmp_path, pandoc)
+    options = OPTIONS + ["--batch_size", "1"]
+    translate_bundle(bundle, options + ["--test", "--test_num", "2"], pandoc=pandoc)
+    sample = bundle.bilingual_markdown.read_bytes()
+    sample_id = bundle.read_manifest()["translation"]["fingerprint"]
+    write = bundle.write_manifest
+
+    def stop_on_first_new_identity(data):
+        if data["translation"]["fingerprint"] == sample_id:
+            return write(data)
+        if published:
+            write(data)
+        raise RuntimeError("injected stop at start")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bundle, "write_manifest", stop_on_first_new_identity)
+        with pytest.raises(RuntimeError, match="injected stop at start"):
+            translate_bundle(bundle, options, pandoc=pandoc)
+
+    data = bundle.read_manifest()
+    assert (data["translation"]["fingerprint"] != sample_id) == published
+    assert data["stages"]["translate"]["status"] == (
+        "running" if published else "completed"
+    )
+    assert data["translation"]["sample"] is not published
+    assert bundle.bilingual_markdown.read_bytes() == sample
+    assert not bundle.work_file(TRANSLATE_STATE).is_file()
+
+    FakeTranslator.instances = []
+    translate_bundle(bundle, options, pandoc=pandoc)
+    assert len(FakeTranslator.instances[-1].translated) == 6
+    assert bundle.bilingual_markdown.read_bytes() != sample
+    assert bundle.read_manifest()["translation"]["sample"] is False
+
+
+@pytest.mark.parametrize(
     "changed",
     [
         ["--api_format", "faketest", "--language", "ja"],

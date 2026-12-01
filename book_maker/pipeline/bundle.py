@@ -230,7 +230,9 @@ class Bundle:
         os.replace(temporary, self.manifest_path)
 
     def update_manifest(self, **sections):
-        data = self.read_manifest()
+        return self._write_updates(self.read_manifest(), sections)
+
+    def _write_updates(self, data, sections):
         for key, value in sections.items():
             if isinstance(value, dict) and isinstance(data.get(key), dict):
                 data[key].update(value)
@@ -239,15 +241,15 @@ class Bundle:
         self.write_manifest(data)
         return data
 
-    def set_stage(self, stage, status, **fields):
+    def set_stage(self, stage, status, *, sections=None, **fields):
+        """Publish a transition and any accompanying manifest sections together."""
         data = self.read_manifest()
         stages = data.setdefault("stages", {})
         record = stages.setdefault(stage, {})
         record["status"] = status
         record["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         record.update(fields)
-        self.write_manifest(data)
-        return data
+        return self._write_updates(data, sections or {})
 
     def stage_status(self, stage):
         return (self.read_manifest().get("stages", {}).get(stage) or {}).get("status")
