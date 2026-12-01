@@ -228,7 +228,7 @@ bbook_maker \
 | 参数 | 作用 |
 |---|---|
 | `--temperature` | 采样温度。anthropic 格式总会发送；openai 格式在它等于 API 默认值或模型不接受温度时不发送；codex 忽略它。 |
-| `--no-thinking` | 让模型回答前不要推理；翻译一段文字，思考带不来任何好处，只花 token 和时间。在 OpenAI 形式的路线上，请求字段从端点自己的拒绝回复中找出并记住；如果端点拒绝所有写法，运行警告一次，然后不带它继续。在 anthropic 上是 `thinking: {"type": "disabled"}`。在 codex 上会被拒绝。图像请求也会带上它。 |
+| `--no-thinking` | 让模型回答前不要推理；翻译一段文字，思考带不来任何好处，只花 token 和时间。在 OpenAI 形式的路线上，请求字段从端点自己的拒绝回复中找出并记住；如果端点拒绝所有写法，运行警告一次，然后不带它继续。在 anthropic 上是 `thinking: {"type": "disabled"}`；模型拒绝 `disabled` 时改发 `{"type": "between_tools"}`，两者都拒绝时不带这个字段，同样只警告一次。在 codex 上会被拒绝。图像请求也会带上它。 |
 | `--extra_body JSON` | 附加到每个请求体的字段（openai 和 anthropic 路线）。这里的字段优先于对应的参数，`--no-thinking` 也不例外。 |
 | `--extra_headers JSON` | 附加到每个请求的 HTTP 头（openai 和 anthropic 路线）。 |
 | `--model_list IDS` | 轮流使用的多个模型，用来分摊限流。与 `--use_context session` 一起使用会被拒绝。 |

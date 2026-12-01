@@ -228,7 +228,7 @@ If plan classification keeps failing on your model, `--plan-classify all` skips 
 | flag | what it does |
 |---|---|
 | `--temperature` | Sampling temperature. The anthropic format always sends it; the openai format leaves it out when it equals the API default or when the model rejects one; codex ignores it. |
-| `--no-thinking` | Ask the model not to reason before answering; thinking buys nothing on a paragraph and costs tokens and time. On the OpenAI-shaped routes the request field is found from the endpoint's own rejections and remembered; if the endpoint refuses every spelling, the run warns once and goes on without it. On anthropic it is `thinking: {"type": "disabled"}`. Refused on codex. Image requests carry it too. |
+| `--no-thinking` | Ask the model not to reason before answering; thinking buys nothing on a paragraph and costs tokens and time. On the OpenAI-shaped routes the request field is found from the endpoint's own rejections and remembered; if the endpoint refuses every spelling, the run warns once and goes on without it. On anthropic it is `thinking: {"type": "disabled"}`, or `{"type": "between_tools"}` for a model that refuses `disabled`; a model that refuses both gets no field, with the same single warning. Refused on codex. Image requests carry it too. |
 | `--extra_body JSON` | Extra fields on every request body (openai and anthropic routes). A field here beats the flag for it, `--no-thinking` included. |
 | `--extra_headers JSON` | Extra HTTP headers on every request (openai and anthropic routes). |
 | `--model_list IDS` | Several models to rotate across, to spread rate limits. Refused with `--use_context session`. |

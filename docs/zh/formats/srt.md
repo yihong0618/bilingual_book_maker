@@ -41,7 +41,7 @@ bbook_maker \
 | `--source_lang LANGUAGE` | 明确给出源语言。会写进每一个大模型提示词；在 `qwen` 和 `customapi` 上作为一个字段发送。 |
 | `--prompt VALUE_OR_FILE` | 自定义提示词：`user` 模板（必须包含 `{text}`）、`system`、`style`。 |
 | `--temperature FLOAT` | 采样温度，用于接受这一参数的格式。 |
-| `--no-thinking` | 要求模型回答之前不做推理。在 OpenAI 形式的路线上，这个字段会自动协商；anthropic 上是 `thinking: disabled`；codex 上会被拒绝。 |
+| `--no-thinking` | 要求模型回答之前不做推理。在 OpenAI 形式的路线上，这个字段会自动协商；anthropic 上协商的是 `thinking` 的值（先 `disabled`，再 `between_tools`，最后不带）；codex 上会被拒绝。 |
 | `--extra_body JSON` | openai 和 anthropic 路线上额外的请求体字段。 |
 | `--extra_headers JSON` | openai 和 anthropic 路线上额外的 HTTP 头。 |
 | `--interval SECONDS` | 请求之间的间隔。只有 gemini 格式使用它。 |

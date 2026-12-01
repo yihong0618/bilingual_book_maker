@@ -34,6 +34,12 @@ Notes:
   for a rewritten `--model gemini`, and so on.
 - Flags you pass yourself win. `--model gemini --api_base https://my-gateway/v1`
   keeps your gateway.
+- Several key flags in one command: a `--key` (or `--api_key`) you pass wins
+  and the old ones are dropped. Otherwise a single old key flag is used as
+  it is, and of several the run takes the one of the route it runs
+  (`--claude_key` for anthropic, `--groq_key` for groq, and so on). When none
+  of them belongs to that route, the command is refused, naming the flags:
+  pass `--key`, or keep only the flag you meant.
 - `--interval` is not a legacy flag: it is still in the parser and still
   paces the gemini route, which is still a route.
 - `qwen-mt-turbo` and `qwen-mt-plus` are real model ids, so a command that

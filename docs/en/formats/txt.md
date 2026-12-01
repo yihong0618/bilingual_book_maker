@@ -50,7 +50,7 @@ These work the same on every format.
 | `--source_lang LANGUAGE` | Source language, stated. Reaches every LLM prompt; sent as a field on `qwen` and `customapi`. |
 | `--prompt VALUE_OR_FILE` | Custom prompt: `user` template (must contain `{text}`), `system`, `style`. |
 | `--temperature FLOAT` | Sampling temperature, on the formats that take one. |
-| `--no-thinking` | Ask the model not to reason before answering. The field is negotiated on the OpenAI-shaped routes; `thinking: disabled` on anthropic; refused on codex. |
+| `--no-thinking` | Ask the model not to reason before answering. The field is negotiated on the OpenAI-shaped routes, and the `thinking` value on anthropic (`disabled`, then `between_tools`, then none); refused on codex. |
 | `--extra_body JSON` | Extra request-body fields on the openai and anthropic routes. |
 | `--extra_headers JSON` | Extra HTTP headers on the openai and anthropic routes. |
 | `--interval SECONDS` | Pause between requests. Only the gemini format uses it. |

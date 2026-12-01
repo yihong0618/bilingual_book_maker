@@ -42,6 +42,7 @@ python make_book.py --book_name paper.pdf --to-epub --use_context session
 | `--img-model MODEL` | 根据页面图像纠正区域角色的视觉模型。只有在这里指定，或在提供方条目的 `img_model` 中指定时才开启；绝不会退而使用翻译模型。`none` 关闭条目里指定的模型。见[用视觉模型纠正区域角色](#用视觉模型纠正区域角色)。 |
 | `--img-base-url URL` | 这个模型所在的地址，当它不在本次运行的端点上时使用（仅限 OpenAI 兼容接口）。 |
 | `--img-key KEY` | `--img-base-url` 所用的 key。默认在本次运行自己的端点上使用本次运行的 key。 |
+| `--no-zh-punctuation` | 目标语言为中文时：保留模型输出的标点。默认情况下，译文中紧邻中文的 ASCII 标点 `, : ; ! ? ( )` 会写成全角，运行会说明改了多少个。没有这样处理过的已完成的书：见[手工修补译文](#手工修补译文)。 |
 
 Markdown 加载器的所有参数都照常可用：`--use_context session`（推荐）、`--glossary`、`--parallel-workers`（不能与会话同用）、`--no-thinking`、`--test`。完整列表见 [PDF 参数与纯文本路线](../formats/pdf.md)。翻译阶段会拒绝的参数组合，例如在 codex 路线上用 `--no-thinking`，在提取开始之前就会被拒绝，所以不会先花钱。`--classify-model` 在这条路线上暂时不起作用，运行时会给出警告。
 
@@ -77,6 +78,8 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 
 1. 在仓库目录下运行 `python tools/pdf_to_book.py export path/to/<name>_book`。它会根据你的修改重新生成 `<name>_book/book_bilingual.epub`；不会重新提取或翻译，也不需要 key。
 2. 用 `<name>_book/book_bilingual.epub` 覆盖 PDF 旁边的 `<name>_bilingual.epub`。导出只在工作目录里写文件，所以在你复制之前，PDF 旁边那本书里还是旧的文字。
+
+没有写成全角标点的中文译文（由旧版本翻译的，或者加了 `--no-zh-punctuation`），用 `python tools/pdf_to_book.py punctuation path/to/<name>_book` 代替手工修改；`--dry-run` 只统计要改的标点，什么都不改。只有译文会改动，不会重新翻译，原来的文件会保留一份，即 `<name>_book/.work/book_bilingual.before-punctuation.md`（只在第一次写）。然后做同样的两步。
 
 ## 推荐命令
 
@@ -141,6 +144,7 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 - **`Translation reused: … (same source and settings; delete it to translate again).`** 提示信息。删除 `book_bilingual.md` 即可重新翻译。
 - **`Error: translate failed: Source or translation settings changed; start a new translation bundle.`** 你在翻译到一半之后改了语言或 `source.md`。用原来的设置重跑，或者把这个包移开，从头开始。
 - **`Error: … Bilingual Markdown was edited; rebuild the EPUB from it with: python tools/pdf_to_book.py export <name>_book, then copy <name>_book/book_bilingual.epub over <name>_bilingual.epub.`** 你手工编辑了 `book_bilingual.md`。这是允许的，但运行不会覆盖它。按这行信息说的做两步（信息里带有完整路径）：导出会根据你的修改在工作目录里重新生成成书，复制则把它放到 PDF 旁边；见[手工修补译文](#手工修补译文)。如果想重新翻译，删除 `book_bilingual.md`。
+- **`Error: export failed: The translation is complete and saved, but the EPUB cannot be built from it: missing link target '…' at line N of <name>_book/book_bilingual.md. Edit that line, then rebuild with: python tools/pdf_to_book.py export <name>_book, then copy <name>_book/book_bilingual.epub over <name>_bilingual.epub.`** 某段译文写出了 EPUB 生成器会当作 Markdown 结构来读的内容：这里 `[PEAA] (…)` 回来时成了 `[PEAA](…)`，即指向一个不存在的文件的链接。每个问题一句；找不到行号时，给出的是检查自己的位置（`block N under heading "…"`）。不会重新翻译：改好 `book_bilingual.md` 的那一行，再按这行信息做两步；见[手工修补译文](#手工修补译文)。
 - **`EPUB navigation is invalid: …`** 这些标题构不成可用的目录。在 `source.md` 里修正标题层级（一个 `#` 文档标题，然后是 `##`、`###`）后重跑。
 - **`Interrupted. Rerun the same command to resume.`** 按了 Ctrl+C。重跑即可；已完成的阶段不会重复。
 

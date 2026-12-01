@@ -42,6 +42,7 @@ The route's flags:
 | `--img-model MODEL` | A vision model that corrects region roles from the page image. Off unless named here or as the provider entry's `img_model`; never the translating model by fallback. `none` turns an entry's model off. See [Correcting region roles](#correcting-region-roles-with-a-vision-model). |
 | `--img-base-url URL` | Where that model is served, when it is not the run's endpoint (OpenAI-compatible only). |
 | `--img-key KEY` | The key for `--img-base-url`. Defaults to the run's key on the run's own endpoint. |
+| `--no-zh-punctuation` | For a Chinese target: keep the translation's punctuation as the model wrote it. By default ASCII `, : ; ! ? ( )` next to Chinese text are written full-width, and the run says how many. For a book translated without it: [Mend a translation by hand](#mend-a-translation-by-hand). |
 
 Every Markdown-loader flag works unchanged: `--use_context session` (recommended), `--glossary`, `--parallel-workers` (not with a session), `--no-thinking`, `--test`. The full list is on [PDF](../formats/pdf.md). A combination the translation would refuse, such as `--no-thinking` on the codex route, is refused before the extraction starts, so nothing is paid for first. `--classify-model` does nothing on this route yet; the run warns.
 
@@ -77,6 +78,8 @@ If a translated paragraph is wrong, correct it in `<name>_book/book_bilingual.md
 
 1. Run `python tools/pdf_to_book.py export path/to/<name>_book` from the repository folder. It rebuilds `<name>_book/book_bilingual.epub` from your edit; nothing is extracted or translated again, and no key is needed.
 2. Copy `<name>_book/book_bilingual.epub` over `<name>_bilingual.epub` beside the PDF. The export writes only inside the working folder, so the book beside the PDF keeps the old text until you copy it.
+
+A Chinese translation made without the full-width punctuation (by an older version, or with `--no-zh-punctuation`) gets it from `python tools/pdf_to_book.py punctuation path/to/<name>_book` in place of the edit; `--dry-run` counts the marks and changes nothing. Only the translations change, nothing is translated, and the file as it was is kept once as `<name>_book/.work/book_bilingual.before-punctuation.md`. Then take the same two steps.
 
 ## Recommended commands
 
@@ -141,6 +144,7 @@ Every failure on this route prints one line starting with `Error:`, before anyth
 - **`Translation reused: … (same source and settings; delete it to translate again).`** Information. Delete `book_bilingual.md` to translate again.
 - **`Error: translate failed: Source or translation settings changed; start a new translation bundle.`** You changed the language or `source.md` after a partial translation. Rerun with the original settings, or move the bundle aside and start over.
 - **`Error: … Bilingual Markdown was edited; rebuild the EPUB from it with: python tools/pdf_to_book.py export <name>_book, then copy <name>_book/book_bilingual.epub over <name>_bilingual.epub.`** You edited `book_bilingual.md` by hand. That is allowed, but the run will not overwrite it. Take the two steps the line names (it carries the full paths): the export rebuilds the book in the working folder from your edit, and the copy puts it beside the PDF; see [Mend a translation by hand](#mend-a-translation-by-hand). To translate again instead, delete `book_bilingual.md`.
+- **`Error: export failed: The translation is complete and saved, but the EPUB cannot be built from it: missing link target '…' at line N of <name>_book/book_bilingual.md. Edit that line, then rebuild with: python tools/pdf_to_book.py export <name>_book, then copy <name>_book/book_bilingual.epub over <name>_bilingual.epub.`** A translation wrote something the EPUB writer reads as Markdown structure: here `[PEAA] (…)` came back as `[PEAA](…)`, a link to a file that is not there. There is one such sentence per problem; where the line cannot be found, it gives the check's own location (`block N under heading "…"`). Nothing is translated again: fix that line of `book_bilingual.md`, then take the two steps the line names; see [Mend a translation by hand](#mend-a-translation-by-hand).
 - **`EPUB navigation is invalid: …`** The headings do not form a usable table of contents. Fix the heading levels in `source.md` (one `#` title, then `##`, `###`) and rerun.
 - **`Interrupted. Rerun the same command to resume.`** Ctrl+C. Rerun; the stages that finished are not repeated.
 

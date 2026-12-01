@@ -80,7 +80,7 @@ Caiyun publishes a test token, `3975l6lr5pcbvidl6jl2`, for trying the route; for
 
 ## The custom API contract
 
-The tool sends one POST per paragraph to `--api_base`, form-encoded, with three fields: `text`, `source_lang` and `target_lang`. It reads the translation from the `data` field of the JSON answer. Each request times out after 10 seconds, and the tool waits 5 seconds between requests. `--source_lang` reaches your service here.
+The tool sends one POST per paragraph to `--api_base`, form-encoded, with three fields: `text`, `source_lang` and `target_lang`. It reads the translation from the `data` field of the JSON answer. A request may take 10 seconds to connect and 300 seconds to answer, and the tool waits 5 seconds after each answer. `--source_lang` reaches your service here.
 
 ## What these routes cannot do
 
@@ -94,4 +94,4 @@ Everything else works: `--test`, `--resume`, `--single_translate`, the per-forma
 
 ## Rate limits
 
-Caiyun prints `will sleep 60s for the time limit` when it is rate-limited, and waits. DeepL free and Tencent pause between requests on their own. The [patient retry](llm-args.md#retries-what-patient-means) policy applies to every route.
+DeepL free pauses between requests on its own. The [patient retry](llm-args.md#retries-what-patient-means) policy applies to every route: a rate limit, a timeout, a server error or an answer without a translation is asked again, with no attempt limit. A refusal (an HTTP 4xx other than 408, 409 or 429) stops the run at once, with the service's reason.

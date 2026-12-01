@@ -43,6 +43,7 @@ PDF 可以走两条路线。除非你只想要纯文本，否则选第一条。
 | `--img-model MODEL` | 根据页面图像纠正区域角色的视觉模型。只有在这里指定，或在提供方条目的 `img_model` 中指定时才开启（自带的 `openai` 条目指定了一个）；`none` 可以关掉它。绝不会退而使用翻译模型。每页约 3,000 个提示 token。 |
 | `--img-base-url URL` | 这个模型所在的地址，当它不在本次运行的端点上时使用（仅限 OpenAI 兼容接口）。 |
 | `--img-key KEY` | `--img-base-url` 所用的 key；默认在本次运行自己的端点上使用本次运行的 key。 |
+| `--no-zh-punctuation` | 目标语言为中文时：保留模型输出的标点。默认情况下，译文中紧邻中文的 ASCII 标点 `, : ; ! ? ( )` 会写成全角。没有这样处理过的已完成的书：见[手工修补译文](../features/pdf-to-epub.md#手工修补译文)。 |
 | `--quiet` | 提取期间不显示实时进度行。 |
 
 其他所有参数都原样传给 Markdown 翻译。下面这些在那里会起作用：
@@ -60,7 +61,7 @@ PDF 可以走两条路线。除非你只想要纯文本，否则选第一条。
 | `--source_lang LANGUAGE` | 明确给出源语言。会写进每一个大模型提示词；在 `qwen` 和 `customapi` 上作为一个字段发送。 |
 | `--prompt VALUE_OR_FILE` | 自定义提示词：`user` 模板（必须包含 `{text}`）、`system`、`style`。 |
 | `--temperature FLOAT` | 采样温度，用于接受这一参数的格式。 |
-| `--no-thinking` | 要求模型回答之前不做推理。在 OpenAI 形式的路线上，这个字段会自动协商；anthropic 上是 `thinking: disabled`；codex 上会被拒绝。 |
+| `--no-thinking` | 要求模型回答之前不做推理。在 OpenAI 形式的路线上，这个字段会自动协商；anthropic 上协商的是 `thinking` 的值（先 `disabled`，再 `between_tools`，最后不带）；codex 上会被拒绝。 |
 | `--extra_body JSON` | openai 和 anthropic 路线上额外的请求体字段。 |
 | `--extra_headers JSON` | openai 和 anthropic 路线上额外的 HTTP 头。 |
 | `--interval SECONDS` | 请求之间的间隔。只有 gemini 格式使用它。 |

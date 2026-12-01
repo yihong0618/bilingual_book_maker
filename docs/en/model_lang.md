@@ -99,9 +99,12 @@ exactly as far as the entry's address does. Asking for another wire format
 at the entry's own gateway moves nothing, so the key is still read. An
 `--api_base` pointing somewhere else does move the run, and so does an
 `--api_format` override on an entry with no `base_url`, since there the
-format is what supplies the address — the key is not read for another
-vendor's host, and the run says which two addresses it is comparing. Pass
-`--key` when you meant to reuse it. `default_models` supplies `--model` when it
+format is what supplies the address — the entry's `env_key` is then not read
+for another vendor's host, and the run says which two addresses it is
+comparing. The format's own fallbacks still apply: the shipped `openai`
+entry's `OPENAI_API_KEY` is still read as the openai format's fallback, and
+the run says so. Pass `--key` when you meant to reuse the entry's key
+elsewhere. `default_models` supplies `--model` when it
 holds one id and `--model_list` when it holds several, and `env_key` names
 the variable to read the key from; no secret goes in the file. Anything
 passed explicitly wins, so `--provider nvidia --model <id>` keeps that
