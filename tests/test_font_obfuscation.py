@@ -11,6 +11,7 @@ implementation on purpose: a test that reuses the module's own XOR would
 pass on any key it computed, right or wrong.
 """
 
+import dataclasses
 import hashlib
 import os
 import re
@@ -20,9 +21,11 @@ from pathlib import Path
 import pytest
 from ebooklib import epub
 
+from book_maker.loader import epub_loader
 from book_maker.loader.epub_loader import EPUBBookLoader
 from book_maker.loader.font_obfuscation import (
     ENCRYPTION_PATH,
+    ObfuscatedFont,
     deobfuscate_fonts,
     reobfuscate_written_epub,
 )
@@ -404,14 +407,16 @@ def test_re_obfuscating_nothing_leaves_the_file_untouched(tmp_path):
     before = path.read_bytes()
     inode = path.stat().st_ino
 
-    assert reobfuscate_written_epub(str(path), []) == []
+    assert reobfuscate_written_epub(str(path), []) == ([], [])
 
     assert path.read_bytes() == before
     assert path.stat().st_ino == inode, "the archive was rewritten anyway"
 
 
 @pytest.mark.parametrize("retranslate", [False, True], ids=["new-run", "retranslate"])
-@pytest.mark.parametrize("stage", ["writer", "fonts", "replace"])
+@pytest.mark.parametrize(
+    "stage", ["writer", "fonts", "font-io", "broken-archive", "replace"]
+)
 def test_failed_publication_preserves_the_finished_edition(
     tmp_path, monkeypatch, capsys, retranslate, stage
 ):
@@ -431,6 +436,8 @@ def test_failed_publication_preserves_the_finished_edition(
     files = set(tmp_path.iterdir())
     capsys.readouterr()
     reason = f"injected {stage} failure"
+    if stage == "broken-archive":
+        reason = "the written package cannot be read"
     if stage == "writer":
         # EbookLib has already opened and partially populated the ZIP. Its
         # default is to swallow this OSError and return False.
@@ -446,6 +453,27 @@ def test_failed_publication_preserves_the_finished_edition(
 
         monkeypatch.setattr(
             "book_maker.loader.font_obfuscation.build_encryption_xml", fail_declaration
+        )
+    elif stage == "font-io":
+        # The pass has written its scratch archive and cannot move it in.
+        replace = os.replace
+
+        def fail_scratch_replace(src, dst):
+            if str(src).endswith(".reobfuscating"):
+                raise OSError(reason)
+            replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", fail_scratch_replace)
+    elif stage == "broken-archive":
+        # Not a package without an identifier: one that cannot be read.
+        reobfuscate = epub_loader.reobfuscate_written_epub
+
+        def break_then_reobfuscate(path, fonts):
+            Path(path).write_bytes(b"not a zip archive")
+            return reobfuscate(path, fonts)
+
+        monkeypatch.setattr(
+            epub_loader, "reobfuscate_written_epub", break_then_reobfuscate
         )
     else:
         replace = os.replace
@@ -474,14 +502,133 @@ def test_failed_publication_preserves_the_finished_edition(
     assert len(errors) == 1 and str(output) in errors[0]
 
 
-def test_a_required_font_cannot_be_silently_skipped(tmp_path):
-    path = _write_source(tmp_path / "book.epub", LONG_FONT, IDPF_ALGORITHM)
+def _identify_output_as(identifier):
+    """Stand-in for `derive_translation_identity`: names the written package."""
+
+    def derive(new_book, source_book, *facets):
+        new_book.set_identifier(identifier)
+        return new_book.IDENTIFIER_ID
+
+    return derive
+
+
+UNTREATED_LINE = (
+    "1 font(s) are embedded without the obfuscation the source book declared: "
+    "fonts/obfuscated.otf"
+)
+
+
+@pytest.mark.parametrize(
+    "case", ["no-identifier", "unknown-algorithm", "no-key", "missing-font"]
+)
+def test_a_font_the_pass_cannot_treat_ships_as_written_and_is_named(
+    tmp_path, monkeypatch, capsys, case
+):
+    """The book is published exactly as ebooklib wrote it — the font plain
+    and undeclared, so the declaration still describes the bytes — and the
+    run names the font. Refusing the book failed the write after every
+    request was paid for, and failed the same way on each resume."""
+    monkeypatch.setenv("COLUMNS", "1000")  # one physical line to compare
+    algorithm = ADOBE_ALGORITHM if case == "no-key" else IDPF_ALGORITHM
+    path = _write_source(tmp_path / "book.epub", LONG_FONT, algorithm)
     loader = _load(path)
-    loader.origin_book.items.remove(loader.origin_book.get_item_with_id("font"))
-    with pytest.raises(SystemExit) as stopped:
-        loader.make_bilingual_book()
-    assert stopped.value.code == 1
-    assert not (tmp_path / "book_bilingual.epub").exists()
+    loader.quiet = True
+    if case == "no-identifier":
+        monkeypatch.setattr(
+            epub_loader, "derive_translation_identity", _identify_output_as("")
+        )
+    elif case == "no-key":
+        # the Adobe key is the identifier's UUID, and this one has none
+        monkeypatch.setattr(
+            epub_loader, "derive_translation_identity", _identify_output_as("isbn")
+        )
+    elif case == "unknown-algorithm":
+        (font,) = loader._obfuscated_fonts
+        loader._obfuscated_fonts = [
+            dataclasses.replace(font, algorithm="http://example.com/unknown")
+        ]
+    else:
+        loader.origin_book.items.remove(loader.origin_book.get_item_with_id("font"))
+    written = []
+    reobfuscate = epub_loader.reobfuscate_written_epub
+
+    def keep_what_ebooklib_wrote(path, fonts):
+        written.append(Path(path).read_bytes())
+        return reobfuscate(path, fonts)
+
+    monkeypatch.setattr(
+        epub_loader, "reobfuscate_written_epub", keep_what_ebooklib_wrote
+    )
+    capsys.readouterr()
+
+    loader.make_bilingual_book()
+
+    output = tmp_path / "book_bilingual.epub"
+    assert [output.read_bytes()] == written, "the pass rewrote the archive"
+    with zipfile.ZipFile(output) as archive:
+        assert ENCRYPTION_PATH not in archive.namelist()
+        if case != "missing-font":
+            assert archive.read("EPUB/fonts/obfuscated.otf") == LONG_FONT
+    assert capsys.readouterr().out.splitlines().count(UNTREATED_LINE) == 1
+
+
+def _written_with_plain_fonts(path, file_names):
+    """An archive as ebooklib writes it: fonts plain, nothing declared."""
+    book = epub.EpubBook()
+    book.set_identifier(IDENTIFIER)
+    book.set_title("Plain fonts")
+    book.set_language("en")
+    chapter = epub.EpubHtml(title="One", file_name="chapter.xhtml", lang="en")
+    chapter.content = "<html><body><p>Body text</p></body></html>"
+    book.add_item(chapter)
+    for index, file_name in enumerate(file_names):
+        book.add_item(
+            epub.EpubItem(
+                uid=f"font{index}",
+                file_name=file_name,
+                media_type="application/vnd.ms-opentype",
+                content=LONG_FONT,
+            )
+        )
+    book.add_item(epub.EpubNcx())
+    book.add_item(epub.EpubNav())
+    book.toc = (chapter,)
+    book.spine = ["nav", chapter]
+    epub.write_epub(str(path), book)
+    return path
+
+
+def test_only_the_fonts_the_pass_can_treat_are_scrambled_and_declared(tmp_path):
+    path = _written_with_plain_fonts(
+        tmp_path / "written.epub", ["fonts/a.otf", "fonts/b.otf"]
+    )
+    with zipfile.ZipFile(path) as archive:
+        before = [(info.filename, archive.read(info)) for info in archive.infolist()]
+    unknown = ObfuscatedFont("fonts/b.otf", "http://example.com/unknown", "b.otf")
+    treatable = ObfuscatedFont("fonts/a.otf", IDPF_ALGORITHM, "a.otf")
+    absent = ObfuscatedFont("fonts/absent.otf", IDPF_ALGORITHM, "absent.otf")
+
+    obfuscated, untreated = reobfuscate_written_epub(
+        str(path), [unknown, treatable, absent]
+    )
+
+    assert obfuscated == ["EPUB/fonts/a.otf"]
+    assert untreated == [unknown, absent]
+    assert _declared_algorithms(path) == {"EPUB/fonts/a.otf": IDPF_ALGORITHM}
+    with zipfile.ZipFile(path) as archive:
+        after = [(info.filename, archive.read(info)) for info in archive.infolist()]
+    assert after[:-1] == [
+        (
+            name,
+            (
+                _obfuscate(data, IDPF_ALGORITHM, IDENTIFIER)
+                if name == "EPUB/fonts/a.otf"
+                else data
+            ),
+        )
+        for name, data in before
+    ]
+    assert after[-1][0] == ENCRYPTION_PATH
 
 
 # ebooklib stamps dcterms:modified from the wall clock to the second, so two

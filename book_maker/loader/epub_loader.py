@@ -998,10 +998,21 @@ class EPUBBookLoader(BaseBookLoader):
         the book it was made from. Runs after the write because
         `META-INF/encryption.xml` is not a manifest item and ebooklib has no
         hook for one. A source with no obfuscated fonts is not touched.
+
+        A font the pass has no key for, or cannot find in the archive, goes
+        out plain and undeclared (`reobfuscate_written_epub`), and the run
+        names it.
         """
         fonts = getattr(self, "_obfuscated_fonts", None)
-        if fonts:
-            reobfuscate_written_epub(path, fonts)
+        if not fonts:
+            return
+        _, untreated = reobfuscate_written_epub(path, fonts)
+        if untreated:
+            names = ", ".join(font.file_name for font in untreated)
+            print(
+                f"[yellow]{len(untreated)} font(s) are embedded without the "
+                f"obfuscation the source book declared: {escape(names)}[/yellow]"
+            )
 
     def _fix_toc_uids(self, toc, counter=None):
         """Fix TOC items that have uid=None to prevent TypeError when writing NCX."""
