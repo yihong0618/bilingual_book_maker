@@ -166,9 +166,6 @@ def test_a_probe_that_fails_is_not_the_same_as_an_endpoint_found_bare():
 class FakeModel:
     """Minimal translator satisfying EPUBBookLoader's expectations."""
 
-    TRANSLATION_ERROR_MARKER = None
-    _fatal_error_detected = False
-
     def __init__(self, key, language, **kwargs):
         pass
 

@@ -12,7 +12,6 @@ def _make_gemini():
     g = Gemini.__new__(Gemini)
     g.prompt = "Translate `{text}` to {language}"
     g.language = "ja"
-    g._fatal_error_detected = False
     return g
 
 
@@ -139,9 +138,8 @@ def test_translate_list_multiple_uses_batch():
     assert result == ["x", "x"]
 
 
-# 8. A refused request is raised, never answered with error markers: no
-# marker stands in for a paragraph, and the shared fatal flag stays down.
-def test_a_refusal_is_raised_not_answered_with_markers():
+# 8. A refused request is raised, never answered in a paragraph's place.
+def test_a_refusal_is_raised_not_answered():
     g = _make_gemini()
 
     def refused(prompt, texts):
@@ -151,5 +149,3 @@ def test_a_refusal_is_raised_not_answered_with_markers():
 
     with pytest.raises(RequestRefused):
         g.translate_list(["A", "B", "C"])
-    assert g._fatal_error_detected is False
-    assert Gemini.TRANSLATION_ERROR_MARKER is None

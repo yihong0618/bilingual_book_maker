@@ -614,7 +614,6 @@ def test_a_gemini_refusal_is_never_divided_or_sent_again(monkeypatch, waits, whe
         loader._translate_texts_aligned(["one", "two"])
     assert len(wire.sent) == len(script)
     assert [wait for wait in waits if wait] == []
-    assert model._fatal_error_detected is False
 
 
 def test_a_gemini_refusal_in_tag_mode_is_not_swept_one_by_one(monkeypatch, waits):

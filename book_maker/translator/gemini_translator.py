@@ -167,8 +167,7 @@ class Gemini(Base):
 
     # `translate` and `translate_list` wait out their own failures
     # (`request_retry`) and return translations or raise, so no loader wraps
-    # them in a second wait, no error marker stands in for a paragraph, and
-    # `_fatal_error_detected` is never set.
+    # them in a second wait.
     owns_request_retries = True
 
     # This route's context is the chat object, and

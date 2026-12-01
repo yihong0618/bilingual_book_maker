@@ -225,7 +225,6 @@ class TestGeminiRaisesBatchMismatch:
 
         g = Gemini.__new__(Gemini)
         g.interval = 0
-        g._fatal_error_detected = False
         return g, payload
 
     def test_a_short_reply_raises_instead_of_returning_none(self):
@@ -257,14 +256,11 @@ def _fp(html):
 
 def _loader():
     loader = EPUBBookLoader.__new__(EPUBBookLoader)
-    loader.translate_model = SimpleNamespace(TRANSLATION_ERROR_MARKER=None)
     loader.language_tag = "zh-Hant"
     loader.translation_style = ""
     loader.single_translate = False
     loader.exclude_translate_tags = "sup,code"
-    loader.helper = EPUBBookLoaderHelper(
-        SimpleNamespace(TRANSLATION_ERROR_MARKER=None), "", False, "zh-Hant"
-    )
+    loader.helper = EPUBBookLoaderHelper(SimpleNamespace(), "", False, "zh-Hant")
     return loader
 
 
@@ -449,8 +445,6 @@ class TestReconcileAgainstIssuedTokens:
 class TestTagModeBatchMismatch:
     def _model(self):
         class Model:
-            TRANSLATION_ERROR_MARKER = None
-
             def __init__(self):
                 self.singles = []
 

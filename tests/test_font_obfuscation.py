@@ -40,10 +40,8 @@ SHORT_FONT = bytes(range(256)) + bytes(range(44))  # 300 bytes, inside both
 
 
 class SilentModel:
-    TRANSLATION_ERROR_MARKER = "[Translation unavailable]"
-
     def __init__(self, *args, **kwargs):
-        self._fatal_error_detected = False
+        pass
 
     def translate(self, text):
         return f"<T>{text}</T>"

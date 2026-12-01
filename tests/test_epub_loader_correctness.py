@@ -8,11 +8,11 @@ import pytest
 from ebooklib import ITEM_DOCUMENT, epub
 
 from book_maker.loader.epub_loader import EPUBBookLoader
+from book_maker.request_retry import RequestRefused
 
 
 class RecordingModel:
     instances = []
-    TRANSLATION_ERROR_MARKER = "[Translation unavailable]"
 
     def __init__(
         self,
@@ -32,7 +32,6 @@ class RecordingModel:
         self.context_paragraph_limit = context_paragraph_limit or 3
         self.context_list = []
         self.context_translated_list = []
-        self._fatal_error_detected = False
         type(self).instances.append(self)
 
     def translate(self, text):
@@ -575,34 +574,58 @@ def test_epub_sequential_translation_failure_exits_nonzero(tmp_path, monkeypatch
     assert exc.value.code != 0
 
 
-@pytest.mark.parametrize("signal", ["flag", "exception"])
-def test_fatal_translation_only_checkpoints_completed_work(
-    tmp_path, monkeypatch, capsys, signal
-):
-    class StopAfterOne(RecordingModel):
-        def translate(self, text):
-            if self.calls:
-                if signal == "exception":
-                    raise RuntimeError("translator stopped")
-                self._fatal_error_detected = True
-                return self.TRANSLATION_ERROR_MARKER
-            return super().translate(text)
+REFUSAL = "Example refused the request (HTTP 403): this key may not use this model"
 
-    chapters = [("chapter.xhtml", ["one", "two"])]
-    loader, output = _make_loader(tmp_path, monkeypatch, chapters, model=StopAfterOne)
+
+class RefusedAtChapterTwo(RecordingModel):
+    """Translates the first chapter, then gets the provider's last word."""
+
+    def translate(self, text):
+        if text == "two":
+            raise RequestRefused(REFUSAL)
+        return super().translate(text)
+
+
+@pytest.mark.parametrize("accumulated_num", [1, 200], ids=["unbatched", "batched"])
+@pytest.mark.parametrize("route", ["sequential", "plan"])
+def test_a_refusal_mid_book_stops_the_run(
+    tmp_path, monkeypatch, capsys, route, accumulated_num
+):
+    # A translator answers with a translation or raises; a fatal error is a
+    # raise like any other, and every route has to stop on it the same way.
+    monkeypatch.setenv("COLUMNS", "1000")  # one physical line per message
+    chapters = [("a.xhtml", ["one"]), ("b.xhtml", ["two"])]
+    loader, output = _make_loader(
+        tmp_path, monkeypatch, chapters, model=RefusedAtChapterTwo
+    )
     loader.quiet = True
+    loader.accumulated_num = accumulated_num
+    if "plan" in route:
+        loader.plan_mode = True
+        loader.plan_classify = "all"
+        loader.translate_tags = "auto"
+    previous = b"the edition an earlier run finished"
+    output.write_bytes(previous)
+
     with pytest.raises(SystemExit) as stopped:
         loader.make_bilingual_book()
 
     assert stopped.value.code == 1
-    assert not output.exists()
-    # A fatal flag stops with the checkpoint alone; an exception also
-    # leaves the recovery EPUB, as error recovery always has.
+    captured = capsys.readouterr()
+    assert REFUSAL in captured.out + captured.err
+    assert "Bilingual book saved:" not in captured.out + captured.err
+    assert output.read_bytes() == previous
+    # Tag-mode slots are positional and unreliable mid-batch; plan-mode
+    # checkpoints are unit-keyed. Only a run whose slots can be trusted
+    # leaves a checkpoint and a recovery book behind.
+    keeps_progress = accumulated_num == 1 or "plan" in route
     recovery = output.with_name("book_bilingual_temp.epub")
-    assert recovery.exists() == (signal == "exception")
-    assert "Bilingual book saved:" not in capsys.readouterr().out
-    resumed, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
-    assert resumed.p_to_save == ["<T>one</T>"]
+    assert (tmp_path / ".book.temp.bin").exists() == keeps_progress
+    assert recovery.exists() == keeps_progress
+    if keeps_progress:
+        assert "&lt;T&gt;one&lt;/T&gt;" in _document_texts(recovery)["a.xhtml"]
+        resumed, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
+        assert resumed.p_to_save == ["<T>one</T>"]
 
 
 class UserFacingError(Exception):
@@ -687,7 +710,7 @@ def test_a_failed_recovery_book_is_reported_and_the_run_still_exits_1(
     assert resumed.p_to_save == ["<T>one</T>"]
 
 
-@pytest.mark.parametrize("failure", ["fatal", "publication", "checkpoint", "interrupt"])
+@pytest.mark.parametrize("failure", ["publication", "checkpoint", "interrupt"])
 def test_a_stopped_run_reports_on_standard_output_as_written(
     tmp_path, monkeypatch, capsys, failure
 ):
@@ -699,9 +722,6 @@ def test_a_stopped_run_reports_on_standard_output_as_written(
 
     class Stopping(RecordingModel):
         def translate(self, text):
-            if failure == "fatal":
-                self._fatal_error_detected = True
-                return self.TRANSLATION_ERROR_MARKER
             if failure == "interrupt" and self.calls:
                 interrupted.append(True)
                 raise KeyboardInterrupt
@@ -712,7 +732,7 @@ def test_a_stopped_run_reports_on_standard_output_as_written(
         tmp_path, monkeypatch, [("chapter.xhtml", ["one", "two"])], model=Stopping
     )
     loader.quiet = True
-    expected, code = "Fatal translation error detected. Aborting book creation.", 1
+    code = 1
     if failure == "publication":
 
         def fail_write(path, book, options):
@@ -743,7 +763,7 @@ def test_a_stopped_run_reports_on_standard_output_as_written(
 
 
 @pytest.mark.parametrize("existing", [False, True], ids=["fresh", "old-checkpoint"])
-@pytest.mark.parametrize("failure", ["exception", "flag", "write"])
+@pytest.mark.parametrize("failure", ["exception", "write"])
 def test_failed_accumulated_tag_run_saves_no_progress(
     tmp_path, monkeypatch, failure, existing
 ):
@@ -754,9 +774,6 @@ def test_failed_accumulated_tag_run_saves_no_progress(
         def translate(self, text):
             if failure == "exception":
                 raise RuntimeError("translator stopped")
-            if failure == "flag":
-                self._fatal_error_detected = True
-                return self.TRANSLATION_ERROR_MARKER
             return super().translate(text)
 
     checkpoint = tmp_path / ".book.temp.bin"
@@ -782,31 +799,6 @@ def test_failed_accumulated_tag_run_saves_no_progress(
     assert not output.exists()
     assert not output.with_name("book_bilingual_temp.epub").exists()
     if existing:
-        assert checkpoint.read_bytes() == original
-    else:
-        assert not checkpoint.exists()
-
-
-@pytest.mark.parametrize("resume", [False, True], ids=["fresh", "resumed"])
-def test_fatal_flag_before_translation_leaves_the_checkpoint_alone(
-    tmp_path, monkeypatch, resume
-):
-    chapters = [("one.xhtml", ["one", "two"])]
-    _write_epub(tmp_path / "book.epub", chapters)
-    checkpoint = tmp_path / ".book.temp.bin"
-    original = (Path(__file__).parent / "fixtures/epub-progress-v3.pickle").read_bytes()
-    if resume:
-        checkpoint.write_bytes(original)
-    loader, output = _make_loader(tmp_path, monkeypatch, chapters, resume=resume)
-    loader.translate_model._fatal_error_detected = True
-
-    with pytest.raises(SystemExit) as stopped:
-        loader.make_bilingual_book()
-
-    assert stopped.value.code == 1
-    assert loader.translate_model.calls == []
-    assert not output.exists()
-    if resume:
         assert checkpoint.read_bytes() == original
     else:
         assert not checkpoint.exists()
@@ -1120,9 +1112,7 @@ def _bilingual_soup(html, **loader_kwargs):
     soup = bs(html, "html.parser")
     fp = partition_soup(soup, DisplayResolver([]), "x.xhtml")
     loader = EPUBBookLoader.__new__(EPUBBookLoader)
-    loader.translate_model = type(
-        "M", (), {"TRANSLATION_ERROR_MARKER": None, "_fatal_error_detected": False}
-    )()
+    loader.translate_model = type("M", (), {})()
     loader.exclude_translate_tags = "sup,code"
     loader.helper = EPUBBookLoaderHelper(loader.translate_model, 1, "", False)
     for unit in fp.units:

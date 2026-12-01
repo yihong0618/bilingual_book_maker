@@ -27,11 +27,9 @@ HERMETIC = Path(__file__).resolve().parent / "hermetic"
 
 
 class Model:
-    TRANSLATION_ERROR_MARKER = "[Translation unavailable]"
     model_name = "a-model"
 
     def __init__(self, key, language, **kwargs):
-        self._fatal_error_detected = False
         self.language = language
 
     def translate(self, text):

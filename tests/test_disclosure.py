@@ -51,11 +51,10 @@ LEGACY_PRODUCER_ID = "bbm-bkp"
 class StubModel:
     """A translator that knows which model it runs."""
 
-    TRANSLATION_ERROR_MARKER = None
     model = "x/y"
 
     def __init__(self, *args, **kwargs):
-        self._fatal_error_detected = False
+        pass
 
     def translate(self, text):
         return f"T{text}"

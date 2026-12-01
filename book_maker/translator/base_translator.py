@@ -347,9 +347,6 @@ def service_name(translator):
 
 
 class Base(ABC):
-    # Default values for fatal error handling - subclasses can override
-    TRANSLATION_ERROR_MARKER = None
-
     # Does this format implement `--use_context session` — one append-only
     # history, compacted into a handoff report at --context-compact-at? A
     # format that does not gets the flag refused rather than accepting it
@@ -1105,7 +1102,6 @@ class Base(ABC):
         remember(*key.split(","))
         self.keys = itertools.cycle(key.split(","))
         self.language = language
-        self._fatal_error_detected = False
         # {model: {rung name: refusal count}} — see _retire_rung. Dict writes
         # are atomic under the GIL, which is all the synchronization this
         # needs: the worst a race costs is one repeated rejection, never a

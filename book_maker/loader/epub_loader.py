@@ -2124,11 +2124,6 @@ class EPUBBookLoader(BaseBookLoader):
 
     def _process_plan_chunks(self, jobs, index, p_to_save_len, pbar=None):
         for chunk in self._iter_plan_chunks(jobs):
-            if self.translate_model._fatal_error_detected:
-                print(
-                    "[bold red]Fatal translation error detected. Stopping chapter processing.[/bold red]"
-                )
-                break
             index, n = self._process_combined_paragraph(
                 [job.node for job in chunk],
                 index,
@@ -2153,11 +2148,6 @@ class EPUBBookLoader(BaseBookLoader):
         """
         if t_text is None:
             t_text = ""
-        if (
-            self.translate_model.TRANSLATION_ERROR_MARKER is not None
-            and t_text == self.translate_model.TRANSLATION_ERROR_MARKER
-        ):
-            return
         if unit.markers or MARKER_OPEN in t_text:
             # Lenient by decision: a lost marker is reconciled and reported,
             # never a failed unit and never a retry. Marker placement is not
@@ -2514,23 +2504,8 @@ class EPUBBookLoader(BaseBookLoader):
             self._note_misalign_recovery()
             return self._divide_and_translate(texts, translator, units)
         except Exception as e:
-            if translator._fatal_error_detected:
-                # a clone's fatal flag must reach the shared model, or the
-                # other workers keep firing at an endpoint already known dead
-                self.translate_model._fatal_error_detected = True
-                print(
-                    "[bold red]Fatal translation error detected. "
-                    "Aborting translation.[/bold red]"
-                )
-                print(f"[bold red]Error: {str(e)}[/bold red]")
-                return [translator.TRANSLATION_ERROR_MARKER] * len(texts)
             print(f"[bold red]Translation error: {str(e)}[/bold red]")
             raise
-        if translator._fatal_error_detected:
-            # some translators (gemini) mark fatal and return error markers
-            # instead of raising — the flag must still reach the shared
-            # model, or a clone's death stays invisible to other workers
-            self.translate_model._fatal_error_detected = True
         if len(result) == len(texts):
             evidence = self._marker_slot_mismatch(
                 texts, result, units
@@ -2738,13 +2713,6 @@ class EPUBBookLoader(BaseBookLoader):
         """
         if translated_text is None:
             translated_text = ""
-
-        # Skip insertion if translation failed
-        if (
-            self.translate_model.TRANSLATION_ERROR_MARKER is not None
-            and translated_text == self.translate_model.TRANSLATION_ERROR_MARKER
-        ):
-            return
 
         # Check if paragraph has excluded content tags
         exclude_tags_list = self._exclude_tags_tuple()
@@ -2965,13 +2933,6 @@ class EPUBBookLoader(BaseBookLoader):
 
         translate_iter = iter(translated_text_list)
         for k, p, text, cached in entries:
-            # Check for fatal error and stop immediately
-            if self.translate_model._fatal_error_detected:
-                print(
-                    "[bold red]Fatal translation error detected. Stopping paragraph processing.[/bold red]"
-                )
-                break
-
             if text is not None:
                 # Fresh translation
                 t = next(translate_iter)
@@ -2979,19 +2940,7 @@ class EPUBBookLoader(BaseBookLoader):
                 self.p_to_save.append(t)
                 if not self.quiet:
                     print(text)
-                # Check if translation failed
-                if (
-                    self.translate_model.TRANSLATION_ERROR_MARKER is not None
-                    and t == self.translate_model.TRANSLATION_ERROR_MARKER
-                ):
-                    # an error is a signal, not an echo: it prints even in
-                    # quiet mode
-                    print(
-                        "[bold red][Translation failed for this paragraph][/bold red]"
-                    )
-                elif not self.quiet:
                     print(f"[bold green]{t}[/bold green]")
-                if not self.quiet:
                     print()
             else:
                 # Resumed from cache
@@ -3229,7 +3178,6 @@ class EPUBBookLoader(BaseBookLoader):
             fixstart,
             fixend,
         )
-        self._stop_on_fatal_translation()
         self._write_book(f"{name_fix}", new_book)
         # --retranslate leaves by `exit(0)` right after this, so this is the
         # end of that run and the file it produced.
@@ -3521,13 +3469,6 @@ class EPUBBookLoader(BaseBookLoader):
                 if is_test_done:
                     break
 
-                # Check for fatal error during processing
-                if self.translate_model._fatal_error_detected:
-                    print(
-                        "[bold red]Fatal translation error detected. Stopping chapter processing.[/bold red]"
-                    )
-                    break
-
                 if not p.text or self._is_special_text(p.text):
                     # Skip empty/special paragraphs without updating progress bar
                     continue
@@ -3640,8 +3581,6 @@ class EPUBBookLoader(BaseBookLoader):
                 # own context buffers: chapters run out of order here
                 plan_translator = self._clone_translator_for_context()
                 for chunk in self._iter_plan_chunks(chapter_plan.jobs):
-                    if self.translate_model._fatal_error_detected:
-                        break
                     fresh = []
                     for job in chunk:
                         idx = job.global_index
@@ -4023,12 +3962,6 @@ class EPUBBookLoader(BaseBookLoader):
         )
         raise SystemExit(1)
 
-    def _stop_on_fatal_translation(self):
-        if self.translate_model._fatal_error_detected:
-            self._abort_book(
-                "Fatal translation error detected. Aborting book creation."
-            )
-
     def _make_bilingual_book(self):
         # Before the plan is built and before anything is translated: a
         # checkpoint written into another language (or under another prompt,
@@ -4045,8 +3978,6 @@ class EPUBBookLoader(BaseBookLoader):
             self.context_flag,
             language=self.language_tag,
         )
-
-        self._stop_on_fatal_translation()
 
         # Before plan mode, not behind it: the budget is pinned for grouped
         # and ungrouped session runs alike, so a run that never enters plan
@@ -4166,10 +4097,6 @@ class EPUBBookLoader(BaseBookLoader):
                     }
 
                     for future in as_completed(future_to_item):
-                        # Check for fatal error
-                        if self.translate_model._fatal_error_detected:
-                            break
-
                         item = future_to_item[future]
                         try:
                             result = future.result()
@@ -4195,7 +4122,6 @@ class EPUBBookLoader(BaseBookLoader):
                 chapter_pbar.close()
                 # The executor has joined: no worker can add to progress
                 # after we checkpoint the completed prefix.
-                self._stop_on_fatal_translation()
                 self._print_usage()
                 if failed_chapters:
                     # fail loud: a partial book must not masquerade as done
@@ -4218,10 +4144,6 @@ class EPUBBookLoader(BaseBookLoader):
 
                 for chapter_plan in output_plans:
                     item = chapter_plan.item
-                    # Check for fatal error before processing each item
-                    if self.translate_model._fatal_error_detected:
-                        break
-
                     index = self.process_item(
                         item,
                         index,
@@ -4234,12 +4156,10 @@ class EPUBBookLoader(BaseBookLoader):
 
                 # Close progress bar
                 pbar.close()
-                self._stop_on_fatal_translation()
                 self._print_usage()
             name, _ = os.path.splitext(self.epub_name)
             if self.batch_flag:
                 self.translate_model.batch()
-                self._stop_on_fatal_translation()
             else:
                 self._write_book(f"{name}_bilingual.epub", new_book)
                 self.announce_saved_book(f"{name}_bilingual.epub")

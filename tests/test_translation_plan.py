@@ -7,7 +7,6 @@ Fixtures:
   div.poetry_line*; tests skip if the file is absent.
 """
 
-import copy as copy_mod
 import json
 import os
 import re
@@ -836,9 +835,6 @@ class TestPlanArtifact:
 
 class FakeModel:
     """Minimal translator satisfying EPUBBookLoader's expectations."""
-
-    TRANSLATION_ERROR_MARKER = None
-    _fatal_error_detected = False
 
     def __init__(self, key, language, **kwargs):
         self.list_calls = []
@@ -2152,23 +2148,6 @@ class TestEpubHardening:
         with pytest.raises(SystemExit) as excinfo:
             loader.make_bilingual_book()
         assert excinfo.value.code == 1
-
-    def test_clone_fatal_flag_propagates_without_an_exception(self, tmp_path):
-        # review finding: gemini marks itself fatal and returns error
-        # markers instead of raising, so a clone's death stayed invisible to
-        # the shared model and the other workers kept firing
-        loader, _ = _make_loader(tmp_path, FakeModel)
-        clone = copy_mod.copy(loader.translate_model)
-        clone.context_list = []
-        clone.context_translated_list = []
-
-        def marker_return(text_list):
-            clone._fatal_error_detected = True
-            return [clone.TRANSLATION_ERROR_MARKER] * len(text_list)
-
-        clone.translate_list = marker_return
-        loader._translate_texts_aligned(["one", "two"], clone)
-        assert loader.translate_model._fatal_error_detected
 
     def test_recovery_book_replay_honors_file_filters(self, tmp_path):
         # review finding: the positional cache is written over the filtered

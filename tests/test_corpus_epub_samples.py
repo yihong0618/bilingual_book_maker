@@ -404,10 +404,8 @@ class MarkerModel:
     """
 
     is_test = False
-    TRANSLATION_ERROR_MARKER = None
 
     def __init__(self, key="", language="zh-hans", **kwargs):
-        self._fatal_error_detected = False
         self.seen = []
 
     def rotate_key(self):

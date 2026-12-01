@@ -52,10 +52,8 @@ EPUBCHECK_HOME = "https://github.com/w3c/epubcheck/releases"
 class StandInModel:
     """Translates without a network, and marks what it touched."""
 
-    TRANSLATION_ERROR_MARKER = "[Translation unavailable]"
-
     def __init__(self, *args, **kwargs):
-        self._fatal_error_detected = False
+        pass
 
     def translate(self, text):
         return f"翻訳 {text}"

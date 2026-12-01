@@ -664,7 +664,6 @@ def test_cut_off_batch_is_halved_by_the_loader_ladder():
 
     parse = Mock(side_effect=parse)
     translator = _translator(parse=parse)
-    translator._fatal_error_detected = False
     translator.capabilities.verdicts["test-model"] = "strict"
     loader = EPUBBookLoader.__new__(EPUBBookLoader)
     loader.translate_model = translator

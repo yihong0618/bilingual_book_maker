@@ -251,8 +251,6 @@ def _plan_loader(tmp_path, model_cls, **attrs):
 class _RecordingModel:
     """Minimal translator that records the size of every batch it is sent."""
 
-    TRANSLATION_ERROR_MARKER = None
-    _fatal_error_detected = False
     degree = False
 
     def __init__(self, key, language, **kwargs):
