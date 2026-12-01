@@ -313,14 +313,15 @@ def test_a_translated_heading_joins_its_entry_and_is_not_a_second_one(
         "Grain 1.1.1.1.1",
         "Chapter Two",
     ]
-    assert [t for _, t, _ in entries] == [f"{h} / 译:{h}" for h in headings]
+    # the fake's `译:` is written `译：` for a Chinese target
+    assert [t for _, t, _ in entries] == [f"{h} / 译：{h}" for h in headings]
     with zipfile.ZipFile(bundle.epub) as archive:
         body = "".join(
             archive.read(name).decode("utf-8")
             for name in archive.namelist()
             if name.endswith(".xhtml") and "nav" not in name
         )
-    assert "译:Book Title" in body
+    assert "译：Book Title" in body
 
 
 # --------------------------------------------------------------------------
@@ -542,7 +543,7 @@ def test_heading_shapes_survive_translation_then_navigation(
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     export_epub(bundle, pandoc=pandoc)
     entries = toc_entries(bundle.epub)
-    assert [label for _, label, _ in entries] == [f"{l} / 译:{l}" for l in labels]
+    assert [label for _, label, _ in entries] == [f"{l} / 译：{l}" for l in labels]
     assert [href.partition("#")[2] for _, _, href in entries] == anchors
     ast = parse_markdown(pandoc, bundle.bilingual_markdown.read_text())
     divs = [b for b in ast["blocks"] if b["t"] == "Div"]

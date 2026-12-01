@@ -143,9 +143,10 @@ def test_an_interrupted_translation_resumes_on_another_endpoint(
     assert second, "the resumed run translated nothing"
     assert not set(first) & set(second), "already-translated blocks were repaid"
     body = bundle.bilingual_markdown.read_text(encoding="utf-8")
-    # The kept batches are the first endpoint's words, the rest the second's.
-    assert body.count("译:") == 2
-    assert "另:" in body
+    # The kept batches are the first endpoint's words, the rest the second's
+    # (each mark's colon written full-width for the Chinese target).
+    assert body.count("译：") == 2
+    assert "另：" in body
     assert bundle.stage_status("translate") == "completed"
 
     out = capsys.readouterr().out
@@ -194,7 +195,7 @@ def test_a_second_interruption_keeps_the_history_and_repays_nothing(
     assert len(a) == 2 and len(b) == 2 and c
     assert len(set(a + b + c)) == len(a) + len(b) + len(c), "a block was repaid"
     body = bundle.bilingual_markdown.read_text(encoding="utf-8")
-    assert body.count("译:") == 2 and "另:" in body and "三:" in body
+    assert body.count("译：") == 2 and "另：" in body and "三：" in body
     history = json.loads(manifest_text(bundle))["translation"]["endpoint_history"]
     assert [dict(e["endpoint"])["model"] for e in history] == ["model-a", "model-b"]
 

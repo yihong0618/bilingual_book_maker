@@ -94,7 +94,8 @@ def test_two_page_pdf_extracts_translates_and_exports(tmp_path, monkeypatch):
     for text in PAGES:
         original = body.find(text)
         assert original != -1, f"{text!r} is not in the EPUB"
-        translated = body.find(f"译:{text}", original)
+        # the stand-in's `译:` is written `译：` for a Chinese target
+        translated = body.find(f"译：{text}", original)
         assert translated != -1, f"no translation of {text!r} in the EPUB"
         between = body[original + len(text) : translated]
         assert '<div class="bbm-translation"' in between, between
@@ -146,4 +147,4 @@ def test_the_docker_smoke_runner_makes_a_bilingual_epub(tmp_path):
         )
     assert 'class="bbm-translation"' in body
     assert "first page" in body
-    assert "译:" in body
+    assert "译：" in body

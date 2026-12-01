@@ -631,7 +631,8 @@ def test_the_bundle_it_produces_translates_and_exports_like_any_other(
     # comments, so a reader never sees them and the model never gets them.
     assert "<!-- page 1 -->" in text
     assert "<!-- page 1 -->" in body
-    assert "<p>page 1" not in body and "译:<!--" not in body
+    # (the stand-in's `译:` is written `译：` for a Chinese target)
+    assert "<p>page 1" not in body and "译：<!--" not in body
     # The marker above the first heading must not become a chapter of its
     # own: that is an empty page with a table-of-contents entry.
     assert "page 1" not in nav

@@ -26,6 +26,7 @@ import json
 import re
 import unicodedata
 import time
+from collections import Counter
 from pathlib import Path
 
 from book_maker.loader.disclosure import CREDIT_CLASS, CREDIT_PREFIX, credit_name
@@ -33,9 +34,10 @@ from book_maker.loader.md_loader import MarkdownBookLoader
 from book_maker.markdown_spans import CODE_SPAN, MATH_SPANS
 from book_maker.redaction import redact
 from book_maker.translation_checks import suspected_echo
+from book_maker.zh_punctuation import chinese_target, full_width
 
 from .bundle import TRANSLATE_RESULT, TRANSLATE_STATE, TRANSLATE_TEMP, sha256_file
-from .messages import ECHO_UNRESOLVED
+from .messages import ECHO_UNRESOLVED, ZH_PUNCTUATION_WRITTEN
 from .preflight import MARKDOWN_FORMAT, parse_markdown, run_tool
 
 TRANSLATION_CLASS = "bbm-translation"
@@ -137,6 +139,12 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
     # `source.md` lines of blocks that came back as their source.
     _stamped_headings = None
     echo_lines = ()
+    # For a Chinese target, ASCII punctuation next to Chinese text in a
+    # translation is written full-width (`zh_punctuation.full_width`) as the
+    # book is assembled; `--no-zh-punctuation` turns it off. The saved
+    # translations keep what the model wrote. Counted per assembly, by kind.
+    _zh_punctuation = True
+    zh_punctuation_counts = None
 
     # -- where the files go -------------------------------------------
     def _state_path(self, md_name):
@@ -255,6 +263,10 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
 
     def _assemble_render_items(self, render_items, batches, translated_batches):
         self.pair_count = 0
+        self.zh_punctuation_counts = Counter()
+        self._full_width = self._zh_punctuation and chinese_target(
+            self._language_tag or self.target_language
+        )
         self.batch_count = len(batches)
         self.untranslated_batches = sum(
             1 for translated in translated_batches if not translated
@@ -290,14 +302,16 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
         self.pair_count += 1
         match = HEADING.match(source_text.strip())
         if match:
-            translation = self._heading_translation(translated_text)
+            translation = self._punctuated(self._heading_translation(translated_text))
             if self.single_translate:
                 result.append(self._heading_line(match, translation))
                 return
             result.append(self._heading_line(match, None))
             result.append(self._translation_block(self._shield_marker("", translation)))
             return
-        translation = self._translation_text(source_text, translated_text)
+        translation = self._punctuated(
+            self._translation_text(source_text, translated_text)
+        )
         if not self.single_translate:
             result.append(source_text)
         if translation:
@@ -307,6 +321,21 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
             # Nothing but an image or a note marker: the source copy of the
             # block is the only place it can live.
             result.append(source_text)
+
+    def _punctuated(self, translation):
+        """`translation` with full-width punctuation next to Chinese text.
+
+        Only for a Chinese target and unless turned off; anything else is
+        returned as it came. Applied to the text the book shows, never to
+        the saved translation, so every pair a book is assembled from --
+        resumed batches included -- gets it, and the checkpoint keeps what
+        the model wrote.
+        """
+        if not translation or not self._full_width:
+            return translation
+        normalized = full_width(translation)
+        self.zh_punctuation_counts.update(normalized.counts)
+        return normalized.text
 
     @staticmethod
     def _translation_text(source_text, translated_text):
@@ -493,7 +522,14 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
     def make_bilingual_book(self):
         super().make_bilingual_book()
         self._report_echoes()
+        self._report_zh_punctuation()
         self._write_completion_record()
+
+    def _report_zh_punctuation(self):
+        """One line, when the finished book had any mark written full-width."""
+        count = sum(self.zh_punctuation_counts.values())
+        if count:
+            print(ZH_PUNCTUATION_WRITTEN.format(count=count))
 
     def _report_echoes(self):
         """Say once which blocks came back identical, and record them.
@@ -570,7 +606,7 @@ def echo_warning(lines):
 
 
 def reading_edition_loader_class(
-    bundle, *, language_tag=None, heading_ids=(), pandoc=None
+    bundle, *, language_tag=None, heading_ids=(), pandoc=None, zh_punctuation=True
 ):
     """A loader class bound to one bundle, for `cli.main`'s md seam.
 
@@ -588,5 +624,6 @@ def reading_edition_loader_class(
         _heading_ids = tuple(heading_ids)
         _pandoc = pandoc
         _bundle = bundle
+        _zh_punctuation = zh_punctuation
 
     return BundleMarkdownLoader

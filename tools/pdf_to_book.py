@@ -96,6 +96,7 @@ def build_parser():
         "translate", help=messages.HELP_TRANSLATE, allow_abbrev=False
     )
     translate.add_argument("bundle", help=messages.HELP_BUNDLE)
+    _add_zh_punctuation(translate)
 
     export = sub.add_parser("export", help=messages.HELP_EXPORT, allow_abbrev=False)
     export.add_argument("bundle", help=messages.HELP_BUNDLE)
@@ -111,7 +112,22 @@ def build_parser():
     _add_pdf_options(run)
     run.add_argument("--title", default=None, help=messages.HELP_TITLE)
     run.add_argument("--language", default=None, help=messages.HELP_LANGUAGE)
+    _add_zh_punctuation(run)
     return parser
+
+
+def _add_zh_punctuation(parser):
+    """`--no-zh-punctuation`, on the commands that write a translation.
+
+    The harness's own option, typed before `--`: after it the option would
+    reach the translation run, which does nothing with it.
+    """
+    parser.add_argument(
+        "--no-zh-punctuation",
+        dest="zh_punctuation",
+        action="store_false",
+        help=messages.HELP_ZH_PUNCTUATION,
+    )
 
 
 def _add_pdf_options(parser):
@@ -303,7 +319,12 @@ def main(argv=None):
             render_figures(bundle, options.input, options.figure_policy)
         elif command == "translate":
             bundle = Bundle(options.bundle)
-            translate_bundle(bundle, check_options(trailing), pandoc=pandoc)
+            translate_bundle(
+                bundle,
+                check_options(trailing),
+                pandoc=pandoc,
+                zh_punctuation=options.zh_punctuation,
+            )
         elif command == "export":
             bundle = Bundle(options.bundle)
             if options.figure_policy is not None:
@@ -342,7 +363,12 @@ def main(argv=None):
                 **structure,
             )
             render_figures(bundle, options.input, options.figure_policy)
-            translate_bundle(bundle, bbm_options, pandoc=pandoc)
+            translate_bundle(
+                bundle,
+                bbm_options,
+                pandoc=pandoc,
+                zh_punctuation=options.zh_punctuation,
+            )
             export_epub(
                 bundle,
                 pandoc=pandoc,

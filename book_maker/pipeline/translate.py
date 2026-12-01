@@ -455,8 +455,13 @@ def language_tag(options):
         raise PipelineError(f"--language is not usable: {err}", stage=STAGE)
 
 
-def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
-    """Translate `source.md` into `book_bilingual.md`. Returns its path."""
+def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=True):
+    """Translate `source.md` into `book_bilingual.md`. Returns its path.
+
+    `zh_punctuation` False keeps a Chinese translation's punctuation as the
+    model wrote it (`--no-zh-punctuation`). It shapes the written book, not
+    what the model is asked, so it is not part of the identity.
+    """
     bbm_options = check_options(bbm_options)
     options = parse_bbm_options(bbm_options)
     manifest = bundle.read_manifest()
@@ -542,6 +547,7 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
         language_tag=tag,
         heading_ids=report.top_level_heading_ids,
         pandoc=pandoc,
+        zh_punctuation=zh_punctuation,
     )
     runner = main
     if runner is None:

@@ -545,3 +545,18 @@ HELP_PANDOC = "Pandoc executable; defaults to PATH lookup."
 HELP_TITLE = "Book title; otherwise use source metadata or the filename."
 HELP_LANGUAGE = "Target language tag for EPUB metadata."
 HELP_TRAILING = "BBM translation options after --."
+
+# Full-width punctuation for a Chinese target (`book_maker.zh_punctuation`):
+# ASCII marks next to Chinese text in a translation the reading edition
+# writes. The lead's text, verbatim (261201); the harness has no --to-epub,
+# so its copy of the help opens with its own condition (not the lead's).
+ZH_PUNCTUATION_WRITTEN = (
+    "Chinese punctuation: {count} ASCII marks next to Chinese text were "
+    "written full-width (--no-zh-punctuation keeps them)."
+)
+_ZH_PUNCTUATION_BODY = (
+    "keep the translation's punctuation as the model wrote it. By default "
+    "ASCII , : ; ! ? ( ) next to Chinese text are written full-width."
+)
+HELP_ZH_PUNCTUATION_CLI = "With --to-epub and a Chinese target: " + _ZH_PUNCTUATION_BODY
+HELP_ZH_PUNCTUATION = "With a Chinese target: " + _ZH_PUNCTUATION_BODY

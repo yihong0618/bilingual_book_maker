@@ -42,6 +42,7 @@ from book_maker.pipeline.messages import (
     HELP_OCR_ENGINE_CLI,
     HELP_OCR_REPLACE_LAYER,
     HELP_PDF_IMAGE_DPI_CLI,
+    HELP_ZH_PUNCTUATION_CLI,
     OCR_REPLACE_NEEDS_OCR,
 )
 from book_maker.pipeline.pdf_figures import (
@@ -1736,6 +1737,17 @@ COMPAT_RULES = (
         ),
     ),
     CompatRule(
+        "C39",
+        "warn",
+        lambda f: not getattr(f.options, "zh_punctuation", True)
+        and not f.options.to_epub,
+        lambda f: (
+            "--no-zh-punctuation keeps the ASCII punctuation the model wrote "
+            "next to Chinese text, which only the --to-epub route rewrites; "
+            "this run reads it and does nothing with it."
+        ),
+    ),
+    CompatRule(
         "C37",
         "warn",
         lambda f: getattr(f.options, "pdf_image_dpi", FIGURE_POLICY_DEFAULT.value)
@@ -2659,6 +2671,13 @@ off. Minimum 1.
         help=HELP_PDF_IMAGE_DPI_CLI.format(default=FIGURE_POLICY_DEFAULT.value),
     )
     parser.add_argument(
+        "--no-zh-punctuation",
+        dest="zh_punctuation",
+        action="store_false",
+        default=True,
+        help=HELP_ZH_PUNCTUATION_CLI,
+    )
+    parser.add_argument(
         "--device",
         dest="device",
         default=None,
@@ -3104,6 +3123,7 @@ def run_to_epub(options, argv):
             quiet=options.quiet,
             figure_policy=FigurePolicy("dpi", options.pdf_image_dpi),
             pdf_parser=options.pdf_parser,
+            zh_punctuation=options.zh_punctuation,
         )
     except PipelineError as err:
         detail = (

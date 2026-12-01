@@ -174,7 +174,7 @@ def test_edited_bilingual_markdown_is_exported_without_retranslation(
     bundle = prepared(tmp_path, pandoc)
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     edited = bundle.bilingual_markdown.read_text(encoding="utf-8").replace(
-        "译:第一段。", "译:改过的第一段。"
+        "译：第一段。", "译：改过的第一段。"
     )
     bundle.bilingual_markdown.write_text(edited, encoding="utf-8")
 
@@ -189,13 +189,13 @@ def test_edited_bilingual_markdown_is_exported_without_retranslation(
             for name in archive.namelist()
             if name.endswith(".xhtml")
         )
-    assert "译:改过的第一段。" in body
+    assert "译：改过的第一段。" in body
 
     # A later translate run must not quietly overwrite that edit.
     with pytest.raises(PipelineError) as refused:
         translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     assert refused.value.detail == BILINGUAL_EDITED_EXPORT.format(bundle=bundle.root)
-    assert "译:改过的第一段。" in bundle.bilingual_markdown.read_text(encoding="utf-8")
+    assert "译：改过的第一段。" in bundle.bilingual_markdown.read_text(encoding="utf-8")
 
 
 # --------------------------------------------------------------------------
@@ -495,7 +495,7 @@ def test_front_matter_above_the_first_heading_does_not_break_the_nav(
         )
     toc = re.search(r'<nav[^>]*epub:type="toc".*?</nav>', nav, re.S).group(0)
     assert toc.count("<a href=") == 1
-    assert "NVIDIA" in body and "译:NVIDIA" in body
+    assert "NVIDIA" in body and "译：NVIDIA" in body
 
 
 def test_a_banner_s_translation_is_judged_with_its_banner_not_by_its_length(
@@ -511,7 +511,7 @@ def test_a_banner_s_translation_is_judged_with_its_banner_not_by_its_length(
     bundle = prepared(tmp_path, pandoc, text)
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     translated = bundle.bilingual_markdown.read_text(encoding="utf-8")
-    assert f"译:{banner}" in translated  # 82 characters, past the banner limit
+    assert f"译：{banner}" in translated  # 82 characters, past the banner limit
 
     export_epub(bundle, pandoc=pandoc)
 
@@ -617,7 +617,7 @@ def test_resume_translates_only_the_pending_blocks(tmp_path, pandoc, fake_format
     assert second, "the resumed run translated nothing"
     assert not set(first) & set(second), "already-translated blocks were repaid"
     body = bundle.bilingual_markdown.read_text(encoding="utf-8")
-    assert body.count("译:Chapter One") == 1
+    assert body.count("译：Chapter One") == 1
     assert bundle.stage_status("translate") == "completed"
 
 
@@ -1168,7 +1168,7 @@ def test_an_image_inside_prose_appears_once_and_keeps_its_sentence(
     divs = translation_divs(blocks(pandoc, text))
     assert len(divs) == 2  # the heading and the paragraph
     rendered = text.split("::: {.bbm-translation")[2]
-    assert "译:" in rendered
+    assert "译：" in rendered
     assert "the sentence continues after it" in rendered
 
     export_epub(bundle, pandoc=pandoc)
@@ -1233,8 +1233,8 @@ def test_a_numbered_translation_stays_prose(tmp_path, pandoc, monkeypatch):
     bundle = prepared(tmp_path, pandoc, text)
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     bilingual = bundle.bilingual_markdown.read_text(encoding="utf-8")
-    assert "1\\. 译:Introduction" in bilingual
-    assert "(a\\) 译:A step." in bilingual
+    assert "1\\. 译：Introduction" in bilingual
+    assert "(a\\) 译：A step." in bilingual
     parsed = blocks(pandoc, bilingual)
     lists = [b for b in parsed if b["t"] == "OrderedList"]
     # the source's own list, translated, and nothing else
@@ -1339,7 +1339,7 @@ def test_a_heading_with_a_stray_emphasis_marker_keeps_its_id_out_of_the_text(
 # copies anything beside the PDF (it could not tell the route's copy from an
 # unrelated or edited file of the same name); no new main-CLI flag.
 # --------------------------------------------------------------------------
-EDIT_FROM = "译:第一段。"
+EDIT_FROM = "译：第一段。"
 EDIT_TO = "译:手工修订的第一段。"
 
 
@@ -1498,7 +1498,7 @@ def test_a_sample_stays_a_sample_through_the_harness_export(
     # The sample's first two blocks are the ones translated.
     text = bundle.bilingual_markdown.read_text(encoding="utf-8")
     bundle.bilingual_markdown.write_text(
-        text.replace("译:Chapter One", "译:手工修订的标题"), encoding="utf-8"
+        text.replace("译：Chapter One", "译：手工修订的标题"), encoding="utf-8"
     )
     assert load_harness().main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
 

@@ -64,6 +64,10 @@ OWNED_OPTIONS = (
     "--no-gpu",
     "--no-formula-images",
     "--ocr-replace-layer",
+    # How a Chinese translation's punctuation is written into the book, not
+    # what the model is asked: kept out of the translation run (where row
+    # C39 would warn) and of its fingerprint.
+    "--no-zh-punctuation",
 )
 OWNED_VALUE_OPTIONS = (
     "--book_name",
@@ -170,6 +174,7 @@ def pdf_to_epub(
     pandoc=None,
     figure_policy=FIGURE_POLICY_DEFAULT,
     pdf_parser=PDF_PARSER,
+    zh_punctuation=True,
     prepare_stage=prepare,
     figure_stage=render_figures,
     translate_stage=translate_bundle,
@@ -180,6 +185,9 @@ def pdf_to_epub(
     `pdf_parser` picks the engine that reads a PDF: docling (local models)
     or datalab (the hosted Convert API). A Markdown file -- one Datalab
     wrote earlier, say -- is imported instead, and neither engine runs.
+
+    `zh_punctuation` False (`--no-zh-punctuation`) keeps a Chinese
+    translation's ASCII punctuation as the model wrote it.
 
     The stage functions are parameters so the routing can be tested without
     a PDF parser, a model or Pandoc; the defaults are the real stages and
@@ -272,7 +280,13 @@ def pdf_to_epub(
     figure_stage(bundle, pdf, figure_policy)
     destination = epub_path(pdf, pages)
     try:
-        translate_stage(bundle, options, pandoc=executable)
+        translate_stage(
+            bundle,
+            options,
+            pandoc=executable,
+            # Handed on only when turned off, as the stage's seams take it.
+            **({} if zh_punctuation else {"zh_punctuation": False}),
+        )
     except BilingualEdited as edited:
         # The translate stage refuses a hand-edited book_bilingual.md
         # without knowing this route's copy; the route's refusal names the

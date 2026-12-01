@@ -386,6 +386,16 @@ class TestStops:
         )
         assert "C37" not in tripped(f)
 
+    def test_the_punctuation_opt_out_beside_to_epub_is_not_warned_about(self):
+        f = facts(
+            ["--book_name", "b.pdf", "--to-epub", "--no-zh-punctuation"],
+            book_type="pdf",
+        )
+        assert "C39" not in tripped(f)
+
+    def test_the_default_punctuation_is_never_warned_about(self):
+        assert "C39" not in tripped(facts(["--book_name", "b.md"], book_type="md"))
+
     def test_the_default_image_dpi_is_never_warned_about(self):
         f = facts(["--book_name", "b.pdf"], book_type="pdf")
         assert "C37" not in tripped(f)
@@ -870,6 +880,16 @@ WARN_FIXTURES = [
         ["--no-formula-images"],
         {},
         "only runs with --to-epub",
+    ),
+    (
+        # C39: --no-zh-punctuation keeps a Chinese translation's ASCII
+        # marks, which only the --to-epub route writes full-width (261201)
+        "C39",
+        ["--no-zh-punctuation"],
+        {},
+        "--no-zh-punctuation keeps the ASCII punctuation the model wrote next "
+        "to Chinese text, which only the --to-epub route rewrites; this run "
+        "reads it and does nothing with it.",
     ),
     (
         # C37: --pdf-image-dpi sets how sharp the PDF route draws figures,
