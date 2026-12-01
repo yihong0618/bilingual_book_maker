@@ -88,6 +88,7 @@ bbook_maker --book_name book.epub --model orcarouter --language ja
 | 阿里 Qwen（DashScope） | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
 | SiliconFlow | `https://api.siliconflow.cn/v1` |
 | OpenRouter | `https://openrouter.ai/api/v1` |
+| OpenDesign Go | `https://amr-link.open-design.ai/v1` |
 | Azure OpenAI | 部署的 OpenAI 兼容 URL；`--model` 写部署名 |
 | Ollama | `http://localhost:11434/v1` |
 | vLLM / LM Studio / llama.cpp | 它们提供服务的任何主机 |
