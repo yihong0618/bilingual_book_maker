@@ -429,6 +429,27 @@ TRANSLATION_REUSED = (
     "Translation reused: {path} (same source and settings; delete it to "
     "translate again)."
 )
+# An interrupted translation resumed on another endpoint (lead 261130):
+# {changes} is "; "-joined `name: before -> after` items, a credential
+# named as changed and never shown. The lead's text, verbatim.
+TRANSLATION_ENDPOINT_CHANGED = (
+    "Resuming on another endpoint ({changes}): the batches already "
+    "translated are kept and the rest are translated on this one, so the "
+    "book mixes the two; the session context starts fresh."
+)
+# Any settings change on an unfinished bundle is refused while it holds
+# Message Batches (`--batch-api`): they were paid for under the old settings
+# and can be collected only with them, also when a kill left no other
+# checkpoint (Astra re-check 261130). {path} is the batch file,
+# shell-quoted. The lead's text, verbatim.
+MESSAGE_BATCHES_PENDING = (
+    "{path} holds Message Batches this bundle submitted under its previous "
+    "settings; rerun with those settings to collect them before changing "
+    "anything, or move the file aside to give them up."
+)
+ENDPOINT_CREDENTIAL_CHANGED = "{name} changed"
+ENDPOINT_VALUE_CHANGED = "{name}: {before} -> {after}"
+ENDPOINT_DEFAULT = "default"
 
 # Argument and subcommand help, as authored.
 DESCRIPTION = "Create bilingual Markdown and a reflowable EPUB from PDF or Markdown."

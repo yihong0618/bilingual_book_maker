@@ -75,6 +75,16 @@ STATE_OTHER_ENDPOINT = (
 )
 
 
+def state_path_beside(resume_state):
+    """`<resume state>.claude-batch.json`: where a run keeps its Message Batches.
+
+    Beside the loader's resume file, so on the `--to-epub` route the batches
+    live and resume with the rest of the bundle's translation state.
+    """
+    state = Path(resume_state)
+    return state.with_name(f"{state.stem}.claude-batch.json")
+
+
 class BatchPending(BaseException):
     """Control flow, not a failure: the request was recorded for the batch.
 

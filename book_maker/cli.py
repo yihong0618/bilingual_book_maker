@@ -3023,13 +3023,10 @@ def retire_pdf_aliases(options):
 
 
 def message_batch_state_path(loader):
-    """`<resume state>.claude-batch.json`, beside the loader's resume file.
+    """The loader's Message Batch file (`claude_batch.state_path_beside`)."""
+    from book_maker.translator.claude_batch import state_path_beside
 
-    On the `--to-epub` route that is the bundle's `.work/`, so the batch
-    lives and resumes with the rest of the bundle's translation state.
-    """
-    state = Path(loader.bin_path)
-    return state.with_name(f"{state.stem}.claude-batch.json")
+    return state_path_beside(loader.bin_path)
 
 
 def attach_message_batches(loader):

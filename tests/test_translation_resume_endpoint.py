@@ -1,0 +1,384 @@
+"""An interrupted bundle translation resumed on another endpoint.
+
+A quota spent on one endpoint, the rest of the book on another (lead
+261130): the saved batches are cut from the source alone and the session
+window starts fresh on every resume, so an interrupted bundle resumes when
+only the endpoint -- format, model, address, key, proxy, headers, provider
+-- changed. Everything the model is asked must still match, a finished
+translation is still not reused on another model, and a credential is never
+shown. The real bundle, CLI, Markdown loader and Pandoc; only the two
+models are fixed, each answering in its own words so a book shows which one
+translated each block.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+from pipeline_helpers import (  # noqa: E402
+    FIXTURE,
+    FakeTranslator,
+    pandoc_or_skip,
+    register_fake_format,
+    write_fixture,
+)
+
+from book_maker.pipeline.bundle import TRANSLATE_STATE, Bundle  # noqa: E402
+from book_maker.pipeline.errors import PipelineError  # noqa: E402
+from book_maker.pipeline.importer import import_markdown  # noqa: E402
+from book_maker.pipeline.messages import (  # noqa: E402
+    MESSAGE_BATCHES_PENDING,
+    SETTINGS_CHANGED,
+)
+from book_maker.pipeline.translate import translate_bundle  # noqa: E402
+
+
+class ModelTranslator(FakeTranslator):
+    """The suite's fake, taking a model as the LLM formats do."""
+
+    instances = []
+
+    def set_model_list(self, names):
+        self.model_name = names[0]
+
+
+class OtherTranslator(ModelTranslator):
+    """The second endpoint: the same rule, its own mark."""
+
+    instances = []
+
+    def _answer(self, text):
+        return super()._answer(text).replace("译:", "另:")
+
+
+class ThirdTranslator(ModelTranslator):
+    instances = []
+
+    def _answer(self, text):
+        return super()._answer(text).replace("译:", "三:")
+
+
+# One block per batch, so an interruption lands on a batch boundary.
+COMMON = ["--language", "zh-hans", "--batch_size", "1"]
+FIRST = [
+    "--api_format",
+    "faketest",
+    "--model",
+    "model-a",
+    "--api_base",
+    "http://a.example/v1",
+    "--key",
+    "key-a-secret",
+] + COMMON
+# A quota switch: another format, model and key, no address.
+SECOND = [
+    "--api_format",
+    "fakeother",
+    "--model",
+    "model-b",
+    "--key",
+    "key-b-secret",
+] + COMMON
+THIRD = ["--api_format", "fakethird", "--model", "model-c"] + COMMON
+
+
+@pytest.fixture
+def pandoc():
+    return pandoc_or_skip()
+
+
+@pytest.fixture
+def formats(monkeypatch):
+    from book_maker import cli
+
+    register_fake_format(monkeypatch, "faketest", ModelTranslator)
+    register_fake_format(monkeypatch, "fakeother", OtherTranslator)
+    register_fake_format(monkeypatch, "fakethird", ThirdTranslator)
+    # Formats that take --model and --api_base, as the endpoints a quota
+    # sends a book between do.
+    monkeypatch.setattr(
+        cli, "LLM_FORMATS", cli.LLM_FORMATS + ("faketest", "fakeother", "fakethird")
+    )
+
+
+def prepared(tmp_path, pandoc):
+    book = write_fixture(tmp_path / "src", FIXTURE)
+    bundle = Bundle(tmp_path / "bundle").create()
+    import_markdown(bundle, book, pandoc=pandoc)
+    return bundle
+
+
+def translated(cls):
+    return [text for instance in cls.instances for text in instance.translated]
+
+
+def interrupted(bundle, options, pandoc, cls, after):
+    cls.fail_after = after
+    with pytest.raises(PipelineError) as stopped:
+        translate_bundle(bundle, options, pandoc=pandoc)
+    assert "stopped before finishing" in stopped.value.detail
+    cls.fail_after = None
+    assert bundle.work_file(TRANSLATE_STATE).is_file()
+
+
+def manifest_text(bundle):
+    return bundle.manifest_path.read_text(encoding="utf-8")
+
+
+def test_an_interrupted_translation_resumes_on_another_endpoint(
+    tmp_path, pandoc, formats, capsys
+):
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
+    first = translated(ModelTranslator)
+    assert len(first) == 2
+    capsys.readouterr()
+
+    translate_bundle(bundle, SECOND, pandoc=pandoc)
+
+    second = translated(OtherTranslator)
+    assert second, "the resumed run translated nothing"
+    assert not set(first) & set(second), "already-translated blocks were repaid"
+    body = bundle.bilingual_markdown.read_text(encoding="utf-8")
+    # The kept batches are the first endpoint's words, the rest the second's.
+    assert body.count("译:") == 2
+    assert "另:" in body
+    assert bundle.stage_status("translate") == "completed"
+
+    out = capsys.readouterr().out
+    assert "Resuming on another endpoint" in out
+    assert "api_format: faketest -> fakeother" in out
+    assert "model: model-a -> model-b" in out
+    # An address and a key are named, never shown.
+    assert "api_base changed" in out and "a.example" not in out
+    assert "key changed" in out
+    assert "key-a-secret" not in out and "key-b-secret" not in out
+
+    translation = json.loads(manifest_text(bundle))["translation"]
+    (entry,) = translation["endpoint_history"]
+    endpoint = dict(entry["endpoint"])
+    assert endpoint["api_format"] == "faketest"
+    assert endpoint["model"] == "model-a"
+    assert endpoint["api_base"].startswith("sha256:")
+    assert endpoint["key"].startswith("sha256:")
+    assert "a.example" not in manifest_text(bundle)
+    assert "key-a-secret" not in manifest_text(bundle)
+    assert "key-b-secret" not in manifest_text(bundle)
+    assert dict(map(tuple, translation["options"]))["model"] == "model-b"
+
+
+def test_a_second_interruption_keeps_the_history_and_repays_nothing(
+    tmp_path, pandoc, formats, capsys
+):
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
+    interrupted(bundle, SECOND, pandoc, OtherTranslator, after=2)
+    capsys.readouterr()
+
+    # The same endpoint again: a plain resume, no new history entry. (The
+    # count is cumulative, so it stops before its first text: an interruption
+    # inside a batch loses that batch whatever the endpoint.)
+    interrupted(bundle, SECOND, pandoc, OtherTranslator, after=2)
+    assert "Resuming on another endpoint" not in capsys.readouterr().out
+    history = json.loads(manifest_text(bundle))["translation"]["endpoint_history"]
+    assert [dict(e["endpoint"])["model"] for e in history] == ["model-a"]
+
+    translate_bundle(bundle, THIRD, pandoc=pandoc)
+
+    a, b, c = (
+        translated(cls) for cls in (ModelTranslator, OtherTranslator, ThirdTranslator)
+    )
+    assert len(a) == 2 and len(b) == 2 and c
+    assert len(set(a + b + c)) == len(a) + len(b) + len(c), "a block was repaid"
+    body = bundle.bilingual_markdown.read_text(encoding="utf-8")
+    assert body.count("译:") == 2 and "另:" in body and "三:" in body
+    history = json.loads(manifest_text(bundle))["translation"]["endpoint_history"]
+    assert [dict(e["endpoint"])["model"] for e in history] == ["model-a", "model-b"]
+
+
+def test_a_mixed_book_is_reused_on_its_last_endpoint_and_not_on_another(
+    tmp_path, pandoc, formats, capsys
+):
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
+    translate_bundle(bundle, SECOND, pandoc=pandoc)
+    finished = bundle.bilingual_markdown.read_text(encoding="utf-8")
+    OtherTranslator.instances = []
+    capsys.readouterr()
+
+    translate_bundle(bundle, SECOND, pandoc=pandoc)
+    assert "Translation reused" in capsys.readouterr().out
+    assert not translated(OtherTranslator)
+    assert bundle.bilingual_markdown.read_text(encoding="utf-8") == finished
+
+    # Another model on the finished book is another book: never a resume of
+    # the leftover state into a third mixture.
+    with pytest.raises(PipelineError) as refused:
+        translate_bundle(bundle, THIRD, pandoc=pandoc)
+    assert refused.value.detail == SETTINGS_CHANGED
+    assert not translated(ThirdTranslator)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--language", "ja"],
+        ["--batch_size", "3"],
+        ["--use_context"],
+        ["--extra_body", '{"reasoning_effort": "low"}'],
+        ["--temperature", "0.3"],
+    ],
+    ids=["language", "chunking", "context", "extra-body", "temperature"],
+)
+def test_an_endpoint_change_with_anything_else_is_still_refused(
+    tmp_path, pandoc, formats, extra
+):
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
+    before = manifest_text(bundle)
+    state = bundle.work_file(TRANSLATE_STATE).read_bytes()
+
+    with pytest.raises(PipelineError) as refused:
+        translate_bundle(bundle, SECOND + extra, pandoc=pandoc)
+    assert refused.value.detail == SETTINGS_CHANGED
+    assert manifest_text(bundle) == before
+    assert bundle.work_file(TRANSLATE_STATE).read_bytes() == state
+    assert not translated(OtherTranslator)
+
+
+def test_an_endpoint_change_over_an_edited_source_is_refused(tmp_path, pandoc, formats):
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
+    bundle.source.write_text(
+        bundle.source.read_text(encoding="utf-8").replace("Chapter One", "Chapter Two"),
+        encoding="utf-8",
+    )
+    with pytest.raises(PipelineError) as refused:
+        translate_bundle(bundle, SECOND, pandoc=pandoc)
+    assert refused.value.detail == SETTINGS_CHANGED
+
+
+def test_an_endpoint_change_over_an_edited_prompt_file_is_refused(
+    tmp_path, pandoc, formats
+):
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("Translate to {language}: {text}", encoding="utf-8")
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(
+        bundle, FIRST + ["--prompt", str(prompt)], pandoc, ModelTranslator, after=2
+    )
+    prompt.write_text("Render into {language}: {text}", encoding="utf-8")
+    with pytest.raises(PipelineError) as refused:
+        translate_bundle(bundle, SECOND + ["--prompt", str(prompt)], pandoc=pandoc)
+    assert refused.value.detail == SETTINGS_CHANGED
+
+
+@pytest.mark.parametrize(
+    "options",
+    [None, "not a list", [["model", "model-a", "extra"]], [{"model": "model-a"}]],
+    ids=["missing", "not-a-list", "bad-pair", "not-pairs"],
+)
+def test_recorded_options_that_prove_nothing_refuse_an_endpoint_change(
+    tmp_path, pandoc, formats, options
+):
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
+    data = json.loads(manifest_text(bundle))
+    if options is None:
+        del data["translation"]["options"]
+    else:
+        data["translation"]["options"] = options
+    bundle.manifest_path.write_text(json.dumps(data), encoding="utf-8")
+
+    with pytest.raises(PipelineError) as refused:
+        translate_bundle(bundle, SECOND, pandoc=pandoc)
+    assert refused.value.detail == SETTINGS_CHANGED
+
+
+def test_recorded_options_that_do_not_make_the_recorded_fingerprint_are_refused(
+    tmp_path, pandoc, formats
+):
+    # A manifest whose options were rewritten to look like today's apart from
+    # the endpoint proves nothing: they are checked against the fingerprint.
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
+    data = json.loads(manifest_text(bundle))
+    data["translation"]["options"] = [
+        entry for entry in data["translation"]["options"] if entry[0] != "batch_size"
+    ]
+    bundle.manifest_path.write_text(json.dumps(data), encoding="utf-8")
+
+    with pytest.raises(PipelineError) as refused:
+        translate_bundle(bundle, SECOND[:-2], pandoc=pandoc)
+    assert refused.value.detail == SETTINGS_CHANGED
+
+
+def test_a_key_in_the_address_is_never_shown_or_kept(tmp_path, pandoc, formats, capsys):
+    # A gateway that takes its key in the query string: the address is a
+    # credential the user:password check does not see (Astra review 261130).
+    first = list(FIRST)
+    first[first.index("http://a.example/v1")] = "http://a.example/v1?api_key=topsecret"
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(bundle, first, pandoc, ModelTranslator, after=2)
+    capsys.readouterr()
+
+    translate_bundle(bundle, SECOND, pandoc=pandoc)
+
+    assert "topsecret" not in capsys.readouterr().out
+    assert "topsecret" not in manifest_text(bundle)
+
+
+def test_an_equal_value_spelled_otherwise_is_not_an_endpoint_switch(
+    tmp_path, pandoc, formats, capsys
+):
+    # 0.0 and -0.0 are equal numbers but different fingerprints: compared as
+    # the fingerprint serializes them, and with no endpoint entry changed,
+    # this is a settings change, not a switch with nothing in it.
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(
+        bundle, FIRST + ["--temperature", "0.0"], pandoc, ModelTranslator, after=2
+    )
+    with pytest.raises(PipelineError) as refused:
+        translate_bundle(bundle, FIRST + ["--temperature", "-0.0"], pandoc=pandoc)
+    assert refused.value.detail == SETTINGS_CHANGED
+    assert "Resuming on another endpoint" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("checkpoint", [True, False], ids=["checkpoint", "killed"])
+@pytest.mark.parametrize(
+    "retry", ["endpoint", "language", "same"], ids=["endpoint", "language", "same"]
+)
+def test_message_batches_from_the_old_settings_refuse_any_change(
+    tmp_path, pandoc, formats, checkpoint, retry
+):
+    # `--batch-api` keeps its submitted batches beside the resume file, bound
+    # to the settings that submitted them: collected with those, or given up.
+    # A kill during the batch wait leaves no Markdown checkpoint, only the
+    # batch file (Astra re-check 261130): refused all the same.
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
+    if not checkpoint:
+        bundle.work_file(TRANSLATE_STATE).unlink()
+    batches = bundle.work_file("translate.state.claude-batch.json")
+    batches.write_text('{"endpoint": "a", "model": "model-a"}', encoding="utf-8")
+    before = manifest_text(bundle)
+    options = {
+        "endpoint": SECOND,
+        "language": FIRST[:-4] + ["--language", "ja", "--batch_size", "1"],
+        "same": FIRST,
+    }[retry]
+
+    if retry == "same":
+        # The settings that submitted them go on (here the fake translator
+        # simply translates; collecting is the batch queue's own test).
+        translate_bundle(bundle, options, pandoc=pandoc)
+        assert bundle.stage_status("translate") == "completed"
+        return
+    with pytest.raises(PipelineError) as refused:
+        translate_bundle(bundle, options, pandoc=pandoc)
+    assert refused.value.detail == MESSAGE_BATCHES_PENDING.format(path=batches)
+    assert manifest_text(bundle) == before
+    assert not translated(OtherTranslator)

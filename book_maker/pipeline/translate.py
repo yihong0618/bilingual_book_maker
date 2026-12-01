@@ -26,6 +26,7 @@ import json
 import os
 import re
 import shlex
+import time
 from pathlib import Path
 
 from .bundle import TRANSLATE_RESULT, TRANSLATE_STATE, sha256_file, sha256_text
@@ -34,8 +35,13 @@ from .messages import (
     BILINGUAL_EDITED,
     BILINGUAL_EDITED_EXPORT,
     BILINGUAL_MARKDOWN_SAVED,
+    MESSAGE_BATCHES_PENDING,
+    ENDPOINT_CREDENTIAL_CHANGED,
+    ENDPOINT_DEFAULT,
+    ENDPOINT_VALUE_CHANGED,
     SETTINGS_CHANGED,
     STAGE_COMPLETE,
+    TRANSLATION_ENDPOINT_CHANGED,
     TRANSLATION_REUSED,
 )
 from .preflight import inspect
@@ -127,6 +133,34 @@ IGNORED_FIELDS = (
     + ROUTE_FIELDS
     + EXECUTION_FIELDS
 )
+# Who answers, not what is asked: the wire format, the models, the address,
+# the key, a proxy, the headers (where a key may go; hashed as a secret), a
+# named provider and the endpoint it resolves to (`provider_endpoint_digest`
+# holds exactly that). They stay in the identity -- a finished bundle is not
+# reused on another model, which is another book -- but an interrupted one
+# resumes when only these changed (lead 261130: a quota spent on one
+# endpoint, the rest of the book on another). Its saved batches are cut from
+# the source alone (the Markdown loader's batch size and character budget)
+# and the session window starts fresh on every resume, so nothing saved
+# depends on the endpoint. What the model is asked -- language, prompt,
+# glossary, context mode, batching, `--extra_body`, sampling and reasoning
+# flags -- still has to match.
+ENDPOINT_FIELDS = (
+    "api_format",
+    "model",
+    "model_list",
+    "api_base",
+    "key",
+    "proxy",
+    "extra_headers",
+    "provider",
+    "provider_config",
+)
+# The endpoint fields a switch shows by value. The others -- an address, a
+# key, a proxy, headers, a provider's resolved digest -- are named as changed
+# and kept in the history as a digest: an address can carry a key in its
+# query string, which `CREDENTIALED_URL` does not see (Astra review 261130).
+ENDPOINT_SHOWN = ("api_format", "model", "model_list", "provider")
 
 
 _DEFAULTS = None
@@ -370,11 +404,16 @@ def provider_endpoint_digest(options):
 def translation_fingerprint(bundle, bbm_options, options=None):
     """One hash over everything that decides what the translations are."""
     options = options if options is not None else parse_bbm_options(bbm_options)
+    return _fingerprint(bundle, option_identity(options))
+
+
+def _fingerprint(bundle, identity):
+    """`translation_fingerprint` for an identity already built (or recorded)."""
     payload = {
         "formatter": FORMATTER_VERSION,
         "source": sha256_text(bundle.source.read_text(encoding="utf-8")),
         "assets": _translated_assets(bundle),
-        "options": option_identity(options),
+        "options": identity,
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode(
@@ -444,26 +483,38 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
         print(line)
     bundle.add_limitations(report.preserved_lines())
 
-    fingerprint = translation_fingerprint(bundle, bbm_options, options)
+    identity = option_identity(options)
+    fingerprint = _fingerprint(bundle, identity)
     if _already_translated(bundle, manifest, stages, fingerprint):
         # Same source, same settings, the recorded output still in place:
         # running the translation again would buy the same book twice. A
         # rerun after a failed export, or to rebuild the EPUB, lands here.
         print(TRANSLATION_REUSED.format(path=bundle.bilingual_markdown))
         return bundle.bilingual_markdown
-    resume = _resume_decision(bundle, manifest, fingerprint)
+    resume, switch = _resume_decision(bundle, manifest, stages, fingerprint, identity)
 
     tag = language_tag(options)
     sample = bool(options.test)
-    bundle.update_manifest(
-        translation={
-            "fingerprint": fingerprint,
-            "language_tag": tag,
-            "formatter": FORMATTER_VERSION,
-            "options": option_identity(options),
-            "sample": sample,
-        }
-    )
+    translation = {
+        "fingerprint": fingerprint,
+        "language_tag": tag,
+        "formatter": FORMATTER_VERSION,
+        "options": identity,
+        "sample": sample,
+    }
+    if switch is not None:
+        replaced, changes = switch
+        print(TRANSLATION_ENDPOINT_CHANGED.format(changes="; ".join(changes)))
+        # Each endpoint a resume left behind, oldest first: the book's
+        # batches up to that resume came from it (or from one before it).
+        history = (manifest.get("translation") or {}).get("endpoint_history") or []
+        translation["endpoint_history"] = history + [
+            {
+                "endpoint": _endpoint_record(replaced),
+                "replaced_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+        ]
+    bundle.update_manifest(translation=translation)
     bundle.set_stage(STAGE, "running", resumed=resume)
 
     completion = bundle.work_file(TRANSLATE_RESULT)
@@ -589,15 +640,118 @@ def _already_translated(bundle, manifest, stages, fingerprint):
     return bool(recorded) and recorded == sha256_file(bundle.bilingual_markdown)
 
 
-def _resume_decision(bundle, manifest, fingerprint):
-    """Whether the saved batches still belong to this source and settings."""
+def _resume_decision(bundle, manifest, stages, fingerprint, identity):
+    """Whether the saved batches still belong to this source and settings.
+
+    `(resume, switch)`: `switch` is `(replaced, changes)` when the saved
+    batches are resumed on another endpoint -- the recorded endpoint entries
+    and the `name: before -> after` lines naming what moved -- else None.
+
+    Another endpoint is accepted only when everything else is provably the
+    same: the recorded options, hashed with today's source, assets and
+    formatter, give the recorded fingerprint (so none of those moved and the
+    options are the ones that fingerprint was made of), they equal today's
+    options once the endpoint entries are left out of both -- compared as
+    the fingerprint serializes them -- and an endpoint entry did change.
+    Options missing or malformed in the manifest prove nothing and are
+    refused. A finished translation is not resumed on another endpoint: its
+    leftover state is not this book's progress, and a new model there is a
+    new book.
+
+    Before any of that, an unfinished bundle holding Message Batches refuses
+    every change by name: they were submitted under the recorded settings
+    and can be collected only with them. Checked apart from the Markdown
+    checkpoint, which a kill during the batch wait does not write.
+    """
     state = bundle.work_file(TRANSLATE_STATE)
+    translation = manifest.get("translation") or {}
+    recorded = translation.get("fingerprint")
+    if recorded == fingerprint:
+        return state.is_file(), None
+    from book_maker.translator.claude_batch import state_path_beside
+
+    batches = state_path_beside(state)
+    finished = (stages.get(STAGE) or {}).get("status") == "completed"
+    if batches.is_file() and not finished:
+        raise PipelineError(
+            MESSAGE_BATCHES_PENDING.format(path=shlex.quote(str(batches))),
+            stage=STAGE,
+        )
     if not state.is_file():
-        return False
-    recorded = (manifest.get("translation") or {}).get("fingerprint")
-    if recorded != fingerprint:
+        return False, None
+    options = translation.get("options")
+    if (
+        finished
+        or not isinstance(options, list)
+        or not all(isinstance(entry, list) and len(entry) == 2 for entry in options)
+        or _fingerprint(bundle, options) != recorded
+        or _canonical(_without_endpoint(options))
+        != _canonical(_without_endpoint(identity))
+    ):
         raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
-    return True
+    replaced = _endpoint(options)
+    changes = _endpoint_changes(replaced, _endpoint(identity))
+    if not changes:
+        raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
+    return True, (replaced, changes)
+
+
+def _canonical(value):
+    """`value` serialized as `_fingerprint` serializes the options."""
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _without_endpoint(identity):
+    return [entry for entry in identity if entry[0] not in ENDPOINT_FIELDS]
+
+
+def _endpoint(identity):
+    return [list(entry) for entry in identity if entry[0] in ENDPOINT_FIELDS]
+
+
+def _endpoint_changes(before, after):
+    """`name: old -> new` per endpoint entry that differs, in field order.
+
+    A field the identity left out was at its parser default. Only the
+    `ENDPOINT_SHOWN` fields show their values; the others are named as
+    changed.
+    """
+    old, new = dict(before), dict(after)
+    changes = []
+    for name in ENDPOINT_FIELDS:
+        values = (old.get(name), new.get(name))
+        if _canonical(values[0]) == _canonical(values[1]):
+            continue
+        if name not in ENDPOINT_SHOWN:
+            changes.append(ENDPOINT_CREDENTIAL_CHANGED.format(name=name))
+            continue
+        before_text, after_text = (ENDPOINT_DEFAULT if v is None else v for v in values)
+        changes.append(
+            ENDPOINT_VALUE_CHANGED.format(
+                name=name, before=before_text, after=after_text
+            )
+        )
+    return changes
+
+
+def _endpoint_record(entries):
+    """The replaced endpoint as the history keeps it.
+
+    The `ENDPOINT_SHOWN` values as they are; any other value -- already a
+    `secret:` digest or not -- as a digest of itself, so the history keeps no
+    address, key or header after the options that held it are replaced.
+    """
+    return [
+        [
+            name,
+            (
+                value
+                if name in ENDPOINT_SHOWN or value is None
+                else f"sha256:{sha256_text(_canonical(value))}"
+            ),
+        ]
+        for name, value in entries
+    ]
 
 
 def _completion_record(bundle, completion):
