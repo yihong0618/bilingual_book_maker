@@ -1063,7 +1063,7 @@ class ChatGPTAPI(Base):
             return False
         return self.glossary_auto is True
 
-    def _user_content(self, text):
+    def _user_content(self, text, template=None):
         """The user message for one unit.
 
         Deterministic for a given (text, glossary), which is what lets session
@@ -1077,7 +1077,8 @@ class ChatGPTAPI(Base):
         every request. Once this message is frozen into the history it stops
         varying, so it is stable there.
         """
-        content = self._functional_preamble(text) + self.prompt_template.format(
+        template = self.prompt_template if template is None else template
+        content = self._functional_preamble(text) + template.format(
             text=text, language=self.language, crlf="\n"
         )
         block = self.glossary.prompt_block(text) if self.glossary else ""
@@ -1251,8 +1252,11 @@ class ChatGPTAPI(Base):
 
     def create_chat_completion(self, text):
         """Plain (delimiter-mode) completion. Overridden by some subclasses."""
-        messages = self.create_messages(text, self.create_context_messages())
+        return self._plain_completion(
+            self.create_messages(text, self.create_context_messages())
+        )
 
+    def _plain_completion(self, messages):
         return self._request(
             lambda sampling: self.openai_client.chat.completions.create(
                 model=self.model,
@@ -1262,7 +1266,7 @@ class ChatGPTAPI(Base):
             )
         )
 
-    def _structured_single_translation(self, text):
+    def _structured_single_translation(self, text, messages=None):
         """Translate one paragraph via Structured Outputs.
 
         Raises `StructuredOutputUnsupported` when the endpoint turns out not to
@@ -1270,7 +1274,8 @@ class ChatGPTAPI(Base):
         (never returns the truncated JSON fragment), and `StructuredRefusal`
         when the model declined this text.
         """
-        messages = self.create_messages(text, self.create_context_messages())
+        if messages is None:
+            messages = self.create_messages(text, self.create_context_messages())
         field = single_field_name(self.field_language)
 
         try:
@@ -1306,8 +1311,12 @@ class ChatGPTAPI(Base):
         self._note_structured_success()
         return getattr(message.parsed, field)
 
-    def _plain_translation(self, text):
-        completion = self.create_chat_completion(text)
+    def _plain_translation(self, text, messages=None):
+        completion = (
+            self.create_chat_completion(text)
+            if messages is None
+            else self._plain_completion(messages)
+        )
         self._note_usage(completion)
         if getattr(completion.choices[0], "finish_reason", None) == "length":
             # No JSON to break here, so the text is still used; but it may
@@ -1460,9 +1469,15 @@ class ChatGPTAPI(Base):
                 )
         self.session.reset(seed=report.seed_text(seed_cap(budget)))
 
-    def _single_reply(self, text):
+    def _single_reply(self, text, *, batch=None):
         # Once an answered schema request has sent this unit down to plain
         # text, a transient failure on that rung must not buy the schema again.
+        messages = None
+        if batch is not None:
+            messages = [
+                {"role": "system", "content": batch.system},
+                *batch.messages(self.session),
+            ]
         plain_only = False
         for attempt in request_attempts():
             with attempt:
@@ -1470,7 +1485,7 @@ class ChatGPTAPI(Base):
                 self.rotate_model()
                 if not plain_only and self._ensure_structured_support():
                     try:
-                        return self._structured_single_translation(text)
+                        return self._structured_single_translation(text, messages)
                     except StructuredOutputUnsupported as e:
                         self._demote_structured_outputs(e)
                     except LengthFinishReasonError as e:
@@ -1493,7 +1508,7 @@ class ChatGPTAPI(Base):
                             "without one[/yellow]"
                         )
                     plain_only = True
-                return self._plain_translation(text)
+                return self._plain_translation(text, messages)
 
     def get_translation(self, text):
         t_text = self._single_reply(text)
@@ -1532,18 +1547,8 @@ class ChatGPTAPI(Base):
         if self._structured_enabled():
             return self._do_structured_batch_translate(text_list)
 
-        # Fallback to delimiter-based method. The *effective* system message,
-        # settled through `_system_message()`: this rung used to be handed the
-        # `$OPENAI_API_SYS_MSG`-only attribute, so a `--prompt` system message
-        # was dropped for the whole group — `_build_batch_prompt` then wrapped
-        # the empty string and installed "Professional translator. …" over the
-        # top of it, and the operator's own instruction never left the process.
         return self._do_batch_translate(
-            text_list,
-            self.prompt_template,
-            self._system_message(),
-            self.DEFAULT_PROMPT,
-            lambda text: self.translate(text, False),
+            text_list, self.DEFAULT_PROMPT, self._user_content, self._single_reply
         )
 
     # A short, unremarkable stand-in for a paragraph: the overhead wanted is

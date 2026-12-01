@@ -215,8 +215,8 @@ class Claude(Base):
         self.model = "claude-haiku-4-5-20251001"  # default it for now
         self.language = language
         # `_uses_stock_prompt` is construction-time intent, because
-        # prompt_template itself is temporarily swapped for the joined prompt
-        # on the batch path — a stock-prompt batch must still unwrap a fence.
+        # batch prompts have extra instructions but a stock-prompt batch must
+        # still unwrap a fence.
         self.prompt_template, self.prompt_sys_msg, self._uses_stock_prompt = (
             resolve_prompt((prompt_template,), (prompt_sys_msg,))
         )
@@ -342,7 +342,7 @@ class Claude(Base):
             f"pass --api_format openai."
         ) from error
 
-    def _user_content(self, text):
+    def _user_content(self, text, template=None):
         """The user message for one unit.
 
         Deterministic for a given text, which is what lets session mode store
@@ -350,9 +350,10 @@ class Claude(Base):
         functional preambles included, since they are a function of the text
         too.
         """
+        template = self.prompt_template if template is None else template
         return self._fold_standing_instructions(
             self._functional_preamble(text)
-            + self.prompt_template.format(
+            + template.format(
                 # `{crlf}` is documented for `--prompt` and was filled on the
                 # openai and codex routes only; here the same template raised
                 # KeyError mid-book.
@@ -600,15 +601,19 @@ class Claude(Base):
                 return stored, True
         return self.client.messages.create(**params), False
 
-    def translate(self, text):
+    def translate(self, text, *, batch=None):
         self.rotate_key()
 
-        # Create messages with context
-        messages = self.create_messages(text, self.create_context_messages())
+        if batch is None:
+            messages = self.create_messages(text, self.create_context_messages())
+            system = self.standing_instructions()
+        else:
+            messages = batch.messages(self.session)
+            system = batch.system
         params = dict(
             max_tokens=4096,
             messages=messages,
-            system=self.standing_instructions(),
+            system=system,
             temperature=self.temperature,
             model=self.model,
             extra_body=self.request_extra_body(),
@@ -641,7 +646,7 @@ class Claude(Base):
         if self._uses_stock_prompt:
             t_text = _strip_outer_fence(t_text, source=text)
 
-        if self.context_flag:
+        if batch is None and self.context_flag:
             self.save_context(text, t_text)
 
         return t_text
@@ -662,9 +667,5 @@ class Claude(Base):
         The loader's ladder owns the repair.
         """
         return self._do_batch_translate(
-            text_list,
-            self.prompt_template,
-            self._system_message(),
-            self.DEFAULT_PROMPT,
-            self.translate,
+            text_list, self.DEFAULT_PROMPT, self._user_content, self.translate
         )

@@ -1144,32 +1144,6 @@ class TestVendorFormats:
 
         assert env_keys == ("BBM_TEST_PROVIDER_KEY",)
 
-    @pytest.mark.parametrize("fmt", ["groq", "xai", "litellm"])
-    def test_extra_body_reaches_the_routes_built_on_the_openai_path(
-        self, tmp_path, fmt
-    ):
-        # gating on the format name told a groq run its fields were dropped
-        # when the request path it inherits sends them
-        src = tmp_path / BOOK.name
-        src.write_bytes(BOOK.read_bytes())
-        proc = _cli(
-            "--book_name",
-            str(src),
-            "--api_format",
-            fmt,
-            "--key",
-            "sk-test",
-            "--model",
-            "m",
-            "--extra_body",
-            '{"a": 1}',
-            "--test",
-            "--test_num",
-            "1",
-        )
-        output = proc.stdout + proc.stderr
-        assert "--extra_body is ignored" not in output, output
-
     def test_every_format_that_defaults_a_model_can_be_asked_for_one(self):
         # a default model on a format whose class refuses --model would be a
         # command that cannot run

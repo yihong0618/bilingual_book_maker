@@ -281,6 +281,21 @@ class AsyncTranslationUnsupported(NotImplementedError):
 
 
 @dataclass(frozen=True)
+class DelimiterRequest:
+    """The rendered prompt and history policy for one joined group."""
+
+    user_content: str
+    system: str
+    record: str  # none, window (per paragraph), or session (one exchange)
+
+    def messages(self, session):
+        # Window context is recorded by paragraph after alignment, not sent
+        # with a joined group. A session always sends its existing prefix.
+        history = session.messages() if session is not None else []
+        return [*history, {"role": "user", "content": self.user_content}]
+
+
+@dataclass(frozen=True)
 class TranslationContext:
     """Immutable translation history passed explicitly between requests."""
 
@@ -900,15 +915,17 @@ class Base(ABC):
             return ""
         return f"{self.STYLE_HEADING} {self.fill_optional(note)}"
 
-    def _standing_text(self):
+    def _standing_text(self, system_message=None):
         """Everything this run says once rather than per paragraph.
 
         The operator's `system` section, the `--source_lang` note it carries,
         and the style — joined, before anything decides which channel they go
         on.
         """
+        if system_message is None:
+            system_message = self._system_message()
         parts = (
-            self._augment_system_content(self._system_message()),
+            self._augment_system_content(system_message),
             self.style_section(),
         )
         return "\n\n".join(part for part in parts if part)
@@ -1410,126 +1427,37 @@ class Base(ABC):
         # item, which is a mismatch, which the loader's ladder divides.
         return result_list
 
-    def _do_batch_translate(
-        self, text_list, prompt_template, system_content, default_prompt, translate_func
-    ):
-        """
-        Send one delimiter-separated request for a whole group.
-
-        Args:
-            text_list: List of texts to translate
-            prompt_template: User's custom prompt template
-            system_content: User's custom system message
-            default_prompt: Default prompt template
-            translate_func: Function to call for actual translation (single or batch)
-
-        Returns:
-            List of exactly `len(text_list)` translations.
-
-        Raises:
-            BatchMismatch: the reply did not come back in `len(text_list)`
-                aligned pieces. Nothing is repaired here — the loader's
-                ladder halves the chunk and asks again, which is one place
-                instead of one per route, and costs ~2x the batch rather
-                than N singles.
-        """
-        plist_len = len(text_list)
-
-        if plist_len == 0:
+    def _do_batch_translate(self, text_list, default_prompt, render_user, send):
+        """Send a delimiter group; only aligned answers may enter history."""
+        if not text_list:
             return []
+        if len(text_list) == 1:
+            return [self.translate(str(text_list[0]).strip())]
 
-        if plist_len == 1:
-            return [translate_func(str(text_list[0]).strip())]
-
-        # Build batch prompt
-        batch_prompt, batch_sys_msg, batch_text = self._build_batch_prompt(
-            text_list, prompt_template, system_content, default_prompt
+        prompt, system, text = self._build_batch_prompt(
+            text_list, self.prompt_template, self._system_message(), default_prompt
         )
+        if self.BATCH_SYS_MSG_PER_REQUEST:
+            system = self._standing_text(self.fill_optional(system))
+        else:
+            system = self.standing_instructions()
 
-        # One spelling on every route: `prompt_template` for the user
-        # template, `prompt_sys_msg` for the system message. ChatGPT used to
-        # keep a second system attribute for `$OPENAI_API_SYS_MSG`, and this
-        # rung had to guess which one it was installing over.
-        prompt_attr = "prompt_template"
-        sys_msg_attr = "prompt_sys_msg"
-
-        # Store original values — read off the instance, not off the arguments.
-        # The two are the same wherever a caller hands its own attribute
-        # straight in, and differ where it hands the *effective* value it
-        # assembled (the openai route hands in `_system_message()`, and only
-        # the assembled form carries the `--source_lang` note and a `--prompt`
-        # system message onto this rung). Restoring the argument there would
-        # write the assembled string back over the attribute it came from.
-        original_prompt = getattr(self, prompt_attr, prompt_template)
-        original_sys_msg = getattr(self, sys_msg_attr, system_content)
-
-        # --use_context must see one pair per paragraph. translate() saves
-        # whatever it was handed, so letting it run on the joined batch would
-        # store a single entry full of "@@" markers and evict three real
-        # paragraphs of context. Suppress it here; save per pair on success,
-        # the way the structured batch path already does.
-        #
-        # A history that is replayed verbatim rather than windowed wants the
-        # joined exchange saved exactly as it was sent, and says so through
-        # BATCH_CONTEXT_PER_LINE; there translate() is left to do its own
-        # saving and nothing is suppressed.
-        context_flag = getattr(self, "context_flag", False)
-        per_line = context_flag and self.BATCH_CONTEXT_PER_LINE
-        # A replayed history records the batch as the one exchange it was —
-        # but only once the reply is known to be usable. A misaligned
-        # exchange left in the prefix is worse than the cache miss its
-        # absence costs, so the recording happens here, after the check,
-        # while the batch prompt is still installed: `_save_session_context`
-        # re-derives the user content from it and must derive exactly what
-        # was sent.
-        session_batch = (
-            context_flag
-            and not self.BATCH_CONTEXT_PER_LINE
-            and getattr(self, "session", None) is not None
-        )
-        translated_paragraphs = None
-
-        try:
-            # Set batch values
-            setattr(self, prompt_attr, batch_prompt)
-            if (
-                batch_sys_msg
-                and self.BATCH_SYS_MSG_PER_REQUEST
-                and hasattr(self, sys_msg_attr)
-            ):
-                setattr(self, sys_msg_attr, batch_sys_msg)
-            if per_line or session_batch:
-                self.context_flag = False
-
-            translated_text = translate_func(batch_text)
-            if translated_text:
-                translated_paragraphs = self._extract_paragraphs(
-                    translated_text, plist_len
-                )
-                self._check_batch(text_list, translated_paragraphs)
-                if session_batch:
-                    self._save_session_context(batch_text, translated_text)
-        finally:
-            # Restore original values
-            setattr(self, prompt_attr, original_prompt)
-            # Restored even when it was None. A translator that carries no
-            # system message of its own — codex, whose voice lives in the
-            # thread instructions — would otherwise keep the batch one, and
-            # describe "@@"-separated segments to every later request.
-            if hasattr(self, sys_msg_attr):
-                setattr(self, sys_msg_attr, original_sys_msg)
-            if per_line or session_batch:
-                self.context_flag = True
-
-        # Handle None or empty response
-        if not translated_text:
+        record = "none"
+        if getattr(self, "context_flag", False):
+            record = "window" if self.BATCH_CONTEXT_PER_LINE else "session"
+        request = DelimiterRequest(render_user(text, prompt), system, record)
+        translated = send(text, batch=request)
+        if not translated:
             print(
                 "[bold red]Error: Translation API returned empty response for batch request.[/bold red]"
             )
             raise Exception("Translation API returned empty response")
 
-        if per_line:
-            for original, translated in zip(text_list, translated_paragraphs):
-                self.save_context(str(original).strip(), translated)
-
-        return translated_paragraphs
+        paragraphs = self._extract_paragraphs(translated, len(text_list))
+        self._check_batch(text_list, paragraphs)
+        if request.record == "session":
+            self._record_session_exchange(request.user_content, translated)
+        elif request.record == "window":
+            for original, paragraph in zip(text_list, paragraphs):
+                self.save_context(str(original).strip(), paragraph)
+        return paragraphs

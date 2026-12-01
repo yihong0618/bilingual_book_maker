@@ -3734,8 +3734,10 @@ class EPUBBookLoader(BaseBookLoader):
 
     def _create_chapter_translator(self):
         """Create a translator instance for a specific chapter with independent context."""
-        # Return the main translator - we'll handle context at the chapter level
-        return self.translate_model
+        # Plan workers select their own clone when entering the plan branch.
+        if self._plan_mode:
+            return self.translate_model
+        return self._clone_translator_for_context()
 
     def _clone_translator_for_context(self):
         """A translator with its own context buffers for one parallel chapter.

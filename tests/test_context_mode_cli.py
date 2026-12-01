@@ -10,20 +10,6 @@ import pytest
 from book_maker.cli import parse_args, resolve_context_mode
 
 
-@pytest.fixture(autouse=True)
-def _no_backoff_naps(monkeypatch):
-    """Sit out none of the retry waits.
-
-    `TestUnsupportedLoaderWarning` drives the real `main()` to the point of
-    the warning it is about and then lets the run fall over on an
-    unreachable endpoint. The falling over is patient by design, so the
-    test was spending 5s in `tenacity.nap` after its assertion was already
-    decided. Every stop is `stop_after_attempt`, so the attempt count and
-    the printed lines do not move.
-    """
-    monkeypatch.setattr("tenacity.nap.time.sleep", lambda _seconds: None)
-
-
 def _parse(*args):
     return parse_args(["--book_name", "book.epub", *args])
 
@@ -188,28 +174,13 @@ class TestUnsupportedLoaderWarning:
     is reported as ignored rather than silently dropped."""
 
     def _warn(self, capsys, tmp_path, *args):
-        import sys
-        from unittest.mock import patch
-
         from book_maker.cli import main
 
+        # The warning concerns the loader type, not a provider response.
+        # With no paragraphs this still runs the CLI but needs no endpoint.
         book = tmp_path / "b.txt"
-        book.write_text("hello world\n", encoding="utf-8")
-        argv = [
-            "make_book.py",
-            "--book_name",
-            str(book),
-            "--key",
-            "x",
-            "--model",
-            "gpt-4o-mini",
-            *args,
-        ]
-        with patch.object(sys, "argv", argv):
-            try:
-                main()
-            except BaseException:
-                pass
+        book.write_text("", encoding="utf-8")
+        main(["--book_name", str(book), "--key", "x", "--model", "gpt-4o-mini", *args])
         return capsys.readouterr().out
 
     def test_session_on_a_txt_book_is_reported_as_ignored(self, capsys, tmp_path):

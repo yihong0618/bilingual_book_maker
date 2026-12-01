@@ -413,6 +413,14 @@ def _prompt(tmp_path, **sections):
     return str(path)
 
 
+@pytest.mark.parametrize("fmt", ["groq", "xai", "litellm"])
+def test_extra_body_reaches_the_routes_built_on_the_openai_path(shared_capture, fmt):
+    run = shared_capture(*LEGACY, "--api_format", fmt, "--extra_body", '{"a": 1}')
+    assert "--extra_body is ignored" not in run.stdout + run.proc.stderr
+    sent = run.translation_requests()
+    assert sent and all(body.get("a") == 1 for body in sent)
+
+
 # --------------------------------------------------------------- the default
 
 

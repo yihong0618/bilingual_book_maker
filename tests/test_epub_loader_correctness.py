@@ -1047,10 +1047,6 @@ def test_epub_parallel_test_num_limits_requests(tmp_path, monkeypatch):
     assert len(loader.translate_model.calls) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="EPUB chapters currently share the same mutable translator instance",
-)
 def test_epub_parallel_creates_an_isolated_translator_per_chapter(
     tmp_path, monkeypatch
 ):
