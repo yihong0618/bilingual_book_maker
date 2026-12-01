@@ -45,7 +45,9 @@ def remember(*values):
 def redact(text):
     """`text` with every registered secret replaced by `MASK`."""
     text = str(text)
-    for secret in _SECRETS:
+    # Longest first: where one registered value is part of another, the
+    # longer one is replaced whole instead of being left with its ends showing.
+    for secret in sorted(_SECRETS, key=len, reverse=True):
         if secret in text:
             text = text.replace(secret, MASK)
     return text

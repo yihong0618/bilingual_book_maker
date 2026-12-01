@@ -26,6 +26,17 @@ def test_a_registered_value_is_replaced_wherever_it_appears():
     assert MASK in out
 
 
+def test_a_value_inside_a_longer_one_does_not_leave_the_longer_ones_ends():
+    # the registry is a set, so which of two values comes first differs from
+    # pair to pair: forty pairs meet both orders
+    for number in range(40):
+        forget_all()
+        inner = f"inner-{number:08d}"
+        outer = f"outer-{inner}-tail"
+        remember(inner, outer)
+        assert redact(f"key {outer} refused") == f"key {MASK} refused"
+
+
 def test_the_rest_of_the_message_survives():
     # the endpoint's words are the point of printing it at all
     remember("sk-key-1234567890")
