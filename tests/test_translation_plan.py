@@ -3334,16 +3334,29 @@ class TestRerunCommandRedaction:
         assert command == "python3 make_book.py --language monkey"
 
     def test_every_key_flag_the_cli_accepts_has_a_placeholder(self):
-        # a new vendor flag added to the CLI without a row in the table would
-        # print its key in the clear, and nothing else here would notice
-        import book_maker.cli as cli_mod
-        from book_maker.loader.epub_loader import KEY_FLAG_ENV
+        from book_maker.cli import build_parser
 
-        declared = set(
-            re.findall(r'"(--[a-z_]*key[a-z_]*)"', Path(cli_mod.__file__).read_text())
-        )
-        assert declared, "the flag scan found nothing, so it proves nothing"
-        assert declared <= set(KEY_FLAG_ENV)
+        for action in build_parser()._actions:
+            if any("key" in flag for flag in action.option_strings):
+                assert action.credential_env
+                for flag in action.option_strings:
+                    command = self._rerun(["make_book.py", flag, "private-value"])
+                    assert "private-value" not in command
+                    assert f'"${action.credential_env}"' in command
+
+    @pytest.mark.parametrize(
+        "flag", ["--api_base", "--img-base-url", "--classify-base-url", "--proxy"]
+    )
+    def test_a_credentialed_address_keeps_only_its_public_parts(self, flag):
+        base = "https://name:secret@[::1]:8080/path?token=private"
+        for args in ([flag, base], [f"{flag}={base}"]):
+            command = self._rerun(["make_book.py", *args])
+            assert (
+                "name" not in command
+                and "secret" not in command
+                and "private" not in command
+            )
+            assert "https://[::1]:8080/path" in command
 
     def test_the_key_is_absent_from_a_real_handoff(self, tmp_path, capsys):
         loader, _ = _make_loader(tmp_path, FakeModel)

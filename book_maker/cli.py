@@ -2277,7 +2277,7 @@ def build_parser():
         "comma-separated keys are rotated to go beyond per-key rate limits. "
         "Falls back to $BBM_API_KEY, then to the format's conventional "
         "variable ($OPENAI_API_KEY, $ANTHROPIC_API_KEY)",
-    )
+    ).credential_env = "BBM_API_KEY"
     parser.add_argument(
         "--test",
         dest="test",
@@ -2470,7 +2470,7 @@ def build_parser():
         default="",
         metavar="KEY",
         help=HELP_CLASSIFY_KEY,
-    )
+    ).credential_env = "BBM_CLASSIFY_KEY"
     parser.add_argument(
         "--classify-min-confidence",
         dest="classify_min_confidence",
@@ -2720,7 +2720,7 @@ off. Minimum 1.
         default=None,
         metavar="KEY",
         help=HELP_IMG_KEY,
-    )
+    ).credential_env = "BBM_IMG_KEY"
     parser.add_argument(
         "--retranslate",
         dest="retranslate",
@@ -2961,8 +2961,32 @@ off. Minimum 1.
     return parser
 
 
+def credential_options(parser):
+    """The placeholder for each spelling, from the action that owns it."""
+    return {
+        flag: action.credential_env
+        for action in parser._actions
+        if hasattr(action, "credential_env")
+        for flag in action.option_strings
+    }
+
+
 def parse_args(argv):
-    return build_parser().parse_args(argv)
+    parser = build_parser()
+    credentials = credential_options(parser)
+    # Only credentials accept unambiguous prefixes. Leave ordinary options
+    # (notably --model and --model_list) under the parser's exact spelling rule.
+    expanded = []
+    for arg in sys.argv[1:] if argv is None else argv:
+        flag, joined, value = arg.partition("=")
+        if flag.startswith("--") and flag not in parser._option_string_actions:
+            matches = [
+                name for name in parser._option_string_actions if name.startswith(flag)
+            ]
+            if len(matches) == 1 and matches[0] in credentials:
+                arg = matches[0] + joined + value
+        expanded.append(arg)
+    return parser.parse_args(expanded)
 
 
 # Said in one place because two runs have to say it: `main` refuses the pair

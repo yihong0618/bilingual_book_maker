@@ -22,6 +22,8 @@ retired by now, and the endpoint's own model check reports that clearly.
 import os
 from dataclasses import dataclass, field
 
+from book_maker.redaction import public_address
+
 # Legacy `--model` value -> the head of its old preset list. Only aliases
 # whose model is still served are kept; `gpt4`, `gpt5mini`, `o1`, `o1mini`
 # and `o1preview` named retired models, and now travel verbatim to the
@@ -77,17 +79,17 @@ _MT_FORMATS = {
 # take matters: a command carrying two keys must send each vendor its own.
 # `--api_key` is deliberately absent: it is a second spelling of `--key` on
 # the parser itself, not a legacy flag to rewrite and apologise for.
-_KEY_FLAGS = (
-    "--openai_key",
-    "--claude_key",
-    "--gemini_key",
-    "--groq_key",
-    "--xai_key",
-    "--qwen_key",
-    "--caiyun_key",
-    "--deepl_key",
-    "--orcarouter_key",
-)
+LEGACY_KEY_ENV = {
+    "--openai_key": "BBM_OPENAI_API_KEY",
+    "--caiyun_key": "BBM_CAIYUN_API_KEY",
+    "--deepl_key": "BBM_DEEPL_API_KEY",
+    "--claude_key": "BBM_CLAUDE_API_KEY",
+    "--gemini_key": "BBM_GOOGLE_GEMINI_KEY",
+    "--groq_key": "BBM_GROQ_API_KEY",
+    "--xai_key": "BBM_XAI_API_KEY",
+    "--orcarouter_key": "BBM_ORCAROUTER_API_KEY",
+    "--qwen_key": "BBM_QWEN_API_KEY",
+}
 
 # `--model` alias -> the key flag that alias used to read.
 _ALIAS_KEY_FLAG = {
@@ -156,7 +158,7 @@ def _split(argv):
     rest = []
     i = 0
     aliases = {"-m": "--model"}
-    known = set(_KEY_FLAGS) | {
+    known = set(LEGACY_KEY_ENV) | {
         "--model",
         "-m",
         "--ollama_model",
@@ -213,7 +215,9 @@ def translate_legacy_argv(argv):
     preferred = _ALIAS_KEY_FLAG.get(alias.lower())
     if alias.lower().startswith("claude"):
         preferred = "--claude_key"
-    key_flag = next((f for f in (preferred,) + _KEY_FLAGS if f and f in legacy), None)
+    key_flag = next(
+        (f for f in (preferred, *LEGACY_KEY_ENV) if f and f in legacy), None
+    )
     if key_flag:
         rest = ["--key", legacy[key_flag]] + rest
         notices.append(f"{key_flag} is now --key")
@@ -317,7 +321,7 @@ def translate_legacy_argv(argv):
             has_base = False
             notices.append(
                 "Azure now goes through its OpenAI-compatible endpoint; "
-                f"--api_base became {api_base}"
+                f"--api_base became {public_address(api_base)}"
             )
 
     if passthrough_model is not None:
@@ -342,7 +346,11 @@ def translate_legacy_argv(argv):
     # user's own flag overrode would report a run that did not happen.
     if route_source:
         if prefix:
-            note = f"{route_source} is now {' '.join(prefix)}"
+            shown = [
+                public_address(arg) if i and prefix[i - 1] == "--api_base" else arg
+                for i, arg in enumerate(prefix)
+            ]
+            note = f"{route_source} is now {' '.join(shown)}"
             if superseded:
                 note += f" (your own {', '.join(superseded)} kept)"
         else:

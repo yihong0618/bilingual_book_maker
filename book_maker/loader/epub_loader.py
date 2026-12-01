@@ -114,51 +114,15 @@ from .classify import (
     mode_policy,
 )
 
-# Every key-bearing CLI flag, and the environment variable it falls back to
-# when it is absent. The rerun line printed at a plan handoff is rebuilt from
-# argv, so a key typed on the command line would otherwise be echoed to the
-# terminal, written into whatever log the run is piped to, and pasted whole
-# into an agent session — three copies of a secret, on a run that spends
-# nothing and looks harmless. Naming the variable rather than masking with
-# `***` keeps the printed command runnable for anyone who exports it.
-KEY_FLAG_ENV = {
-    "--openai_key": "BBM_OPENAI_API_KEY",
-    "--caiyun_key": "BBM_CAIYUN_API_KEY",
-    "--deepl_key": "BBM_DEEPL_API_KEY",
-    "--claude_key": "BBM_CLAUDE_API_KEY",
-    "--gemini_key": "BBM_GOOGLE_GEMINI_KEY",
-    "--groq_key": "BBM_GROQ_API_KEY",
-    "--xai_key": "BBM_XAI_API_KEY",
-    "--orcarouter_key": "BBM_ORCAROUTER_API_KEY",
-    "--qwen_key": "BBM_QWEN_API_KEY",
-    # --api_key belongs to --provider, whose key variable is named by the
-    # provider entry rather than fixed here; the generic name is a variable
-    # the user exports, which is all the placeholder has to be.
-    "--api_key": "BBM_API_KEY",
-    # This fork's one key flag. Which variable would have supplied it depends
-    # on the endpoint (FORMAT_ENV_KEYS in cli.py) and a provider entry may
-    # name its own, so the placeholder is the fallback every format accepts.
-    "--key": "BBM_API_KEY",
-}
 
-
-def _key_flag_env(flag):
-    """The env var standing in for `flag`'s value, or None if it carries no key.
-
-    Exact spellings are not enough: argparse accepts any unambiguous
-    abbreviation of a long option, so `--openai_k sk-...` is a perfectly valid
-    invocation that an exact lookup would print back verbatim. Anything that
-    prefixes a key flag is therefore treated as that flag. A prefix matching
-    several of them is ambiguous and argparse would have rejected the command,
-    but it is still redacted — a secret must not reach the terminal on the
-    strength of an argument the parser refused.
-    """
-    env_name = KEY_FLAG_ENV.get(flag)
+def _key_flag_env(flag, key_options):
+    """The placeholder for a key, including a prefix in the original argv."""
+    env_name = key_options.get(flag)
     if env_name is not None:
         return env_name
     if not flag.startswith("--") or len(flag) < 3:
         return None
-    matches = {env for f, env in KEY_FLAG_ENV.items() if f.startswith(flag)}
+    matches = {env for f, env in key_options.items() if f.startswith(flag)}
     if len(matches) == 1:
         return matches.pop()
     return "BBM_API_KEY" if matches else None
@@ -1839,7 +1803,7 @@ class EPUBBookLoader(BaseBookLoader):
         actual invocation (their book, their model, their language) — a
         generic example would have to be translated back by hand. The one
         thing not reproduced verbatim is a secret: a key becomes its env
-        variable (see KEY_FLAG_ENV) and every `--extra_headers` value is
+        variable and every `--extra_headers` value is
         masked, since any of them may be a credential. Run-control flags
         (`--test`, `--test_num`, `--quiet`, `--resume`) are dropped too:
         the handoff text appends its own smoke flags to this command and
@@ -1847,7 +1811,20 @@ class EPUBBookLoader(BaseBookLoader):
         state them twice — argparse takes the last, which happens to be
         the right one, but the printed line reads as a contradiction.
         """
+        from book_maker.cli import build_parser, credential_options
+        from book_maker.legacy_cli import LEGACY_KEY_ENV
+        from book_maker.redaction import public_address
+
+        key_options = {**LEGACY_KEY_ENV, **credential_options(build_parser())}
+        address_flags = (
+            "--api_base",
+            "--classify-base-url",
+            "--img-base-url",
+            "--proxy",
+            "--custom_api",
+        )
         parts = []
+        pending_address = False
         # Set once a bare key flag is seen, so the value that follows it in
         # the next argv entry is replaced instead of quoted.
         pending_env = None
@@ -1868,7 +1845,18 @@ class EPUBBookLoader(BaseBookLoader):
                 parts.append(shlex.quote(_mask_header_values(arg)))
                 pending_header_mask = False
                 continue
+            if pending_address:
+                parts.append(shlex.quote(public_address(arg)))
+                pending_address = False
+                continue
             flag, joined, value = arg.partition("=")
+            if flag in address_flags:
+                if joined:
+                    parts.append(f"{flag}={shlex.quote(public_address(value))}")
+                else:
+                    parts.append(flag)
+                    pending_address = True
+                continue
             if flag in ("--test", "--quiet", "--resume"):
                 continue
             if flag != "--test" and flag.startswith("--test_n"):
@@ -1884,7 +1872,7 @@ class EPUBBookLoader(BaseBookLoader):
                     parts.append(shlex.quote(arg))
                     pending_header_mask = True
                 continue
-            env_name = _key_flag_env(flag)
+            env_name = _key_flag_env(flag, key_options)
             if env_name is None:
                 parts.append(shlex.quote(arg))
             elif joined:

@@ -239,6 +239,58 @@ def test_classify_flag_rejects_non_epub_books(tmp_path):
     assert "epub-only" in proc.stdout
 
 
+@pytest.mark.parametrize("spelling", ["separate", "joined", "abbreviated"])
+def test_agent_handoff_keys_and_proxy_are_safe_to_paste(tmp_path, spelling):
+    import shlex
+    from book_maker.cli import parse_args
+
+    book = tmp_path / "two words.epub"
+    book.write_bytes(BOOK.read_bytes())
+    args = [
+        "--book_name",
+        book.name,
+        "--model",
+        "a-model",
+        "--language",
+        "Japanese",
+        "--plan-classify",
+        "agent",
+    ]
+    for flag, value in [
+        ("--key", "translation-sentinel"),
+        ("--img-key", "vision-sentinel"),
+        ("--classify-key", "classifier-sentinel"),
+    ]:
+        if spelling == "joined":
+            args.append(f"{flag}={value}")
+        else:
+            args.extend([flag[:-1] if spelling == "abbreviated" else flag, value])
+    args.extend(["--proxy", "http://name:proxy-sentinel@proxy.example?query-sentinel"])
+    proc = _cli_in(tmp_path, *args, COLUMNS="1000")
+    output = proc.stdout + proc.stderr
+    assert proc.returncode == PLAN_HANDOFF_EXIT_CODE, output
+    assert "Paste the block below" in output
+    assert "sentinel" not in output
+    line = next(
+        line.strip()
+        for line in output.splitlines()
+        if line.strip().startswith("python3 ")
+    )
+    command, _, _ = line.partition(" > smoke.log")
+    options = parse_args(shlex.split(command)[2:])
+    assert (options.book_name, options.model, options.language) == (
+        book.name,
+        "a-model",
+        "Japanese",
+    )
+    assert (options.key, options.img_key, options.classify_key) == (
+        "$BBM_API_KEY",
+        "$BBM_IMG_KEY",
+        "$BBM_CLASSIFY_KEY",
+    )
+    assert options.proxy == "http://proxy.example"
+
+
 def test_agent_mode_accepts_a_classifier_model(tmp_path):
     # PIN (owner 260924): agent mode never pre-fills; a pre-filled plan makes the agent less accurate. Record: docs/260923-feat-ENDPOINT_OVERRIDES_CLASSIFIER_JEV.md
     # So a named classifier is accepted and not resolved at all: no key is
