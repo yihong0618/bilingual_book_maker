@@ -41,6 +41,8 @@ import time
 
 import requests
 
+from ..request_retry import raise_if_refused
+
 DEEPL_API = "https://www2.deepl.com/jsonrpc"
 
 # (connect, read), in seconds — httpx's own default, which is what this code
@@ -98,9 +100,11 @@ def translate(
 ):
     """One paragraph through DeepL's free endpoint.
 
-    Kept faithful to the original, non-200 included: it prints the status and
-    answers None rather than raising, which is upstream's behaviour and what
-    the `deepl-free` route has always seen.
+    The request is upstream's. A failed answer is not: upstream printed the
+    status and returned None, and the route wrote "None" into the book. Any
+    status but 200 raises here — a definitive refusal as `RequestRefused`,
+    a 429 as upstream's `TooManyRequestsException`, anything else as
+    `requests.HTTPError` — and the route waits out all but the first.
     """
     i_count = get_i_count(text)
     request_id = get_random_number()
@@ -149,8 +153,10 @@ def translate(
         raise TooManyRequestsException
 
     if response.status_code != 200:
-        print("Error", response.status_code)
-        return None
+        raise_if_refused("DeepL free", response.status_code, response.text)
+        raise requests.HTTPError(
+            f"DeepL free answered HTTP {response.status_code}", response=response
+        )
 
     result = response.json()["result"]["texts"][0]
     if numberAlternative <= 1:

@@ -1,12 +1,15 @@
 import json
-import time
 
 import requests
 
 from book_maker.utils import TO_LANGUAGE_CODE
 
+from ..request_retry import patient_retry, raise_if_refused
 from .base_translator import Base, NO_PROMPT_SECTIONS
-from rich import print
+
+# (connect, read), in seconds. `requests` waits for ever by default, and a
+# connection that stops answering must end its attempt so the next can start.
+TIMEOUT = (10, 60)
 
 # DeepL's own target codes, which are not the tags the shared table stamps
 # books with: it has one `zh`, and its regional codes are cased its way. The
@@ -83,6 +86,10 @@ class DeepL(Base):
     # Handed text and nothing else: --prompt has no slot here.
     PROMPT_SECTION_SLOTS = NO_PROMPT_SECTIONS
 
+    # `translate` waits out its own failures (`request_retry`), so no loader
+    # wraps it in a second wait.
+    owns_request_retries = True
+
     def __init__(self, key, language, **kwargs) -> None:
         super().__init__(key, language)
         self.api_url = "https://dpl-translator.p.rapidapi.com/translate"
@@ -96,24 +103,23 @@ class DeepL(Base):
     def rotate_key(self):
         self.headers["X-RapidAPI-Key"] = f"{next(self.keys)}"
 
+    @patient_retry()
     def translate(self, text):
+        """DeepL's translation of `text`; the shared policy owns every retry."""
         self.rotate_key()
         payload = {"text": text, "source": "EN", "target": self.language}
-        try:
-            response = requests.request(
-                "POST",
-                self.api_url,
-                data=json.dumps(payload),
-                headers=self.headers,
+        response = requests.request(
+            "POST",
+            self.api_url,
+            data=json.dumps(payload),
+            headers=self.headers,
+            timeout=TIMEOUT,
+        )
+        raise_if_refused("DeepL", response.status_code, response.text)
+        response.raise_for_status()
+        t_text = response.json().get("text")
+        if not isinstance(t_text, str) or not t_text:
+            raise ValueError(
+                f"DeepL's reply carries no translation: {response.text[:200]}"
             )
-        except Exception as e:
-            print(e)
-            time.sleep(30)
-            response = requests.request(
-                "POST",
-                self.api_url,
-                data=json.dumps(payload),
-                headers=self.headers,
-            )
-        t_text = response.json().get("text", "")
         return t_text

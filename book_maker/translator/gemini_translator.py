@@ -8,16 +8,15 @@ from itertools import cycle
 from google import genai
 from google.genai import types, errors
 from rich import print
-from tenacity import (
-    retry,
-    stop_after_attempt,
-    wait_exponential,
-    retry_if_exception,
-    RetryCallState,
-)
 
 from .base_translator import BUILTIN_PROMPT, Base, BatchMismatch, resolve_prompt
+from ..request_retry import is_refusal, raise_if_refused, request_attempts
 from ..structured import RungRejected, extract_json_object, unwrap_schema_echo
+
+# Each attempt's limit, in milliseconds (the SDK's unit). The SDK sets none,
+# so a connection that stops answering would hold the run for ever; this is
+# the openai route's 300 seconds.
+REQUEST_TIMEOUT_MS = 300_000
 
 
 def _openapi_schema(schema):
@@ -51,42 +50,10 @@ def _openapi_node(node):
     return out
 
 
-def _print_retry_details(retry_state: RetryCallState) -> None:
-    """Print retry attempt information."""
-    exception = retry_state.outcome.exception()
-    attempt_number = retry_state.attempt_number
-    error_msg = str(exception).lower()
-
-    if isinstance(exception, ValueError):
-        print(
-            f"Retry attempt {attempt_number} due to {type(exception).__name__}: {exception}"
-        )
-    elif "blocked" in error_msg or "stop" in error_msg:
-        print(
-            f"Retry attempt {attempt_number} due to {type(exception).__name__}: {exception} (switching model)"
-        )
-    else:
-        print(
-            f"Retry attempt {attempt_number} due to {type(exception).__name__}: {exception} (rotating key)"
-        )
-
-
-def _should_retry(exception: BaseException) -> bool:
-    """Determine if we should retry based on exception type."""
-    # tenacity hands this every BaseException. Ctrl-C and an exit are the
-    # operator stopping the run: never asked again, never waited on.
-    if not isinstance(exception, Exception):
-        return False
-    # A miscounted batch is not a transient failure: the same group asked
-    # again usually comes back miscounted again, and each attempt re-pays
-    # the whole group. The loader's ladder halves it instead.
-    if isinstance(exception, BatchMismatch):
-        return False
-    # Don't retry geo-restriction errors
-    if isinstance(exception, errors.APIError):
-        if exception.status == "FAILED_PRECONDITION":
-            return False
-    return True
+def _finish_reason(response):
+    """The first candidate's finish reason, or None when there is none."""
+    candidates = getattr(response, "candidates", None) or []
+    return getattr(candidates[0], "finish_reason", None) if candidates else None
 
 
 generation_config = types.GenerateContentConfig(
@@ -138,12 +105,14 @@ class Gemini(Base):
 
     # Configuration constants
     DEFAULT_INTERVAL = 3
-    MAX_RETRY_ATTEMPTS = 7
     HISTORY_TRIM_THRESHOLD = 10
     HISTORY_KEEP_SIZE = 8
 
-    # Error marker for failed translations
-    TRANSLATION_ERROR_MARKER = "[Translation unavailable]"
+    # `translate` and `translate_list` wait out their own failures
+    # (`request_retry`) and return translations or raise, so no loader wraps
+    # them in a second wait, no error marker stands in for a paragraph, and
+    # `_fatal_error_detected` is never set.
+    owns_request_retries = True
 
     # This route's context is the chat object, and
     # `_clone_translator_for_context` gives each worker a fresh one — that
@@ -188,8 +157,12 @@ class Gemini(Base):
         generation_config.temperature = temperature
 
     def _new_client(self):
-        http_options = (
-            types.HttpOptions(base_url=self.api_base) if self.api_base else None
+        # SDK retries stay off (its default): every retry is the shared
+        # policy's, with its one line per wait.
+        # The CLI passes "" for no --api_base; the SDK takes only None as
+        # "use the default address".
+        http_options = types.HttpOptions(
+            base_url=self.api_base or None, timeout=REQUEST_TIMEOUT_MS
         )
         return genai.Client(api_key=next(self.keys), http_options=http_options)
 
@@ -267,12 +240,13 @@ class Gemini(Base):
             text = tag_match.group(1).strip()
         return text
 
-    def create_convo(self):
-        """Create a new chat conversation with configured model."""
+    def create_convo(self, history=None):
+        """A new chat on the current client and model, holding `history`."""
         config_kwargs = self._build_config_kwargs()
         self.convo = self.client.chats.create(
             model=self.model,
             config=types.GenerateContentConfig(**config_kwargs),
+            history=history,
         )
 
     def rotate_model(self):
@@ -288,76 +262,86 @@ class Gemini(Base):
         if self.context_flag:
             history = self.convo.get_history()
             if len(history) > self.HISTORY_TRIM_THRESHOLD:
-                config_kwargs = self._build_config_kwargs()
-                self.convo = self.client.chats.create(
-                    model=self.model,
-                    config=types.GenerateContentConfig(**config_kwargs),
-                    history=history[-self.HISTORY_KEEP_SIZE :],
-                )
+                self.create_convo(history[-self.HISTORY_KEEP_SIZE :])
         else:
             # Clear history by creating new chat
             self.create_convo()
 
-    def _is_fatal_error(self, exception: Exception) -> bool:
-        """Check if error should not be retried."""
-        if isinstance(exception, errors.APIError):
-            return exception.status == "FAILED_PRECONDITION"
-        return False
+    def _ask(self, message, read, config=None):
+        """`read(reply)` for one message sent in the chat, asked until answered.
 
-    @retry(
-        stop=stop_after_attempt(MAX_RETRY_ATTEMPTS),
-        wait=wait_exponential(multiplier=1, min=1, max=60),
-        retry=retry_if_exception(_should_retry),
-        before_sleep=_print_retry_details,
-        reraise=True,
-    )
-    def _translate_with_retry(self, text: str, paragraph_num: str | None) -> str:
-        """Internal translation method with tenacity retry logic."""
-        try:
-            response = self.convo.send_message(self._user_content(text))
-            self._note_usage(response)
-            t_text = self._extract_translation_text(response.text)
+        Every failure but a fatal one and a `BatchMismatch` is waited out
+        under the shared policy, one request at a time. An attempt is a
+        transaction: the SDK records a turn as soon as HTTP succeeds, so a
+        failed attempt — an HTTP error, a reply `read` rejects, an interrupt
+        — puts the chat back as it was before `message`. Neither the next
+        attempt nor the next paragraph sees it, and the turns before it
+        survive the key or model the failure rotated to. The full history
+        is the snapshot: a chat built from it derives the curated one the
+        SDK sends, as the original did.
+        """
+        history = list(self.convo.get_history())
+        for attempt in request_attempts(unless=(BatchMismatch,)):
+            with attempt:
+                try:
+                    response = self.convo.send_message(message, config=config)
+                    self._note_usage(response)
+                    result = read(response)
+                except BaseException as error:
+                    self._undo_attempt(error, history)
+                    raise
+        self._manage_conversation_history()
+        time.sleep(self.interval)
+        return result
 
-            # Restore paragraph number if present
-            if paragraph_num:
-                t_text = f"{paragraph_num}\n{t_text}"
+    def _undo_attempt(self, error, history):
+        """Rotate past a failed attempt and restore the chat to `history`.
 
-            # Manage history after successful translation
-            self._manage_conversation_history()
-            time.sleep(self.interval)
-            return t_text
-
-        except errors.APIError as e:
-            error_msg = str(e).lower()
-            if "blocked" in error_msg or "stop" in error_msg:
+        A refusal (a 4xx that is not weather) is raised as `RequestRefused`
+        and rotates nothing: the run stops on it. Any other API or transport
+        failure moves to the next key, or for an answer the endpoint blocked
+        to the next model, as this route always has. A reply that could not
+        be used, and an interrupt, keep both.
+        """
+        refused = isinstance(error, errors.ClientError) and is_refusal(error.code)
+        if (
+            isinstance(error, Exception)
+            and not isinstance(error, (ValueError, BatchMismatch))
+            and not refused
+        ):
+            message = str(error).lower()
+            if isinstance(error, errors.APIError) and (
+                "blocked" in message or "stop" in message
+            ):
                 self.rotate_model()
             else:
                 self.rotate_key()
-            raise
-        except Exception:
-            self.rotate_key()
-            raise
+        self.create_convo(history)
+        if refused:
+            raise_if_refused("Gemini", error.code, f"{error.status}: {error.message}")
 
-    def translate(self, text: str) -> str | None:
-        """Translate a single text string."""
-        # Skip if fatal error already detected
-        if self._fatal_error_detected:
-            return self.TRANSLATION_ERROR_MARKER
+    def _read_translation(self, response):
+        """The reply's translation, or ValueError for a reply without one."""
+        t_text = self._extract_translation_text(response.text or "")
+        if not t_text:
+            raise ValueError(
+                f"Gemini answered with no text (finish reason: "
+                f"{_finish_reason(response)})"
+            )
+        return t_text
 
+    def translate(self, text: str) -> str:
+        """Gemini's translation of `text`, or the error that stopped it."""
         text_list = text.splitlines()
         paragraph_num = None
         if len(text_list) > 1 and text_list[0].isdigit():
             paragraph_num = text_list[0]
 
-        try:
-            return self._translate_with_retry(text, paragraph_num)
-        except Exception as e:
-            if self._is_fatal_error(e):
-                self._fatal_error_detected = True
-                print(f"Translation disabled due to fatal error: {e}")
-            else:
-                print(f"Translation failed after all retry attempts: {e}")
-            return self.TRANSLATION_ERROR_MARKER
+        t_text = self._ask(self._user_content(text), self._read_translation)
+        # Restore paragraph number if present
+        if paragraph_num:
+            t_text = f"{paragraph_num}\n{t_text}"
+        return t_text
 
     # ------------------------------------------------- plan classification
 
@@ -444,79 +428,50 @@ class Gemini(Base):
         Returns:
             List of translated text strings in the same order as input.
 
-        Note:
-            Falls back to one-by-one translation if batch translation fails
-            after all retry attempts.
+        Raises:
+            BatchMismatch: the reply cannot be aligned with the batch; the
+                loader divides it. Nothing else is repaired here, and a
+                fatal error is raised as itself, never split.
         """
-        plist_len = len(text_list)
-
-        if plist_len == 0:
+        if not text_list:
             return []
 
-        if plist_len == 1:
-            result = self.translate(str(text_list[0]).strip())
-            return [result if result else self.TRANSLATION_ERROR_MARKER]
+        if len(text_list) == 1:
+            return [self.translate(str(text_list[0]).strip())]
 
-        return self._batch_translate(text_list, plist_len)
+        return self._batch_translate(text_list)
 
-    @retry(
-        stop=stop_after_attempt(MAX_RETRY_ATTEMPTS),
-        wait=wait_exponential(multiplier=1, min=1, max=60),
-        retry=retry_if_exception(_should_retry),
-        before_sleep=_print_retry_details,
-        reraise=True,
-    )
-    def _batch_translate_with_retry(
-        self, prompt: str, batch_size: int
-    ) -> list[str] | None:
-        """Internal batch translation with tenacity retry."""
-        try:
-            response = self.convo.send_message(
-                prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=TranslationResponse,
-                    temperature=generation_config.temperature,
-                    system_instruction=self._system_instruction(),
-                ),
-            )
+    def _send_batch(self, prompt: str, texts: list[str]) -> list[str]:
+        """The batch request: `texts`' translations in order, or an error."""
+        return self._ask(
+            prompt,
+            lambda response: self._read_batch(response, texts),
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=TranslationResponse,
+                temperature=generation_config.temperature,
+                system_instruction=self._system_instruction(),
+            ),
+        )
 
-            self._note_usage(response)
-            result = self._parse_batch_response(response.text, batch_size)
-            if result:
-                self._manage_conversation_history()
-                time.sleep(self.interval)
-                return result
-            # If result is None, raise an exception to trigger retry
-            # Don't rotate key for parsing/response issues
-            raise ValueError("Invalid batch translation response")
+    def _read_batch(self, response, texts: list[str]) -> list[str]:
+        """The reply's translations aligned with `texts`, checked in full.
 
-        except errors.APIError as e:
-            if self._is_fatal_error(e):
-                self._fatal_error_detected = True
-            error_msg = str(e).lower()
-            if "blocked" in error_msg or "stop" in error_msg:
-                self.rotate_model()
-            else:
-                self.rotate_key()
-            raise
-        except BatchMismatch:
-            # Not retried and not repaired here: the loader divides. Rotating
-            # the key would blame the credential for a counting mistake.
-            raise
-        except ValueError:
-            # Parsing/response mismatch - retry without rotating key
-            raise
-        except Exception:
-            self.rotate_key()
-            raise
+        Checked before the reply is accepted, so a misaligned one never
+        joins the chat. A reply cut off by the output limit is a batch too
+        big for one answer: `BatchMismatch`, so the loader divides it,
+        because asking the same batch again would be cut off again.
+        """
+        if _finish_reason(response) == types.FinishReason.MAX_TOKENS:
+            raise BatchMismatch("the reply was cut off by the output token limit")
+        translated = self._parse_batch_response(response.text or "", len(texts))
+        # count is not alignment — an empty slot for a non-empty source
+        # is the one symptom of a shifted batch
+        self._check_batch(texts, translated)
+        return translated
 
-    def _batch_translate(self, text_list: list[str], batch_size: int) -> list[str]:
-        """Attempt batch translation with retries and fallback."""
-        # Check if fatal error was already detected during batch attempt
-        if self._fatal_error_detected:
-            return [self.TRANSLATION_ERROR_MARKER] * batch_size
-
+    def _batch_translate(self, text_list: list[str]) -> list[str]:
+        """One request for the batch's non-empty paragraphs."""
         stripped_texts = [str(t).strip() for t in text_list]
 
         # The model silently drops empty/whitespace paragraphs, causing a bogus
@@ -538,63 +493,40 @@ class Gemini(Base):
                 f"field containing exactly {expected_count} translated texts in order."
             )
 
-        result = self._batch_translate_with_retry(prompt, expected_count)
+        result = self._send_batch(prompt, non_empty_texts)
 
-        # Check again after retry attempt (error may have been detected during retries)
-        if self._fatal_error_detected:
-            print("Batch translation aborted: fatal error detected.")
-            return [self.TRANSLATION_ERROR_MARKER] * batch_size
-
-        if result:
-            # Put each translation back at its original index; empty paragraphs stay as-is.
-            merged = list(text_list)
-            for idx, value in zip(non_empty_indices, result):
-                merged[idx] = value
-            # count is not alignment — an empty slot for a non-empty source
-            # is the one symptom of a shifted batch
-            self._check_batch(text_list, merged)
-            return merged
-
-        # Fallback to one-by-one translation (only for non-fatal errors)
-        print(
-            "Batch translation failed after all retry attempts. "
-            "Falling back to one-by-one translation."
-        )
-
-        # Always return the expected number of items
-        translations = []
-        for text in text_list:
-            t = self.translate(str(text).strip())
-            if self._fatal_error_detected:
-                # Complete remaining items with error markers
-                remaining = len(text_list) - len(translations)
-                translations.extend([self.TRANSLATION_ERROR_MARKER] * remaining)
-                break
-            translations.append(t if t else self.TRANSLATION_ERROR_MARKER)
-
-        return translations
+        # Put each translation back at its original index; empty paragraphs stay as-is.
+        merged = list(text_list)
+        for idx, value in zip(non_empty_indices, result):
+            merged[idx] = value
+        return merged
 
     def _parse_batch_response(
         self, response_text: str, expected_count: int
-    ) -> list[str] | None:
+    ) -> list[str]:
         """Parse and validate batch translation response.
 
         Raises `BatchMismatch` when the reply cannot be aligned — not a
         retry, and not a per-line fallback: the loader's ladder halves the
-        chunk, which costs about twice the batch instead of N singles.
+        chunk, which costs about twice the batch instead of N singles. A
+        reply that is not a JSON object at all raises ValueError, which the
+        shared policy asks again.
         """
         try:
             result = json.loads(response_text)
-            translated = result.get("translated_paragraphs", [])
-
-            if len(translated) != expected_count:
-                raise BatchMismatch(
-                    f"expected {expected_count} translations, " f"got {len(translated)}"
-                )
-
-            return [str(t) for t in translated]
-
         except json.JSONDecodeError as e:
-            print(f"Failed to parse JSON response: {e}. Retrying...")
-            print(f"Response text: {response_text[:200]}")
-            return None
+            raise ValueError(
+                f"the batch reply is not JSON ({e}): {response_text[:200]!r}"
+            ) from e
+        if not isinstance(result, dict):
+            raise ValueError(
+                f"the batch reply is not a JSON object: {response_text[:200]!r}"
+            )
+        translated = result.get("translated_paragraphs", [])
+
+        if len(translated) != expected_count:
+            raise BatchMismatch(
+                f"expected {expected_count} translations, " f"got {len(translated)}"
+            )
+
+        return [str(t) for t in translated]

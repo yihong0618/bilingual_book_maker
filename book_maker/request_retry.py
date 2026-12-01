@@ -29,8 +29,44 @@ FATAL_ERROR_NAMES = frozenset(
         "NotFoundError",
         "UnprocessableEntityError",
         "ModelUnavailable",
+        "RequestRefused",
     }
 )
+
+# The 4xx answers that are weather all the same: the request timed out,
+# collided with another, or was rate limited. Every other 4xx is the
+# provider's last word on this key, account, model or request.
+TRANSIENT_CLIENT_STATUSES = frozenset({408, 409, 429})
+
+
+class RequestRefused(Exception):
+    """A provider's definitive no, from a route with no SDK error classes.
+
+    A bare HTTP client has one error for every status, and some SDKs one
+    class for every 4xx; `raise_if_refused` sorts their statuses by the
+    rule above so that a rejected key stops the run like everywhere else.
+    """
+
+
+def is_refusal(status):
+    """Whether an HTTP status is the provider's last word, not weather."""
+    return 400 <= status < 500 and status not in TRANSIENT_CLIENT_STATUSES
+
+
+def raise_if_refused(provider, status, detail):
+    """Raise `RequestRefused` when an HTTP `status` will not clear by waiting.
+
+    Returns for anything else, so the caller raises its own transport error
+    for a transient status and the policy waits that out. `detail` is the
+    provider's reason, masked before it is shortened so that no part of a
+    key survives the cut. The original error is not chained: its text may
+    hold whatever the provider echoed back.
+    """
+    if is_refusal(status):
+        reason = " ".join(redact(detail).split())[:300]
+        raise RequestRefused(
+            f"{provider} refused the request (HTTP {status}): {reason}"
+        ) from None
 
 
 # Failures that are ours, not the provider's, and that the next attempt would
@@ -93,6 +129,6 @@ def patient_retry(*, unless=()):
     return retry(**_policy(unless=unless))
 
 
-def request_attempts(*, deadline=None):
+def request_attempts(*, unless=(), deadline=None):
     """Attempts for a call that has per-request state or a time budget."""
-    return Retrying(**_policy(deadline=deadline))
+    return Retrying(**_policy(unless=unless, deadline=deadline))

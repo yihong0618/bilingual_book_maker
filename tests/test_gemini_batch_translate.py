@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from book_maker.request_retry import RequestRefused
 from book_maker.translator.base_translator import BatchMismatch
 from book_maker.translator.gemini_translator import Gemini
 
@@ -18,12 +19,12 @@ def _make_gemini():
 def _stub_retry(g, captured):
     """Replace the network call: record args, echo one translation per requested item."""
 
-    def fake(prompt, expected_count):
+    def fake(prompt, texts):
         captured["prompt"] = prompt
-        captured["expected_count"] = expected_count
-        return [f"t{i}" for i in range(expected_count)]
+        captured["expected_count"] = len(texts)
+        return [f"t{i}" for i in range(len(texts))]
 
-    g._batch_translate_with_retry = fake
+    g._send_batch = fake
 
 
 # 1. Regression: an empty paragraph is not sent and is preserved in place.
@@ -32,7 +33,7 @@ def test_empty_paragraph_not_sent_and_preserved():
     captured = {}
     _stub_retry(g, captured)
 
-    result = g._batch_translate(["A", "", "B"], batch_size=3)
+    result = g._batch_translate(["A", "", "B"])
 
     assert captured["expected_count"] == 2
     assert "A" in captured["prompt"] and "B" in captured["prompt"]
@@ -44,14 +45,14 @@ def test_all_empty_returns_originals_without_api_call():
     g = _make_gemini()
     called = {"n": 0}
 
-    def fake(prompt, expected_count):
+    def fake(prompt, texts):
         called["n"] += 1
         return []
 
-    g._batch_translate_with_retry = fake
+    g._send_batch = fake
 
     original = ["", "  ", "\n"]
-    result = g._batch_translate(original, batch_size=3)
+    result = g._batch_translate(original)
 
     assert called["n"] == 0
     assert result == original
@@ -63,7 +64,7 @@ def test_no_empty_translates_all_in_order():
     captured = {}
     _stub_retry(g, captured)
 
-    result = g._batch_translate(["A", "B", "C"], batch_size=3)
+    result = g._batch_translate(["A", "B", "C"])
 
     assert captured["expected_count"] == 3
     assert result == ["t0", "t1", "t2"]
@@ -75,7 +76,7 @@ def test_empty_at_edges_and_consecutive_keep_positions():
     captured = {}
     _stub_retry(g, captured)
 
-    result = g._batch_translate(["", "A", "", "", "B"], batch_size=5)
+    result = g._batch_translate(["", "A", "", "", "B"])
 
     assert captured["expected_count"] == 2
     assert result == ["", "t0", "", "", "t1"]
@@ -87,7 +88,7 @@ def test_whitespace_only_treated_as_empty():
     captured = {}
     _stub_retry(g, captured)
 
-    result = g._batch_translate([" ", "\t", "X", "\n"], batch_size=4)
+    result = g._batch_translate([" ", "\t", "X", "\n"])
 
     assert captured["expected_count"] == 1
     assert result == [" ", "\t", "t0", "\n"]
@@ -126,9 +127,9 @@ def test_translate_list_multiple_uses_batch():
     g = _make_gemini()
     seen = {}
 
-    def fake_batch(text_list, batch_size):
-        seen["batch_size"] = batch_size
-        return ["x"] * batch_size
+    def fake_batch(text_list):
+        seen["batch_size"] = len(text_list)
+        return ["x"] * len(text_list)
 
     g._batch_translate = fake_batch
 
@@ -138,11 +139,17 @@ def test_translate_list_multiple_uses_batch():
     assert result == ["x", "x"]
 
 
-# 8. Fatal error already detected: return error markers sized to batch_size.
-def test_fatal_error_returns_markers():
+# 8. A refused request is raised, never answered with error markers: no
+# marker stands in for a paragraph, and the shared fatal flag stays down.
+def test_a_refusal_is_raised_not_answered_with_markers():
     g = _make_gemini()
-    g._fatal_error_detected = True
 
-    result = g._batch_translate(["A", "B", "C"], batch_size=3)
+    def refused(prompt, texts):
+        raise RequestRefused("Gemini refused the request (HTTP 403): no")
 
-    assert result == [Gemini.TRANSLATION_ERROR_MARKER] * 3
+    g._send_batch = refused
+
+    with pytest.raises(RequestRefused):
+        g.translate_list(["A", "B", "C"])
+    assert g._fatal_error_detected is False
+    assert Gemini.TRANSLATION_ERROR_MARKER is None

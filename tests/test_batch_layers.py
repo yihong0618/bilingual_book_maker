@@ -243,11 +243,8 @@ class TestGeminiRaisesBatchMismatch:
         body = json.dumps({"translated_paragraphs": ["一", "二"]})
         assert g._parse_batch_response(body, 2) == ["一", "二"]
 
-    def test_a_mismatch_is_not_retried(self):
-        from book_maker.translator.gemini_translator import _should_retry
-
-        assert _should_retry(BatchMismatch("nope")) is False
-        assert _should_retry(ValueError("transient")) is True
+    # That a mismatch is sent once and never retried is measured on the wire:
+    # tests/test_vendor_requests.py, test_a_misaligned_gemini_reply_is_raised_and_forgotten.
 
 
 # --------------------------------------- markers through the insertion path
