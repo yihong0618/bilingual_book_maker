@@ -108,7 +108,6 @@ class MarkdownBookLoader(BaseBookLoader):
         self.md_chunk_char_budget = 2000
         self.single_translate = single_translate
         self.context_flag = context_flag
-        self.context_mode = context_mode
         self.context_paragraph_limit = context_paragraph_limit
         self.parallel_workers = max(1, parallel_workers)
         self.md_blocks = []
@@ -189,18 +188,15 @@ class MarkdownBookLoader(BaseBookLoader):
             refusal = MARKDOWN_CHECKPOINT_REFUSED.format(path=self.bin_path)
             if source != self._checkpoint_source or len(self.p_to_save) != len(batches):
                 raise MarkdownCheckpointRefused(refusal)
-            session = self.context_mode == "session" or getattr(
-                self.translate_model, "SESSION_CONTEXT_ALWAYS_ON", False
-            )
-            gap = False
+            # A saved batch after an unsaved one is what a parallel run leaves.
+            # A session resume takes it too: the session starts afresh on
+            # every resume, and a session run, never parallel, sends the
+            # missing batches in source order.
             for saved, batch in zip(self.p_to_save, batches):
-                if saved is None:
-                    gap = True
-                elif (
+                if saved is not None and (
                     not isinstance(saved, list)
                     or len(saved) not in (1, len(batch.block_texts))
                     or not all(isinstance(item, str) for item in saved)
-                    or (gap and session)
                 ):
                     raise MarkdownCheckpointRefused(refusal)
         self._checkpoint_source = source

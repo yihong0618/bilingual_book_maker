@@ -188,6 +188,7 @@ def make_loader(
     is_test=False,
     test_num=5,
     context_flag=False,
+    context_mode="window",
     parallel_workers=1,
 ):
     return MarkdownBookLoader(
@@ -199,6 +200,7 @@ def make_loader(
         is_test=is_test,
         test_num=test_num,
         context_flag=context_flag,
+        context_mode=context_mode,
         parallel_workers=parallel_workers,
     )
 
@@ -729,7 +731,7 @@ def test_parallel_checkpoint_keeps_batches_behind_a_pending_first_batch(
 
 
 @pytest.mark.parametrize(
-    "damage", ["truncate", "empty", "version", "source", "grouping", "session-gap"]
+    "damage", ["truncate", "empty", "version", "source", "grouping"]
 )
 def test_invalid_checkpoint_refuses_without_requests_or_replacement(tmp_path, damage):
     book = tmp_path / "book.md"
@@ -744,23 +746,62 @@ def test_invalid_checkpoint_refuses_without_requests_or_replacement(tmp_path, da
         path.write_bytes(b"")
     elif damage == "source":
         book.write_text("Two.\n\nOne.\n", encoding="utf-8")
-    elif damage in ("version", "session-gap"):
+    elif damage == "version":
         state = json.loads(path.read_bytes())
-        if damage == "version":
-            state["format"] = "unknown"
-        else:
-            state["results"][0] = None
+        state["format"] = "unknown"
         path.write_text(json.dumps(state), encoding="utf-8")
 
     before = path.read_bytes()
     with pytest.raises(MarkdownCheckpointRefused, match="move the checkpoint aside"):
         loader = make_loader(book, ListModel, resume=True)
         loader.batch_size = 2 if damage == "grouping" else 1
-        if damage == "session-gap":
-            loader.context_mode = "session"
         loader.make_bilingual_book()
     assert ListModel.instances[-1].list_calls == []
     assert path.read_bytes() == before
+
+
+class AlwaysOnSessionModel(ListModel):
+    SESSION_CONTEXT_ALWAYS_ON = True
+
+
+@pytest.mark.parametrize("session", ["use_context session", "always-on route"])
+def test_session_resume_fills_the_holes_a_parallel_run_left(tmp_path, session):
+    # A parallel run saves batches behind ones still in flight. A resume
+    # whose context is one session (asked for, or the route's own) starts
+    # that session afresh anyway: it keeps every saved batch and sends only
+    # the missing ones, in source order.
+    book = tmp_path / "book.md"
+    book.write_text("One.\n\nTwo.\n\nThree.\n\nFour.\n", encoding="utf-8")
+    writer = make_loader(book, ListModel, parallel_workers=2)
+    writer.batch_size = 1
+    writer.make_bilingual_book()
+    path = Path(writer.bin_path)
+    state = json.loads(path.read_bytes())
+    state["results"][0] = None
+    state["results"][2] = None
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+    if session == "always-on route":
+        loader = make_loader(book, AlwaysOnSessionModel, resume=True, context_flag=True)
+    else:
+        loader = make_loader(
+            book, ListModel, resume=True, context_flag=True, context_mode="session"
+        )
+    loader.batch_size = 1
+    loader.make_bilingual_book()
+
+    assert loader.translate_model.list_calls == [["One."], ["Three."]]
+    content = (tmp_path / "book_bilingual.md").read_text(encoding="utf-8")
+    assert content.splitlines() == [
+        "One.",
+        "<T>One.</T>",
+        "Two.",
+        "<T>Two.</T>",
+        "Three.",
+        "<T>Three.</T>",
+        "Four.",
+        "<T>Four.</T>",
+    ]
 
 
 def test_failure_before_atomic_replace_leaves_previous_checkpoint(
