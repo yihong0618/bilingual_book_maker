@@ -41,6 +41,7 @@ import time
 from dataclasses import dataclass, field
 
 from .endpoints import JEV_PATH  # noqa: F401  (re-exported for callers)
+from .redaction import public_address
 
 # --------------------------------------------------------------------------
 # The question and the answer
@@ -495,10 +496,11 @@ class Classifier:
         return getattr(self.translator, "usage", None)
 
     def where(self):
+        """The address to print, without URL userinfo or a query string."""
         base = self.base
         if base is None:
             base = getattr(self.translator, "api_base", None)
-        return base or "the endpoint's default host"
+        return public_address(base) or "the endpoint's default host"
 
     def describe(self, backend=None):
         """`"gpt-6-luna at https://... via schema (cli)"`."""
