@@ -34,6 +34,28 @@ BILINGUAL_EDITED_EXPORT = (
     "Bilingual Markdown was edited; rebuild the EPUB from it with: "
     "python tools/pdf_to_book.py export {bundle}"
 )
+# The export's check refuses a structure in the finished book_bilingual.md
+# (a translation can make one: `[PEAA] (...)` written back as `[PEAA](...)`
+# is a link to a file that is not there). The translation is kept; the fix
+# is an edit to that file and the export, never a new translation. One
+# sentence per problem. {kind} is the problem as the check names it,
+# {where} is "line N" of book_bilingual.md (where its block starts, or the
+# problem's own line), else the location the check gave; {bilingual} is
+# book_bilingual.md; the other paths as in BILINGUAL_EDITED, every one
+# shell-quoted. The `--to-epub` route's sentence names the copy too. The
+# lead's text, verbatim.
+BILINGUAL_UNSUPPORTED = (
+    "The translation is complete and saved, but the EPUB cannot be built "
+    "from it: {kind} at {where} of {bilingual}. Edit that line, then rebuild "
+    "with: python tools/pdf_to_book.py export {bundle}, then copy "
+    "{bundle_epub} over {copy}."
+)
+# The same refusal from the staged harness (`export`, `run`): only the export.
+BILINGUAL_UNSUPPORTED_EXPORT = (
+    "The translation is complete and saved, but the EPUB cannot be built "
+    "from it: {kind} at {where} of {bilingual}. Edit that line, then rebuild "
+    "with: python tools/pdf_to_book.py export {bundle}"
+)
 # An edited bundle source.md is never replaced by a re-extraction or a
 # re-import (lead 260928, astra consult): refused before anything in the
 # bundle is touched. {bundle} is the bundle root, shell-quoted; {reason} is

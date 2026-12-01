@@ -22,7 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .bundle import Bundle, parse_ocr_lang, parse_pages
-from .epub_export import export_epub
+from .epub_export import BilingualUnsupported, export_epub
 from .errors import PipelineError
 from .messages import (
     PANDOC_ON_PATH,
@@ -280,7 +280,12 @@ def pdf_to_epub(
         # export writes nothing beside the PDF (lead 260925, Codex review
         # 01a0dc74, docs/260925-docs-SKILL_FIELD_TEST_FRICTIONS.md).
         raise edited.naming_copy(destination) from None
-    built = export_stage(bundle, pandoc=executable)
+    try:
+        built = export_stage(bundle, pandoc=executable)
+    except BilingualUnsupported as refused:
+        # The same for the export's check of the finished book_bilingual.md:
+        # its refusal names the export, and the route's the copy as well.
+        raise refused.naming_copy(destination) from None
 
     # Only now, with a validated book in the bundle: a copy made from a
     # failed export would put a broken EPUB under the name a reader opens.

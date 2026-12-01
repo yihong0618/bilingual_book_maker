@@ -9,6 +9,7 @@ was there before. It makes no model or OCR request of any kind.
 
 import os
 import re
+import shlex
 import shutil
 import xml.etree.ElementTree as ElementTree
 import zipfile
@@ -18,12 +19,17 @@ from .bundle import sha256_file
 from .epub_bilingual_nav import relabel_navigation
 from .epub_nav import validate_navigation
 from .errors import PipelineError
-from .messages import BILINGUAL_EPUB_SAVED
+from .messages import (
+    BILINGUAL_EPUB_SAVED,
+    BILINGUAL_UNSUPPORTED,
+    BILINGUAL_UNSUPPORTED_EXPORT,
+)
 from .preflight import (
     MARKDOWN_FORMAT,
     find_pandoc,
     inspect,
     pandoc_version,
+    place_problems,
     run_tool,
 )
 
@@ -64,7 +70,9 @@ def export_epub(bundle, *, pandoc=None, title=None, language=None, author=None):
         raise PipelineError(f"{source} is empty", stage=STAGE)
 
     report = inspect(text, root=bundle.root, pandoc=executable)
-    report.raise_if_problems(STAGE)
+    if report.problems:
+        place_problems(text, report, root=bundle.root, pandoc=executable)
+        raise BilingualUnsupported(bundle, report.problems)
 
     manifest = bundle.read_manifest()
     title = title or _title_from(manifest, bundle)
@@ -177,6 +185,48 @@ def export_epub(bundle, *, pandoc=None, title=None, language=None, author=None):
     bundle.set_stage(STAGE, "completed", output=bundle.epub.name)
     print(BILINGUAL_EPUB_SAVED.format(path=bundle.epub))
     return bundle.epub
+
+
+class BilingualUnsupported(PipelineError):
+    """The export check's refusal of a finished `book_bilingual.md`.
+
+    The translation is complete and kept: what stops the book is a structure
+    in the bilingual file, which a translation can make where its source had
+    none. One sentence per problem, in the check's order, naming the line of
+    `book_bilingual.md` to edit and the export that rebuilds the book from
+    it; nothing is repaired here. Raised as it is, from the staged harness,
+    it names the export alone; its own type so the `--to-epub` route can
+    name its copy beside the PDF too (`naming_copy`), as
+    `translate.BilingualEdited` does.
+    """
+
+    def __init__(self, bundle, problems):
+        self.bundle = bundle
+        self.problems = list(problems)
+        super().__init__(self._sentences(BILINGUAL_UNSUPPORTED_EXPORT), stage=STAGE)
+
+    def naming_copy(self, copy):
+        """The same refusal, naming the export and then the copy."""
+        return PipelineError(
+            self._sentences(
+                BILINGUAL_UNSUPPORTED,
+                bundle_epub=shlex.quote(str(self.bundle.epub)),
+                copy=shlex.quote(str(copy)),
+            ),
+            stage=self.stage,
+        )
+
+    def _sentences(self, template, **paths):
+        return "\n".join(
+            template.format(
+                kind=problem.kind,
+                where=problem.where,
+                bilingual=shlex.quote(str(self.bundle.bilingual_markdown)),
+                bundle=shlex.quote(str(self.bundle.root)),
+                **paths,
+            )
+            for problem in self.problems
+        )
 
 
 def validate_epub(path, *, expected_images=(), expected_outline=None, bilingual=False):
