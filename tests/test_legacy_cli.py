@@ -235,6 +235,62 @@ class TestVendorRoutes:
 
 
 class TestKeys:
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize(
+        "args,expected",
+        [
+            (["--model", "groq"], "groq-sentinel"),
+            (["--api_format=groq", "--model", "real-id"], "groq-sentinel"),
+            (["--model", "gpt4o"], "openai-sentinel"),
+            (["--model", "qwen-mt-plus", "--api_format", "openai"], "openai-sentinel"),
+            (["--api_format", "openai", "--api_format", "groq"], "groq-sentinel"),
+        ],
+    )
+    def test_two_legacy_keys_follow_the_effective_route(self, reverse, args, expected):
+        keys = ["--openai_key=openai-sentinel", "--groq_key=groq-sentinel"]
+        if reverse:
+            keys.reverse()
+        result = translate_legacy_argv([*keys, *args])
+        assert result.argv.count("--key") == 1
+        assert result.argv[result.argv.index("--key") + 1] == expected
+        assert "sentinel" not in " ".join(result.notices)
+
+    def test_an_inferred_alias_route_respects_the_base_override(self):
+        assert (
+            flags(
+                "--model",
+                "claude",
+                "--api_base",
+                "https://gateway.example/v1",
+                "--claude_key",
+                "claude-value",
+                "--openai_key",
+                "gateway-value",
+            )["--key"]
+            == "gateway-value"
+        )
+
+    @pytest.mark.parametrize("flag", ["--key", "--api_key", "--ke"])
+    def test_modern_key_wins_even_without_a_deciding_route(self, flag):
+        from book_maker.cli import parse_args
+
+        result = translate_legacy_argv(
+            [flag, "modern", "--openai_key=one-sentinel", "--groq_key=two-sentinel"]
+        )
+        assert parse_args(result.argv).key == "modern"
+        assert "sentinel" not in str(result)
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_ambiguous_keys_are_refused_without_printing_values(self, reverse):
+        keys = ["--groq_key=one-sentinel", "--openai_key=two-sentinel"]
+        if reverse:
+            keys.reverse()
+        with pytest.raises(SystemExit) as err:
+            rewrite("--model", "real-id", *keys)
+        message = str(err.value)
+        assert "--groq_key" in message and "--openai_key" in message
+        assert "sentinel" not in message
+
     @pytest.mark.parametrize(
         "flag",
         [

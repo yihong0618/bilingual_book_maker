@@ -149,7 +149,7 @@ def _legacy_flags() -> set[str]:
     """
     from book_maker import legacy_cli
 
-    flags = set(legacy_cli._KEY_FLAGS)
+    flags = set(legacy_cli.LEGACY_KEY_ENV)
     flags.update({"--model", "--ollama_model", "--custom_api", "--deployment_id"})
     return flags
 

@@ -91,20 +91,12 @@ LEGACY_KEY_ENV = {
     "--qwen_key": "BBM_QWEN_API_KEY",
 }
 
-# `--model` alias -> the key flag that alias used to read.
-_ALIAS_KEY_FLAG = {
-    "gemini": "--gemini_key",
-    "geminipro": "--gemini_key",
-    "groq": "--groq_key",
-    "xai": "--xai_key",
-    "qwen": "--qwen_key",
-    "qwen-mt-turbo": "--qwen_key",
-    "qwen-mt-plus": "--qwen_key",
-    "caiyun": "--caiyun_key",
-    "deepl": "--deepl_key",
-    # a live route, not a legacy alias; only its key flag is old
-    "orcarouter": "--orcarouter_key",
-}
+
+def _vendor_key_flag(route):
+    # Native route names match their old flag, except for Anthropic.
+    if route == "anthropic":
+        return "--claude_key"
+    return f"--{route}_key" if route else None
 
 
 @dataclass
@@ -124,7 +116,8 @@ def _fail(message):
 
 def _value_of(argv, flag):
     """Value of `flag` in argv, in either the spaced or `=` form."""
-    for i, arg in enumerate(argv):
+    for i in reversed(range(len(argv))):
+        arg = argv[i]
         if arg == flag and i + 1 < len(argv):
             return argv[i + 1]
         if arg.startswith(f"{flag}="):
@@ -167,12 +160,12 @@ def _split(argv):
     }
     while i < len(argv):
         arg = argv[i]
-        name, _, inline = arg.partition("=")
+        name, joined, inline = arg.partition("=")
         if name not in known:
             rest.append(arg)
             i += 1
             continue
-        if inline:
+        if joined:
             value = inline
         elif i + 1 < len(argv):
             value = argv[i + 1]
@@ -189,7 +182,10 @@ def _split(argv):
 
 def translate_legacy_argv(argv):
     """Rewrite `argv`, returning the modern command line and what changed."""
-    rest, legacy = _split(list(argv))
+    from book_maker.cli import expand_key_options, infer_api_format
+
+    argv = expand_key_options(argv)
+    rest, legacy = _split(argv)
     if not legacy:
         return LegacyTranslation(argv=list(argv))
 
@@ -209,19 +205,11 @@ def translate_legacy_argv(argv):
     # What the user wrote that caused a route rewrite, named in the notice.
     route_source = None
 
-    # Which key flag to honor depends on the route, so pick it after the
-    # alias is known. Preferring position would hand vendor A's key to B.
-    alias = legacy.get("--model", "")
-    preferred = _ALIAS_KEY_FLAG.get(alias.lower())
-    if alias.lower().startswith("claude"):
-        preferred = "--claude_key"
-    key_flag = next(
-        (f for f in (preferred, *LEGACY_KEY_ENV) if f and f in legacy), None
+    modern_key = any(
+        _value_of(rest, flag) is not None for flag in ("--key", "--api_key")
     )
-    if key_flag:
-        rest = ["--key", legacy[key_flag]] + rest
-        notices.append(f"{key_flag} is now --key")
-
+    old_keys = legacy.keys() & LEGACY_KEY_ENV.keys()
+    model_alias = False
     if "--model" in legacy:
         alias = legacy["--model"]
         # Matched case-insensitively: every branch below is a route name, not
@@ -230,9 +218,11 @@ def translate_legacy_argv(argv):
         # typed, for the notice and the passthrough.
         key = alias.lower()
         if key in _OPENAI_PRESETS:
+            model_alias = True
             model = _OPENAI_PRESETS[key]
             route_source = f"--model {alias}"
         elif key in _DEFAULT_MODEL_ALIASES:
+            model_alias = True
             notices.append(
                 f"--model {alias} named the OpenAI route, which is now the "
                 f"default; the format's own default model runs unless "
@@ -240,6 +230,7 @@ def translate_legacy_argv(argv):
             )
             route_source = None
         elif key == "claude":
+            model_alias = True
             # the bare alias was a stand-in for a default model
             model = "claude-haiku-4-5-20251001"
             route_source = "--model claude"
@@ -248,8 +239,8 @@ def translate_legacy_argv(argv):
         elif key in _NATIVE_FORMATS:
             fmt, alias_model, env_key = _NATIVE_FORMATS[key]
             if has_format and given_format != fmt:
-                alias_key = _ALIAS_KEY_FLAG.get(key)
-                if alias_key is None or key_flag != alias_key:
+                alias_key = _vendor_key_flag(fmt)
+                if modern_key or alias_key not in old_keys:
                     # Nothing says the old route was meant: an endpoint may
                     # legitimately serve a model called `groq` or `gemini`
                     # (a LiteLLM config names its backends whatever it
@@ -264,7 +255,7 @@ def translate_legacy_argv(argv):
                     # does not belong to, and honouring the alias would
                     # ignore what the user typed.
                     _fail(
-                        f"--model {alias} with {_ALIAS_KEY_FLAG[key]} "
+                        f"--model {alias} with {alias_key} "
                         f"selects the {fmt} route, but --api_format "
                         f"{given_format} selects another one. Pass one of "
                         f"them: --api_format {fmt} for that route, or drop "
@@ -298,7 +289,7 @@ def translate_legacy_argv(argv):
         api_base = api_base or "http://localhost:11434/v1"
         model = legacy["--ollama_model"]
         route_source = "--ollama_model"
-        if not key_flag:
+        if not (old_keys or modern_key):
             # ollama authenticates nobody, on localhost or a LAN box alike;
             # the old CLI passed this placeholder for every ollama route.
             rest = ["--key", "ollama"] + rest
@@ -323,6 +314,32 @@ def translate_legacy_argv(argv):
                 "Azure now goes through its OpenAI-compatible endpoint; "
                 f"--api_base became {public_address(api_base)}"
             )
+
+    if old_keys and not modern_key:
+        route = given_format or api_format
+        if not route and model_alias and not _value_of(rest, "--provider"):
+            # These aliases supply a model, not a wire format. An explicit
+            # base or model list may change which format will actually run.
+            route = infer_api_format(
+                _value_of(rest, "--api_base"),
+                (_value_of(rest, "--model_list") or model or "").split(",")[0],
+            )
+        effective_model = _value_of(rest, "--model_list") or passthrough_model or ""
+        # This model selects a gateway regardless of the requested format.
+        if effective_model.strip().lower() == "orcarouter":
+            route = "orcarouter"
+        preferred = _vendor_key_flag(route)
+        if len(old_keys) == 1:
+            key_flag = next(iter(old_keys))
+        elif preferred in old_keys:
+            key_flag = preferred
+        else:
+            _fail(
+                f"Cannot choose between {', '.join(sorted(old_keys))} for this route. "
+                "Pass --key or keep only the intended vendor key flag."
+            )
+        rest = ["--key", legacy[key_flag]] + rest
+        notices.append(f"{key_flag} is now --key")
 
     if passthrough_model is not None:
         rest = ["--model", passthrough_model] + rest
