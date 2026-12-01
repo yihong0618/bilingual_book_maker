@@ -151,7 +151,7 @@ def full_width(text):
     """
     if not text:
         return Normalized(text, Counter())
-    lines = _lines(text)
+    lines = markdown_lines(text)
     protected = bytearray(len(text))
     paragraph = [0] * len(text)
     starts = _protect_blocks(text, lines, protected, paragraph)
@@ -161,15 +161,42 @@ def full_width(text):
     return _convert(text, protected, pairs)
 
 
-def _lines(text):
-    """`(start, end, content)` per line; `end` is past its newline."""
+def markdown_lines(text):
+    """`(start, end, content)` per line; `end` is past its newline.
+
+    Split at `\\n` only, as Markdown splits lines: `str.splitlines` also
+    breaks at a form feed or a line separator inside a paragraph.
+    """
     lines = []
     start = 0
-    for line in text.splitlines(keepends=True):
-        end = start + len(line)
-        lines.append((start, end, line.rstrip("\r\n")))
+    for line in text.split("\n"):
+        end = min(start + len(line) + 1, len(text))
+        lines.append((start, end, line.rstrip("\r")))
         start = end
+    if lines and lines[-1][0] == len(text) and len(lines) > 1:
+        lines.pop()  # the empty remainder after a final newline
     return lines
+
+
+def code_fence_opening(content):
+    """The fence (its backticks or tildes) a line opens, or None."""
+    opening = FENCE.match(content)
+    if not opening:
+        return None
+    fence = opening.group(1)
+    if fence[0] == "`" and "`" in content[opening.end() :]:
+        return None  # a backtick fence's info string holds no backtick
+    return fence
+
+
+def closes_code_fence(fence, content):
+    """Whether `content` closes the code block `fence` opened."""
+    closing = re.match(r"^ {0,3}(`+|~+)[ \t]*$", content)
+    return bool(
+        closing
+        and closing.group(1)[0] == fence[0]
+        and len(closing.group(1)) >= len(fence)
+    )
 
 
 def _protect(protected, start, end):
@@ -214,19 +241,12 @@ def _protect_blocks(text, lines, protected, paragraph):
             chunk = None
         boundary = False
         if fence is not None:
-            closing = re.match(r"^ {0,3}(`+|~+)[ \t]*$", content)
-            if (
-                closing
-                and closing.group(1)[0] == fence[0]
-                and len(closing.group(1)) >= len(fence)
-            ):
+            if closes_code_fence(fence, content):
                 fence = None
             _protect(protected, start, end)
             boundary = True
-        elif (opening := FENCE.match(content)) and not (
-            opening.group(1)[0] == "`" and "`" in content[opening.end() :]
-        ):
-            fence = opening.group(1)
+        elif code_fence_opening(content):
+            fence = code_fence_opening(content)
             _protect(protected, start, end)
             boundary = True
         elif not content.strip():

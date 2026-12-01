@@ -34,13 +34,25 @@ from book_maker.loader.md_loader import MarkdownBookLoader
 from book_maker.markdown_spans import CODE_SPAN, MATH_SPANS
 from book_maker.redaction import redact
 from book_maker.translation_checks import suspected_echo
-from book_maker.zh_punctuation import chinese_target, full_width
+from book_maker.zh_punctuation import (
+    Normalized,
+    chinese_target,
+    closes_code_fence,
+    code_fence_opening,
+    full_width,
+    markdown_lines,
+)
 
 from .bundle import TRANSLATE_RESULT, TRANSLATE_STATE, TRANSLATE_TEMP, sha256_file
 from .messages import ECHO_UNRESOLVED, ZH_PUNCTUATION_WRITTEN
 from .preflight import MARKDOWN_FORMAT, parse_markdown, run_tool
 
 TRANSLATION_CLASS = "bbm-translation"
+# A translation block's opening line as `_translation_block` writes it: the
+# fence's colons, the class, and the run's language tag when it stated one.
+TRANSLATION_OPENING = re.compile(
+    r'^(:{3,}) \{\.%s(?: lang="[^"\n]*")?\}[ \t]*$' % re.escape(TRANSLATION_CLASS)
+)
 
 # How many echoed blocks the warning names before it counts the rest.
 ECHO_LINES_NAMED = 10
@@ -592,6 +604,61 @@ def _tags_pair_up(text):
         elif not open_tags or open_tags.pop() != name:
             return False
     return not open_tags
+
+
+def full_width_translations(text):
+    """A finished `book_bilingual.md` with its translations' punctuation fixed.
+
+    `zh_punctuation.full_width` over the content of each translation block
+    this module wrote, and nothing else: the source blocks, an operator's
+    edits outside the translations and the credit line stay as they are.
+    A block is recognized by its opening line (`TRANSLATION_OPENING`)
+    outside a code block, and ends at its fence alone on a line
+    (`_closing_line`). An opening line without that closing fence is left
+    alone, and so is what follows it. Returns a `Normalized` with the
+    counts of every block together.
+    """
+    lines = markdown_lines(text)
+    pieces = []
+    counts = Counter()
+    kept = 0  # where the text not yet copied begins
+    fence = None
+    index = 0
+    while index < len(lines):
+        content = lines[index][2]
+        if fence is not None:
+            if closes_code_fence(fence, content):
+                fence = None
+        elif code_fence_opening(content):
+            fence = code_fence_opening(content)
+        else:
+            opening = TRANSLATION_OPENING.match(content)
+            closing = opening and _closing_line(lines, index, opening.group(1))
+            if closing:
+                start, end = lines[index][1], lines[closing][0]
+                normalized = full_width(text[start:end])
+                pieces += [text[kept:start], normalized.text]
+                counts.update(normalized.counts)
+                kept = end
+                index = closing
+        index += 1
+    pieces.append(text[kept:])
+    return Normalized("".join(pieces), counts)
+
+
+def _closing_line(lines, opening, fence):
+    """The index of the line that closes the block opened at `opening`, or None.
+
+    In a block `_fence` wrote, every colon run inside is shorter than the
+    fence, so the first line with a run as long is the closing one -- or,
+    when it is anything but the fence alone, the block is not ours.
+    """
+    for later in range(opening + 1, len(lines)):
+        content = lines[later][2]
+        run = re.match(r"^\s*(:{3,})", content)
+        if run and len(run.group(1)) >= len(fence):
+            return later if content.rstrip() == fence else None
+    return None
 
 
 def echo_warning(lines):

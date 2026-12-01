@@ -560,3 +560,32 @@ _ZH_PUNCTUATION_BODY = (
 )
 HELP_ZH_PUNCTUATION_CLI = "With --to-epub and a Chinese target: " + _ZH_PUNCTUATION_BODY
 HELP_ZH_PUNCTUATION = "With a Chinese target: " + _ZH_PUNCTUATION_BODY
+# The harness's `punctuation` command, for a finished bundle: the same pass
+# over book_bilingual.md's translation blocks, translating nothing.
+# {bilingual} and {bundle} are shell-quoted; a parenthesis pair counts once.
+# The lead's text, verbatim (261201), except the two help lines, the word
+# for a language the manifest does not record and the missing-file refusal
+# (the export's own sentence).
+ZH_PUNCTUATION_CHANGED = (
+    "Chinese punctuation: {count} ASCII marks written full-width in "
+    "{bilingual} ({commas} commas, {parentheses} parentheses, {others} "
+    "others). Rebuild the EPUB with: python tools/pdf_to_book.py export "
+    "{bundle}"
+)
+ZH_PUNCTUATION_DRY_RUN = (
+    "Chinese punctuation: {count} ASCII marks would be written full-width in "
+    "{bilingual} ({commas} commas, {parentheses} parentheses, {others} "
+    "others)."
+)
+ZH_PUNCTUATION_NOTHING = "Chinese punctuation: nothing to change in {bilingual}."
+ZH_PUNCTUATION_NOT_CHINESE = (
+    "This bundle's target language is {language}; the punctuation pass is "
+    "for Chinese targets."
+)
+ZH_PUNCTUATION_LANGUAGE_UNKNOWN = "unknown"
+BILINGUAL_MISSING = "no bilingual Markdown at {path}; translate the bundle first"
+HELP_PUNCTUATION = (
+    "Write ASCII punctuation next to Chinese text full-width in a finished "
+    "bundle's book_bilingual.md; nothing is translated."
+)
+HELP_DRY_RUN = "Count the marks that would change, and change nothing."

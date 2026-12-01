@@ -165,6 +165,18 @@ def test_an_unclosed_fence_protects_the_rest():
     _changes(text, "前文，好\n\n```\n中文,代碼\n\n後文,也是代碼")
 
 
+def test_windows_line_endings_are_kept():
+    text = "中文,好\r\n\r\n```\r\n代碼,(x)\r\n```\r\n後文,好\r\n"
+    _changes(text, "中文，好\r\n\r\n```\r\n代碼,(x)\r\n```\r\n後文，好\r\n")
+
+
+def test_only_a_newline_ends_a_line():
+    # A form feed inside a paragraph is not a line break, so the `- ` after
+    # it opens no list item and the pair around it still matches.
+    feed = chr(0x0C)
+    _changes(f"中文(說明{feed}- 續)後", f"中文（說明{feed}- 續）後")
+
+
 def test_nothing_to_change_is_the_same_text():
     for text in ("", "plain English.", "全形，標點：已經（正確）。"):
         result = full_width(text)

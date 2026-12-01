@@ -12,13 +12,18 @@ upstream.
     tools/pdf_to_book.py translate BUNDLE -- --model gpt-5-mini --language zh-hans
     tools/pdf_to_book.py export  BUNDLE
     tools/pdf_to_book.py run INPUT --output BUNDLE -- <translation options>
+    tools/pdf_to_book.py punctuation BUNDLE [--dry-run]
 
 Everything after a bare `--` is handed to the existing BBM translation
 command line untouched, except for the few options this harness owns.
 """
 
 import argparse
+import os
+import shlex
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -36,6 +41,7 @@ from book_maker.pipeline.pdf_figures import (  # noqa: E402
 )
 from book_maker.pipeline.pdf_settings import OCR_ENGINES  # noqa: E402
 from book_maker.pipeline.preflight import find_pandoc  # noqa: E402
+from book_maker.pipeline.reading_edition import full_width_translations  # noqa: E402
 from book_maker.pipeline.stages import (  # noqa: E402
     MARKDOWN_SUFFIXES,
     PDF_PARSER,
@@ -47,6 +53,11 @@ from book_maker.pipeline.stages import (  # noqa: E402
     source_kind,
 )
 from book_maker.pipeline.translate import check_options, translate_bundle  # noqa: E402
+from book_maker.zh_punctuation import COMMA, PARENTHESIS, chinese_target  # noqa: E402
+
+# Inside .work/: book_bilingual.md as it was before the first punctuation
+# pass, kept for good -- a second pass does not replace it.
+PUNCTUATION_BACKUP = "book_bilingual.before-punctuation.md"
 
 __all__ = [
     "MARKDOWN_SUFFIXES",
@@ -113,6 +124,14 @@ def build_parser():
     run.add_argument("--title", default=None, help=messages.HELP_TITLE)
     run.add_argument("--language", default=None, help=messages.HELP_LANGUAGE)
     _add_zh_punctuation(run)
+
+    punctuation = sub.add_parser(
+        "punctuation", help=messages.HELP_PUNCTUATION, allow_abbrev=False
+    )
+    punctuation.add_argument("bundle", help=messages.HELP_BUNDLE)
+    punctuation.add_argument(
+        "--dry-run", dest="dry_run", action="store_true", help=messages.HELP_DRY_RUN
+    )
     return parser
 
 
@@ -264,6 +283,81 @@ def _extracted_pdf(bundle):
     return pdf
 
 
+def punctuate(bundle, *, dry_run=False):
+    """Write a finished bundle's Chinese punctuation full-width, in place.
+
+    The reading edition's own pass (`full_width_translations`) over the
+    translation blocks of book_bilingual.md; nothing else in the file is
+    touched, so an operator's edits outside them stay. Nothing is
+    translated, and source.md, the checkpoint and the manifest are left as
+    they are: the bundle is then in the state any edit of the file leaves,
+    which `export` rebuilds the EPUB from and a translate rerun refuses to
+    overwrite. The file is replaced through a sibling and a rename, and the
+    one it replaced is kept as .work/PUNCTUATION_BACKUP the first time.
+    """
+    stage = "punctuation"
+    language = (bundle.read_manifest().get("translation") or {}).get("language_tag")
+    if not chinese_target(language):
+        raise PipelineError(
+            messages.ZH_PUNCTUATION_NOT_CHINESE.format(
+                language=language or messages.ZH_PUNCTUATION_LANGUAGE_UNKNOWN
+            ),
+            stage=stage,
+        )
+    path = bundle.bilingual_markdown
+    if not path.is_file():
+        raise PipelineError(messages.BILINGUAL_MISSING.format(path=path), stage=stage)
+    # Bytes, not text mode: a newline is not rewritten on the way through.
+    original = path.read_bytes()
+    result = full_width_translations(original.decode("utf-8"))
+    bilingual = shlex.quote(str(path))
+    if not result.total:
+        print(messages.ZH_PUNCTUATION_NOTHING.format(bilingual=bilingual))
+        return
+    commas, parentheses = result.counts[COMMA], result.counts[PARENTHESIS]
+    counts = dict(
+        count=result.total,
+        bilingual=bilingual,
+        commas=commas,
+        parentheses=parentheses,
+        others=result.total - commas - parentheses,
+    )
+    if dry_run:
+        print(messages.ZH_PUNCTUATION_DRY_RUN.format(**counts))
+        return
+    backup = bundle.work_file(PUNCTUATION_BACKUP)
+    try:
+        if not backup.exists():
+            _replace(backup, original, like=path)
+        _replace(path, result.text.encode("utf-8"), like=path)
+    except OSError as err:
+        raise PipelineError(f"could not save {path}: {err}", stage=stage)
+    print(
+        messages.ZH_PUNCTUATION_CHANGED.format(
+            bundle=shlex.quote(str(bundle.root)), **counts
+        )
+    )
+
+
+def _replace(path, data, *, like):
+    """Write `data` to `path` through a sibling and a rename, as `like`'s mode.
+
+    The name under which a reader opens the file never holds half of it.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(
+        dir=path.parent, prefix=f"{path.name}.", suffix=".part"
+    )
+    partial = Path(name)
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+        shutil.copymode(like, partial)
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
 def main(argv=None):
     own, trailing = split_trailing(sys.argv[1:] if argv is None else list(argv))
     options = build_parser().parse_args(own)
@@ -376,6 +470,8 @@ def main(argv=None):
                 language=options.language,
             )
             print(messages.STAGE_COMPLETE.format(stage="export"))
+        elif command == "punctuation":
+            punctuate(Bundle(options.bundle), dry_run=options.dry_run)
     except PipelineError as err:
         print(
             messages.STAGE_FAILED.format(stage=err.stage or command, detail=err.detail)
