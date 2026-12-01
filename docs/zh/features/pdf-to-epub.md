@@ -139,7 +139,7 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 ### 翻译与导出
 
 - **`Translation reused: … (same source and settings; delete it to translate again).`** 提示信息。删除 `book_bilingual.md` 即可重新翻译。
-- **`Error: translate failed: Source or translation settings changed; start a new translation bundle.`** 你在翻译到一半之后改了模型、语言或 `source.md`。用原来的设置重跑，或者把这个包移开，从头开始。
+- **`Error: translate failed: Source or translation settings changed; start a new translation bundle.`** 你在翻译到一半之后改了语言或 `source.md`。用原来的设置重跑，或者把这个包移开，从头开始。
 - **`Error: … Bilingual Markdown was edited; rebuild the EPUB from it with: python tools/pdf_to_book.py export <name>_book, then copy <name>_book/book_bilingual.epub over <name>_bilingual.epub.`** 你手工编辑了 `book_bilingual.md`。这是允许的，但运行不会覆盖它。按这行信息说的做两步（信息里带有完整路径）：导出会根据你的修改在工作目录里重新生成成书，复制则把它放到 PDF 旁边；见[手工修补译文](#手工修补译文)。如果想重新翻译，删除 `book_bilingual.md`。
 - **`EPUB navigation is invalid: …`** 这些标题构不成可用的目录。在 `source.md` 里修正标题层级（一个 `#` 文档标题，然后是 `##`、`###`）后重跑。
 - **`Interrupted. Rerun the same command to resume.`** 按了 Ctrl+C。重跑即可；已完成的阶段不会重复。
