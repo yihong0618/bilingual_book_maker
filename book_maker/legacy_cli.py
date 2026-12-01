@@ -182,10 +182,9 @@ def _split(argv):
 
 def translate_legacy_argv(argv):
     """Rewrite `argv`, returning the modern command line and what changed."""
-    from book_maker.cli import expand_key_options, infer_api_format
+    from book_maker.cli import infer_api_format
 
-    argv = expand_key_options(argv)
-    rest, legacy = _split(argv)
+    rest, legacy = _split(list(argv))
     if not legacy:
         return LegacyTranslation(argv=list(argv))
 

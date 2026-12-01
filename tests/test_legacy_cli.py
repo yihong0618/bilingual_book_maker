@@ -270,7 +270,7 @@ class TestKeys:
             == "gateway-value"
         )
 
-    @pytest.mark.parametrize("flag", ["--key", "--api_key", "--ke"])
+    @pytest.mark.parametrize("flag", ["--key", "--api_key"])
     def test_modern_key_wins_even_without_a_deciding_route(self, flag):
         from book_maker.cli import parse_args
 
@@ -279,6 +279,17 @@ class TestKeys:
         )
         assert parse_args(result.argv).key == "modern"
         assert "sentinel" not in str(result)
+
+    def test_an_abbreviated_modern_key_is_a_parse_error(self, capsys):
+        # `--ke` is no spelling of `--key`: the shim leaves it for the
+        # parser, which takes no abbreviation.
+        from book_maker.cli import parse_args
+
+        result = translate_legacy_argv(["--ke", "modern", "--openai_key=one-sentinel"])
+        with pytest.raises(SystemExit) as err:
+            parse_args(result.argv)
+        assert err.value.code == 2
+        assert "unrecognized arguments: --ke" in capsys.readouterr().err
 
     @pytest.mark.parametrize("reverse", [False, True])
     def test_ambiguous_keys_are_refused_without_printing_values(self, reverse):

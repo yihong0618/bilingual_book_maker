@@ -3269,9 +3269,9 @@ class TestRerunCommandRedaction:
             return EPUBBookLoader._rerun_command()
 
     def test_an_abbreviated_key_flag_is_redacted(self):
-        # argparse accepts any unambiguous abbreviation, so `--openai_k` is a
-        # working spelling of `--openai_key` — and an exact-name lookup would
-        # print the key it carries straight back at the user.
+        # The parser refuses `--openai_k`, but this line is rebuilt from argv
+        # as typed, and a command the parser refused must not print a key
+        # either: an exact-name lookup would echo the key it carries.
         line = self._rerun(
             ["make_book.py", "--book_name", "b.epub", "--openai_k", "sk-live-secret"]
         )

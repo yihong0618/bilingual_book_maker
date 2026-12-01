@@ -239,7 +239,7 @@ def test_classify_flag_rejects_non_epub_books(tmp_path):
     assert "epub-only" in proc.stdout
 
 
-@pytest.mark.parametrize("spelling", ["separate", "joined", "abbreviated"])
+@pytest.mark.parametrize("spelling", ["separate", "joined"])
 def test_agent_handoff_keys_and_proxy_are_safe_to_paste(tmp_path, spelling):
     import shlex
     from book_maker.cli import parse_args
@@ -264,7 +264,7 @@ def test_agent_handoff_keys_and_proxy_are_safe_to_paste(tmp_path, spelling):
         if spelling == "joined":
             args.append(f"{flag}={value}")
         else:
-            args.extend([flag[:-1] if spelling == "abbreviated" else flag, value])
+            args.extend([flag, value])
     args.extend(["--proxy", "http://name:proxy-sentinel@proxy.example?query-sentinel"])
     proc = _cli_in(tmp_path, *args, COLUMNS="1000")
     output = proc.stdout + proc.stderr
@@ -289,6 +289,29 @@ def test_agent_handoff_keys_and_proxy_are_safe_to_paste(tmp_path, spelling):
         "$BBM_CLASSIFY_KEY",
     )
     assert options.proxy == "http://proxy.example"
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        ["--ke", "a-value"],
+        ["--ke=a-value"],
+        ["--img-ke", "a-value"],
+        ["--classify-ke", "a-value"],
+        ["--openai_ke", "a-value"],
+    ],
+    ids=["key", "key-joined", "img-key", "classify-key", "legacy-openai-key"],
+)
+def test_an_abbreviated_key_flag_is_a_parse_error(tmp_path, capsys, spelling):
+    # The parser takes no abbreviation, and a key flag is no exception: a
+    # shortened spelling stops at the parse. The dry run makes sure that a
+    # parse letting one through still sends nothing.
+    book = tmp_path / BOOK.name
+    book.write_bytes(BOOK.read_bytes())
+    with pytest.raises(SystemExit) as err:
+        main(["--book_name", str(book), "--plan-dry-run", *spelling])
+    assert err.value.code == 2
+    assert f"unrecognized arguments: {spelling[0]}" in capsys.readouterr().err
 
 
 def test_agent_mode_accepts_a_classifier_model(tmp_path):

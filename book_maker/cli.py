@@ -3,7 +3,6 @@ import json
 import os
 import sys
 from collections import namedtuple
-from functools import lru_cache
 from os import environ as env
 from pathlib import Path
 from string import Formatter
@@ -2983,39 +2982,8 @@ def credential_options(parser):
     }
 
 
-@lru_cache(maxsize=1)
-def _credential_prefixes():
-    from book_maker.legacy_cli import LEGACY_KEY_ENV
-
-    parser = build_parser()
-    credentials = credential_options(parser).keys() | LEGACY_KEY_ENV.keys()
-    all_flags = parser._option_string_actions.keys() | credentials
-    # Only credentials accept unambiguous prefixes. Leave ordinary options
-    # (notably --model and --model_list) under the parser's exact spelling rule.
-    prefixes = {}
-    for flag in credentials:
-        for length in range(3, len(flag)):
-            prefix = flag[:length]
-            if not any(
-                other != flag and other.startswith(prefix) for other in all_flags
-            ):
-                prefixes[prefix] = flag
-    return prefixes
-
-
-def expand_key_options(argv):
-    prefixes = _credential_prefixes()
-    expanded = []
-    for arg in argv:
-        flag, joined, value = arg.partition("=")
-        expanded.append(prefixes.get(flag, flag) + joined + value)
-    return expanded
-
-
 def parse_args(argv):
-    return build_parser().parse_args(
-        expand_key_options(sys.argv[1:] if argv is None else argv)
-    )
+    return build_parser().parse_args(argv)
 
 
 # Said in one place because two runs have to say it: `main` refuses the pair
@@ -3217,7 +3185,7 @@ def main(argv=None, *, markdown_loader_class=None):
         # implied its key lives in, and that is read by the run that
         # resolves the endpoint, which is the inner one. It prints the
         # deprecation notices too, which is why they wait until here.
-        return run_to_epub(options, expand_key_options(raw_argv))
+        return run_to_epub(options, raw_argv)
 
     for notice in legacy.notices:
         print(f"[yellow]deprecated:[/yellow] {escape(notice)}")
