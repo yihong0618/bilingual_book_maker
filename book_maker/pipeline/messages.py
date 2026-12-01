@@ -66,6 +66,10 @@ DATALAB_KEY_MISSING = (
     "--pdf-parser datalab sends the PDF to Datalab Convert, which needs a key: "
     "set DATALAB_API_KEY (https://www.datalab.to/app/keys)."
 )
+DATALAB_POLL_ORIGIN = (
+    "Refusing to send the Datalab API key: the check URL must have the same "
+    "origin as the submission URL configured for this run. The job handle is kept."
+)
 PDF_PARSER_DOCLING_ONLY = (
     "--pdf-parser datalab does not run docling, and these options only "
     "configure docling: {flags}. Datalab reads every page (scanned ones "

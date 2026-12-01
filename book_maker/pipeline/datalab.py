@@ -30,7 +30,7 @@ import re
 import shutil
 import time
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 from .bundle import (
     EXTRACTION_JOB,
@@ -43,6 +43,7 @@ from .errors import PipelineError
 from .importer import guard_source_replacement, import_markdown
 from .messages import (
     DATALAB_KEY_MISSING,
+    DATALAB_POLL_ORIGIN,
     SOURCE_REASON_EXTRACT,
     SUBMISSION_UNKNOWN,
 )
@@ -132,6 +133,7 @@ def extract_pdf(
             session,
             api_key,
             job,
+            api_url,
             poll_interval=poll_interval,
             wait_timeout=wait_timeout,
             sleep=sleep,
@@ -221,6 +223,7 @@ def _submit(bundle, pdf, fingerprint, session, api_key, api_url, data):
                 files={"file": (pdf.name, handle, "application/pdf")},
                 data=data,
                 timeout=180,
+                allow_redirects=False,
             )
     except Exception as err:
         # No answer came back, so the provider may or may not have taken
@@ -321,7 +324,10 @@ def _write_job(bundle, job):
 
 
 def _request_id(check_url):
-    path = urlparse(check_url).path.rstrip("/")
+    try:
+        path = urlparse(check_url).path.rstrip("/")
+    except (ValueError, AttributeError):
+        return None
     return path.rsplit("/", 1)[-1] if path else None
 
 
@@ -333,13 +339,38 @@ def _body(response):
 
 
 # -- polling ------------------------------------------------------------
-def _poll(session, api_key, job, *, poll_interval, wait_timeout, sleep, monotonic):
+def _origin(url):
+    # Use the transport's URL parser. Credentials are scoped to the scheme,
+    # host and effective port, not to a string prefix of the submission URL.
+    from urllib3.util import parse_url
+
+    try:
+        address = parse_url(url)
+        if address.scheme in ("http", "https") and address.host:
+            port = address.port
+            if port is None:
+                port = 443 if address.scheme == "https" else 80
+            return address.scheme, address.host, port
+    except (ValueError, AttributeError):
+        pass
+    raise PipelineError(DATALAB_POLL_ORIGIN, stage=STAGE)
+
+
+def _poll(
+    session, api_key, job, api_url, *, poll_interval, wait_timeout, sleep, monotonic
+):
     headers = {"X-API-Key": api_key}
     deadline = monotonic() + wait_timeout
-    last = None
+    check_url = job["check_url"]
+    origin = _origin(api_url)
+    if _origin(check_url) != origin:
+        raise PipelineError(DATALAB_POLL_ORIGIN, stage=STAGE)
+    redirects = 0
     while monotonic() < deadline:
         try:
-            response = session.get(job["check_url"], headers=headers, timeout=90)
+            response = session.get(
+                check_url, headers=headers, timeout=90, allow_redirects=False
+            )
         except Exception as err:
             # Reaching the provider failed; the job is unaffected, so this
             # waits rather than giving up or resubmitting.
@@ -347,6 +378,22 @@ def _poll(session, api_key, job, *, poll_interval, wait_timeout, sleep, monotoni
             sleep(poll_interval)
             continue
         status_code = getattr(response, "status_code", 0)
+        if status_code in (301, 302, 303, 307, 308):
+            location = response.headers.get("Location")
+            if not location or redirects >= 30:
+                raise PipelineError(
+                    "Invalid Datalab poll redirect; job handle kept.", stage=STAGE
+                )
+            try:
+                check_url = urljoin(check_url, location)
+            except ValueError:
+                raise PipelineError(DATALAB_POLL_ORIGIN, stage=STAGE) from None
+            if _origin(check_url) != origin:
+                raise PipelineError(DATALAB_POLL_ORIGIN, stage=STAGE)
+            redirects += 1
+            continue
+        check_url = job["check_url"]
+        redirects = 0
         if status_code in (401, 403):
             raise PipelineError(
                 f"Datalab rejected the API key while polling (HTTP {status_code})",

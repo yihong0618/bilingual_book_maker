@@ -81,8 +81,8 @@ class FakeSession:
         raise AssertionError("an unscripted GET was made")
 
 
-def accepted():
-    return FakeResponse(payload={"success": True, "request_check_url": CHECK_URL})
+def accepted(url=CHECK_URL):
+    return FakeResponse(payload={"success": True, "request_check_url": url})
 
 
 def completed(markdown=MARKDOWN, images=None, **extra):
@@ -182,6 +182,100 @@ def test_a_polling_timeout_keeps_the_job_and_resumes_without_a_second_post(
     assert len(session.post_calls) == 1, "a resumed run resubmitted the book"
     assert len(session.get_calls) == 2
     assert bundle.source.is_file()
+
+
+def test_poll_and_redirect_stay_at_the_submission_origin(bundle, pdf, pandoc):
+    api_url = "https://convert.example:443/submit"
+    check_url = "https://convert.example/check/123"
+    redirect = FakeResponse(status_code=302)
+    redirect.headers = {"Location": "/poll/123"}
+    result_url = "https://results.example/document"
+    session = FakeSession(
+        post=[accepted(check_url)],
+        get=[
+            redirect,
+            FakeResponse(payload={"status": "complete", "result_url": result_url}),
+            completed(),
+        ],
+    )
+    extract(bundle, pdf, session, pandoc, api_url=api_url)
+    [(url, post)] = session.post_calls
+    assert url == api_url and post["allow_redirects"] is False
+    (check, first), (target, second), (result, download) = session.get_calls
+    assert [check, target, result] == [
+        check_url,
+        "https://convert.example/poll/123",
+        result_url,
+    ]
+    for poll in (first, second):
+        assert poll["headers"]["X-API-Key"] == "dl-test-key"
+        assert poll["allow_redirects"] is False
+    assert "headers" not in download
+
+
+@pytest.mark.parametrize(
+    "foreign",
+    [
+        "https://other.example/job",
+        "http://www.datalab.to/job",
+        "https://www.datalab.to:444/job",
+    ],
+)
+def test_foreign_live_and_stored_handles_are_kept_without_polling(
+    bundle, pdf, pandoc, foreign
+):
+    session = FakeSession(post=[accepted(foreign)])
+    for attempt in range(2):
+        with pytest.raises(PipelineError) as refused:
+            extract(bundle, pdf, session, pandoc)
+        assert refused.value.detail == datalab.DATALAB_POLL_ORIGIN
+        assert (
+            json.loads(bundle.work_file(EXTRACTION_JOB).read_text())["check_url"]
+            == foreign
+        )
+        assert len(session.post_calls) == 1
+        assert session.get_calls == []
+
+
+def test_resumed_check_url_is_bound_to_this_runs_configured_origin(bundle, pdf, pandoc):
+    session = FakeSession(post=[accepted()])
+    with pytest.raises(PipelineError, match="did not finish"):
+        extract(bundle, pdf, session, pandoc, wait_timeout=0)
+    with pytest.raises(PipelineError) as refused:
+        extract(bundle, pdf, session, pandoc, api_url="https://another.example/convert")
+    assert refused.value.detail == datalab.DATALAB_POLL_ORIGIN
+    assert session.get_calls == []
+    assert len(session.post_calls) == 1
+    assert bundle.work_file(EXTRACTION_JOB).exists()
+
+
+def test_cross_origin_poll_redirect_is_refused_before_forwarding(bundle, pdf, pandoc):
+    redirect = FakeResponse(status_code=307)
+    redirect.headers = {"Location": "//other.example/job"}
+    session = FakeSession(post=[accepted()], get=[redirect])
+    with pytest.raises(PipelineError) as refused:
+        extract(bundle, pdf, session, pandoc)
+    assert refused.value.detail == datalab.DATALAB_POLL_ORIGIN
+    [(url, options)] = session.get_calls
+    assert url == CHECK_URL
+    assert options["allow_redirects"] is False
+    assert options["headers"]["X-API-Key"] == "dl-test-key"
+    assert len(session.post_calls) == 1
+    assert bundle.work_file(EXTRACTION_JOB).exists()
+
+
+def test_redirected_submission_stays_unknown_and_is_not_replayed(bundle, pdf, pandoc):
+    redirect = FakeResponse(status_code=307)
+    redirect.headers = {"Location": "https://other.example/submit"}
+    session = FakeSession(post=[redirect])
+    for attempt in range(2):
+        with pytest.raises(PipelineError) as unknown:
+            extract(bundle, pdf, session, pandoc)
+        assert unknown.value.detail == SUBMISSION_UNKNOWN
+    [(url, options)] = session.post_calls
+    assert url == datalab.API_URL
+    assert options["allow_redirects"] is False
+    assert session.get_calls == []
 
 
 def test_an_ambiguous_submission_never_resubmits_on_its_own(bundle, pdf, pandoc):
