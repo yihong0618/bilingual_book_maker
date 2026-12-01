@@ -467,6 +467,8 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
   把 PDF 变成带目录的双语 EPUB，见 [PDF 转双语 EPUB](#pdf-转-双语-epub)。
 
+- `--no-zh-punctuation`：保留模型输出的标点。默认情况下，目标语言为中文时，译文中紧邻中文的 ASCII 标点 `, : ; ! ? ( )` 会写成全角。已完成的书：先运行 `python tools/pdf_to_book.py punctuation <bundle>`，再运行 `export`。
+
 - `--sentence_mode`:
 
   将 EPUB 的每个段落拆成句子逐句翻译，而不是整段翻译。与 EPUB 计划模式不兼容。

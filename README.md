@@ -548,6 +548,8 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
   Turn a PDF into a bilingual EPUB with a table of contents. See [PDF to bilingual EPUB](#pdf-to-bilingual-epub).
 
+- `--no-zh-punctuation`: keep the translation's punctuation as the model wrote it. By default, for a Chinese target, ASCII `, : ; ! ? ( )` next to Chinese text are written full-width. For a finished bundle: `python tools/pdf_to_book.py punctuation <bundle>`, then `export`.
+
 - `--sentence_mode`:
 
   Translate EPUB text sentence by sentence instead of translating each paragraph as one
