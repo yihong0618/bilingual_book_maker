@@ -13,46 +13,19 @@ from urllib.parse import urlsplit, urlunsplit
 from bs4.element import Tag
 from ebooklib import epub
 from lxml import etree
-from tenacity import retry, retry_if_exception, wait_exponential
+from book_maker.request_retry import (
+    FATAL_ERROR_NAMES,
+    FATAL_ERROR_TYPES,
+    RETRY_WAIT_CAP,
+    _is_retryable,
+    _say_retrying,
+    patient_retry,
+)
 
 from book_maker.translator.base_translator import BatchMismatch
 from book_maker.utils import language_code
 
 logging.basicConfig(level=logging.WARNING)
-logger = logging.getLogger(__name__)
-
-# The longest single wait between attempts, in seconds. Waits grow
-# exponentially up to this and then stay there: five minutes is long enough
-# to sit out a rate limit and short enough that a provider coming back is
-# noticed within one.
-RETRY_WAIT_CAP = 300
-
-# Errors that will not clear by waiting, matched by class name so this module
-# imports no provider SDK: a rejected key, a request the endpoint will refuse
-# in exactly the same words next time, a model that does not exist. Every
-# other failure — 429, timeout, dropped connection, 5xx, a bare
-# RequestException — is weather, and is waited out.
-FATAL_ERROR_NAMES = frozenset(
-    {
-        "AuthenticationError",
-        "PermissionDeniedError",
-        "BadRequestError",
-        "InvalidRequestError",
-        "NotFoundError",
-        "UnprocessableEntityError",
-        "ModelUnavailable",
-    }
-)
-
-
-# Failures that are ours, not the provider's, and that the next attempt would
-# reproduce exactly. A `TypeError` here is this process calling `translate`
-# with an argument list the route does not have — patient retrying of that is
-# an infinite loop, not tolerance. Deliberately narrow: `ValueError` is *not*
-# in here, because reply parsing raises those on an answer the next attempt
-# may well get right. KeyboardInterrupt and SystemExit are never swallowed —
-# Ctrl-C during an hours-long wait has to stop the run.
-FATAL_ERROR_TYPES = (TypeError, KeyboardInterrupt, SystemExit)
 
 
 def _accepts_context(translate):
@@ -73,25 +46,6 @@ def _accepts_context(translate):
         p for p in parameters if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
     ]
     return len(positional) > 1
-
-
-def _is_retryable(error):
-    """Whether waiting could plausibly change the answer."""
-    if isinstance(error, FATAL_ERROR_TYPES):
-        return False
-    return type(error).__name__ not in FATAL_ERROR_NAMES
-
-
-def _say_retrying(retry_state):
-    """One line per retry, so a long tolerance does not look like a hang."""
-    error = retry_state.outcome.exception()
-    logger.warning(
-        "retrying after %s (%s) — attempt %d, waiting %.0fs",
-        type(error).__name__,
-        error,
-        retry_state.attempt_number,
-        retry_state.next_action.sleep,
-    )
 
 
 # Elements whose parent accepts exactly one of them, and containers with a
@@ -547,34 +501,13 @@ class EPUBBookLoaderHelper:
         # written, which the early returns above cover
         return new_p
 
-    # Owner ruling (260907): this retry is **patient**, and gives up only on
-    # a fatal error. The user base runs flaky providers where a 429 or a
-    # first token can be minutes or hours away, and an attempt cap there
-    # abandons a paid book over weather. So: no attempt cap, no total-time
-    # cap, waits that grow to `RETRY_WAIT_CAP` and stay there.
-    #
-    # What the old `backoff.on_exception(backoff.expo, Exception)` got wrong
-    # was not the patience — it was retrying the errors that will never
-    # clear. A rejected key or a model that does not exist retried forever
-    # with doubling waits, and the run neither finished nor stopped. Those
-    # are `FATAL_ERROR_NAMES` now and propagate on the first one.
-    #
-    # Loud on purpose: an hours-long tolerance that says nothing looks
-    # exactly like a hang. (This comment is the in-tree record of the
-    # ruling — worktrees do not carry the repo's AGENTS.md.)
-    @retry(
-        retry=retry_if_exception(_is_retryable),
-        wait=wait_exponential(multiplier=1, min=1, max=RETRY_WAIT_CAP),
-        before_sleep=_say_retrying,
-        # No `stop`: tenacity's default is `stop_never`, which is the point.
-        # `reraise` so a fatal error reaches the caller as itself, and so the
-        # behaviour stays right if a stop is ever added above.
-        reraise=True,
-    )
     def translate_with_backoff(self, text, context_flag=False):
+        translate = self.translate_model.translate
+        if not getattr(self.translate_model, "owns_request_retries", False):
+            translate = patient_retry()(translate)
         if self.translate_takes_context:
-            return self.translate_model.translate(text, context_flag)
-        return self.translate_model.translate(text)
+            return translate(text, context_flag)
+        return translate(text)
 
     def deal_new(self, p, wait_p_list, single_translate=False):
         self.deal_old(wait_p_list, single_translate, self.context_flag)

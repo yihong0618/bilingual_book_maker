@@ -47,9 +47,7 @@ BATCH_FIELD = batch_field_name(LANGUAGE)
 def _no_backoff_naps(monkeypatch):
     """Sit out none of the retry waits.
 
-    Every retry in this module is `stop_after_attempt(3)` with
-    `wait_exponential`, so the attempt count — the thing these tests assert
-    — does not depend on the waiting, only the wall clock does. A test that
+    Scripted endpoint failures do not depend on elapsed wall time. A test that
     made the endpoint raise was spending 4s asleep in `tenacity.nap`.
     What the waits themselves are is pinned in
     tests/test_translate_with_backoff.py, off the retry's own object.
@@ -1192,11 +1190,11 @@ def test_delimiter_batch_context_is_untouched_by_a_misaligned_reply():
 
 
 def test_context_flag_is_restored_when_the_batch_call_raises():
-    create = Mock(side_effect=RuntimeError("boom"))
+    create = Mock(side_effect=_api_error(AuthenticationError, 401))
     translator = _delimiter_translator("unused")
     translator.openai_client.chat.completions.create = create
 
-    with pytest.raises(Exception):
+    with pytest.raises(AuthenticationError):
         translator.translate_list(["one", "two"])
     assert translator.context_flag is True
 
@@ -1727,9 +1725,9 @@ def test_requests_have_a_timeout_shorter_than_the_sdk_default():
 
     t = ChatGPTAPI("k", "zh-hans")
     assert t.openai_client.timeout == REQUEST_LIMITS["timeout"] == 300.0
-    assert t.openai_client.max_retries == REQUEST_LIMITS["max_retries"] == 1
+    assert t.openai_client.max_retries == REQUEST_LIMITS["max_retries"] == 0
     client = t._create_async_client("k")
-    assert client.timeout == 300.0 and client.max_retries == 1
+    assert client.timeout == 300.0 and client.max_retries == 0
 
 
 def test_an_odd_usage_record_never_stops_a_request():

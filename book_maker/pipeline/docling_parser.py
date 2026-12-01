@@ -665,7 +665,7 @@ def _structure_ask(choice, options=None, *, translator=None):
     soft = _soft_failures()
 
     def ask(prompt, schema, image_png, deadline=None):
-        from book_maker.loader.helper import _is_retryable
+        from book_maker.request_retry import _is_retryable
         from book_maker.redaction import redact
 
         question = Question(

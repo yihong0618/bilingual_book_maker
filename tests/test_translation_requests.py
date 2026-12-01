@@ -1,0 +1,216 @@
+"""Translation retries measured at the HTTP boundary, through the book loaders."""
+
+import json
+from zipfile import ZipFile
+
+import httpx
+import pytest
+from openai import AuthenticationError
+
+from book_maker.loader.epub_loader import EPUBBookLoader
+from book_maker.loader.md_loader import MarkdownBookLoader
+from book_maker.loader.txt_loader import TXTBookLoader
+from book_maker.translator.chatgptapi_translator import ChatGPTAPI
+from test_epub_loader_correctness import _write_epub
+
+
+def endpoint(handler, *, verdict=False, **kwargs):
+    model = ChatGPTAPI("test-key", "Chinese", **kwargs)
+    model.model = "model"
+    model.capabilities.record(model.model, verdict)
+    model.openai_client = model.openai_client.with_options(
+        http_client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    return model
+
+
+def reply(content):
+    return httpx.Response(
+        200,
+        json={
+            "id": "test",
+            "object": "chat.completion",
+            "model": "model",
+            "created": 0,
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop",
+                    "index": 0,
+                }
+            ],
+        },
+    )
+
+
+def book_loader(tmp_path, model, route):
+    def factory(*args, **kwargs):
+        return model
+
+    if route in ("tag", "plan"):
+        source = tmp_path / "book.epub"
+        _write_epub(source, [("chapter.xhtml", ["A paragraph."])])
+        loader = EPUBBookLoader(str(source), factory, "", False, "Chinese")
+        if route == "plan":
+            loader.plan_mode = True
+            loader.plan_classify = "all"
+            loader.translate_tags = "auto"
+    else:
+        source = tmp_path / f"book.{route}"
+        source.write_text("A paragraph.\n")
+        loader_cls = TXTBookLoader if route == "txt" else MarkdownBookLoader
+        loader = loader_cls(str(source), factory, "", False, "Chinese")
+    return loader, source.with_stem("book_bilingual")
+
+
+@pytest.mark.parametrize(
+    "route,status", [("txt", 429), ("md", 503), ("tag", 503), ("plan", 429)]
+)
+def test_book_waits_out_one_unit(tmp_path, monkeypatch, caplog, route, status):
+    monkeypatch.chdir(tmp_path)
+    waits = []
+    monkeypatch.setattr("time.sleep", waits.append)
+    requests = []
+
+    def send(request):
+        requests.append(request.content)
+        if len(requests) <= 7:
+            return httpx.Response(status, json={"error": {"message": "try later"}})
+        return reply("Translated paragraph.")
+
+    loader, output = book_loader(tmp_path, endpoint(send), route)
+    loader.make_bilingual_book()
+    if route in ("tag", "plan"):
+        with ZipFile(output) as book:
+            translated = book.read("EPUB/chapter.xhtml").decode()
+    else:
+        translated = output.read_text()
+    assert "Translated paragraph." in translated
+    assert len(requests) == 8 and len(set(requests)) == 1
+    assert waits == [1, 2, 4, 8, 16, 32, 64]
+    assert sum(
+        "retrying after" in record.getMessage() for record in caplog.records
+    ) == len(waits)
+
+
+@pytest.mark.parametrize("verdict", [False, "strict", "json"])
+def test_fatal_batch_never_sweeps_singles(monkeypatch, verdict):
+    sent = []
+
+    def send(request):
+        sent.append(request.content)
+        return httpx.Response(401, json={"error": {"message": "bad key"}})
+
+    monkeypatch.setattr("time.sleep", lambda _: pytest.fail("fatal error waited"))
+    model = endpoint(send, verdict=verdict)
+    with pytest.raises(AuthenticationError):
+        model.translate_list(["one", "two"])
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+def test_interrupt_during_request_wait_escapes(monkeypatch, interrupt):
+    sent = []
+
+    def send(request):
+        sent.append(request.content)
+        return httpx.Response(429, json={"error": {"message": "slow"}})
+
+    def stop(_):
+        raise interrupt
+
+    monkeypatch.setattr("time.sleep", stop)
+    with pytest.raises(interrupt):
+        endpoint(send, verdict="strict").translate_list(["one", "two"])
+    assert len(sent) == 1
+
+
+def test_later_piece_of_json_batch_waits_without_rebuying_first(monkeypatch, caplog):
+    sent = []
+
+    def send(request):
+        content = json.loads(request.content)["messages"][-1]["content"]
+        sent.append(content)
+        if 1 < len(sent) < 7:
+            return httpx.Response(503, json={"error": {"message": "try later"}})
+        pair = ["A", "B"] if len(sent) == 1 else ["C", "D"]
+        return reply(
+            json.dumps(
+                {
+                    "chinese_paragraphs": [
+                        {"id": i, "chinese_translation": text}
+                        for i, text in enumerate(pair)
+                    ]
+                }
+            )
+        )
+
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    model = endpoint(send, verdict="json")
+    model.substrict_batch_cap = 2
+    assert model.translate_list(["a", "b", "c", "d"]) == ["A", "B", "C", "D"]
+    assert len(sent) == 7 and len(set(sent[1:])) == 1 and sent[0] != sent[1]
+    assert (
+        sum("retrying after" in record.getMessage() for record in caplog.records) == 5
+    )
+
+
+def test_divided_group_retries_only_its_last_single(monkeypatch):
+    sent = []
+
+    def send(request):
+        sent.append(request.content)
+        if len(sent) == 1:
+            return reply("misaligned")
+        if len(sent) == 2:
+            return reply("First")
+        if len(sent) <= 6:
+            return httpx.Response(503)
+        return reply("Second")
+
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    model = endpoint(send)
+    loader = EPUBBookLoader.__new__(EPUBBookLoader)
+    loader.translate_model = model
+    assert loader._translate_texts_aligned(["one", "two"]) == ["First", "Second"]
+    assert len(sent) == 7 and len(set(sent[2:])) == 1
+    assert len(set(sent[:3])) == 3
+
+
+def test_a_paid_schema_refusal_is_not_replayed_when_plain_waits(monkeypatch):
+    sent = []
+
+    def send(request):
+        body = json.loads(request.content)
+        sent.append(body)
+        if "response_format" in body:
+            data = reply("").json()
+            data["choices"][0]["message"]["refusal"] = "no"
+            return httpx.Response(200, json=data)
+        if len(sent) <= 5:
+            return httpx.Response(503)
+        return reply("Translated")
+
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    model = endpoint(send, verdict="strict", context_flag=True)
+    assert model.translate("source") == "Translated"
+    assert len(sent) == 6
+    assert sum("response_format" in body for body in sent) == 1
+    assert model.context_translated_list == ["Translated"]
+
+
+def test_unauthorized_txt_run_does_not_send_the_next_line(tmp_path, monkeypatch):
+    sent = []
+
+    def send(request):
+        sent.append(request.content)
+        return httpx.Response(401, json={"error": {"message": "bad key"}})
+
+    monkeypatch.setattr("time.sleep", lambda _: pytest.fail("fatal error waited"))
+    loader, output = book_loader(tmp_path, endpoint(send), "txt")
+    loader.origin_book.append("Another paragraph.")
+    loader.batch_size = 1
+    with pytest.raises(Exception) as caught:
+        loader.make_bilingual_book()
+    assert isinstance(caught.value.__cause__, AuthenticationError)
+    assert len(sent) == 1 and not output.exists()

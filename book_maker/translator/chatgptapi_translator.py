@@ -11,29 +11,17 @@ from pathlib import Path
 from threading import Lock
 
 from openai import (
-    APIConnectionError,
-    APITimeoutError,
     AsyncOpenAI,
     BadRequestError,
     ContentFilterFinishReasonError,
-    InternalServerError,
     LengthFinishReasonError,
     OpenAI,
-    RateLimitError,
     UnprocessableEntityError,
 )
 from pydantic import ConfigDict, Field, ValidationError, create_model
 from rich import print
 from rich.markup import escape
-from tenacity import (
-    Retrying,
-    retry,
-    retry_if_exception,
-    stop_after_attempt,
-    wait_exponential,
-    retry_if_exception_type,
-    retry_if_not_exception_type,
-)
+from ..request_retry import patient_retry, request_attempts
 
 from .base_translator import (
     BUILTIN_PROMPT,
@@ -339,7 +327,7 @@ def _echoed_id(value):
 # Per-request timeout and SDK retries. The SDK defaults (600 s, 3 tries) let
 # a gateway that accepts a request and never answers hold a run for half an
 # hour with nothing printed.
-REQUEST_LIMITS = {"timeout": 300.0, "max_retries": 1}
+REQUEST_LIMITS = {"timeout": 300.0, "max_retries": 0}
 
 
 class ClassifierSession:
@@ -429,6 +417,7 @@ class ChatGPTAPI(Base):
     # FORMAT_DEFAULT_BASES so that --api_format alone is a complete route.
     DEFAULT_API_BASE = None
 
+    owns_request_retries = True
     SUPPORTS_SESSION_CONTEXT = True
     SUPPORTS_PARALLEL_CONTEXT = True
     SUPPORTS_BATCH_API = True
@@ -847,7 +836,7 @@ class ChatGPTAPI(Base):
         field is not sent to this model again); one naming the image raises
         `VisionRequestFailed`; one about the schema, or anything else, is a
         rung refusal exactly as `_completion_text` makes it. `deadline` is
-        `_patiently`'s, and bounds the request in flight too: each attempt
+        the role pass's, and bounds the request in flight too: each attempt
         is sent with the seconds left as its timeout (at least one) and
         without the SDK's own retries, so a stalled call ends at the
         deadline as a timeout rather than running on past it. The two
@@ -895,9 +884,7 @@ class ChatGPTAPI(Base):
                     # effort setting would be a second instruction about it.
                     optional.pop("reasoning_effort", None)
             try:
-                completion = self._patiently(
-                    lambda: send(optional, call), deadline=deadline
-                )
+                completion = request_attempts(deadline=deadline)(send, optional, call)
             except RUNG_REFUSAL_ERRORS as e:
                 if (
                     not owned
@@ -926,44 +913,6 @@ class ChatGPTAPI(Base):
                 raise RungRejected(e) from e
             self._note_usage(completion, model)
             return completion.choices[0].message.content
-
-    @staticmethod
-    def _patiently(call, deadline=None):
-        """`call()`, waited out on weather exactly as the translate path is.
-
-        The loader's `translate_with_backoff` rules (owner ruling 260907, in
-        book_maker/loader/helper.py): no attempt cap, waits growing to
-        RETRY_WAIT_CAP, a line per retry, and only the fatal errors (auth, a
-        400, no such model) propagate at once. Imported here rather than at
-        module level: the loader package imports the translators.
-
-        `deadline`, a `time.monotonic()` value, is the one bound: no wait
-        runs past it, and the first failure at or after it is raised as it
-        is -- a caller with a budget gets its question back, still without
-        an attempt cap.
-        """
-        from ..loader.helper import RETRY_WAIT_CAP, _is_retryable, _say_retrying
-
-        backoff = wait_exponential(multiplier=1, min=1, max=RETRY_WAIT_CAP)
-
-        def wait(state):
-            pause = backoff(state)
-            if deadline is None:
-                return pause
-            return max(0.0, min(pause, deadline - time.monotonic()))
-
-        def stop(state):
-            return deadline is not None and time.monotonic() >= deadline
-
-        for attempt in Retrying(
-            retry=retry_if_exception(_is_retryable),
-            wait=wait,
-            stop=stop,
-            before_sleep=_say_retrying,
-            reraise=True,
-        ):
-            with attempt:
-                return call()
 
     def classify_session(self, model=None):
         """See `Base.classify_session`. One conversation, held in messages."""
@@ -1189,14 +1138,7 @@ class ChatGPTAPI(Base):
                 self._async_clients[cache_key] = self._create_async_client(key)
             return self._async_clients[cache_key]
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=60),
-        retry=retry_if_exception_type(
-            (RateLimitError, APIConnectionError, APITimeoutError, InternalServerError)
-        ),
-        reraise=True,
-    )
+    @patient_retry(unless=(AsyncTranslationUnsupported,))
     async def translate_async(
         self, text: str, *, context: TranslationContext | None = None
     ) -> TranslationResult:
@@ -1510,55 +1452,51 @@ class ChatGPTAPI(Base):
             try:
                 report.write_snapshot(self.handoff_path)
             except OSError as e:
-                # The paragraph is already translated and billed. Failing here
-                # would send get_translation's retry policy round again and
-                # pay for the same paragraph up to three more times.
+                # The paragraph is already translated and billed. Failure to
+                # write its handoff must not discard it.
                 print(
                     f"[yellow]ℹ could not write {self.handoff_path} ({e}); "
                     f"the run continues without a saved handoff[/yellow]"
                 )
         self.session.reset(seed=report.seed_text(seed_cap(budget)))
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=60),
-        retry=retry_if_exception_type((RateLimitError, Exception)),
-        reraise=True,
-    )
+    def _single_reply(self, text):
+        # Once an answered schema request has sent this unit down to plain
+        # text, a transient failure on that rung must not buy the schema again.
+        plain_only = False
+        for attempt in request_attempts():
+            with attempt:
+                self.rotate_key()
+                self.rotate_model()
+                if not plain_only and self._ensure_structured_support():
+                    try:
+                        return self._structured_single_translation(text)
+                    except StructuredOutputUnsupported as e:
+                        self._demote_structured_outputs(e)
+                    except LengthFinishReasonError as e:
+                        # The answer was cut off mid-JSON. Nothing partial may be used,
+                        # but the plain path has no JSON to truncate — retranslate there
+                        # rather than ending a multi-hour run over one paragraph.
+                        # The truncated request was still billed, so it still counts.
+                        self._note_usage(getattr(e, "completion", None))
+                        print(
+                            "[yellow]ℹ structured answer was truncated; retranslating "
+                            "this paragraph without a schema[/yellow]"
+                        )
+                    except StructuredRefusal as e:
+                        # Seen live with the refusal field holding a complete, correct
+                        # translation. Whatever the reason, one paragraph the schema
+                        # path will not answer must not end the run.
+                        print(
+                            "[yellow]ℹ the model refused this paragraph under the "
+                            f"schema ({escape(str(e.refusal))}); retranslating it "
+                            "without one[/yellow]"
+                        )
+                    plain_only = True
+                return self._plain_translation(text)
+
     def get_translation(self, text):
-        self.rotate_key()
-        self.rotate_model()  # rotate all the model to avoid the limit
-
-        if self._ensure_structured_support():
-            try:
-                t_text = self._structured_single_translation(text)
-            except StructuredOutputUnsupported as e:
-                self._demote_structured_outputs(e)
-                t_text = self._plain_translation(text)
-            except LengthFinishReasonError as e:
-                # The answer was cut off mid-JSON. Nothing partial may be used,
-                # but the plain path has no JSON to truncate — retranslate there
-                # rather than ending a multi-hour run over one paragraph.
-                # The truncated request was still billed, so it still counts.
-                self._note_usage(getattr(e, "completion", None))
-                print(
-                    "[yellow]ℹ structured answer was truncated; retranslating "
-                    "this paragraph without a schema[/yellow]"
-                )
-                t_text = self._plain_translation(text)
-            except StructuredRefusal as e:
-                # Seen live with the refusal field holding a complete, correct
-                # translation. Whatever the reason, one paragraph the schema
-                # path will not answer must not end the run.
-                print(
-                    "[yellow]ℹ the model refused this paragraph under the "
-                    f"schema ({escape(str(e.refusal))}); retranslating it "
-                    "without one[/yellow]"
-                )
-                t_text = self._plain_translation(text)
-        else:
-            t_text = self._plain_translation(text)
-
+        t_text = self._single_reply(text)
         if self.context_flag:
             self.save_context(text, t_text)
 
@@ -1749,20 +1687,9 @@ class ChatGPTAPI(Base):
             # Capability answer, not a transient failure: stop paying for it.
             self._demote_structured_outputs(e)
             return [self.translate(t, False) for t in text_list]
-        except BatchMismatch:
-            # The reply arrived and did not answer the request. That is the
-            # loader's ladder's business — it halves the chunk — so it must
-            # not be swallowed into a per-paragraph sweep here. Raised from
-            # inside the request only at the json degree, where the parse is
-            # ours rather than the SDK's.
-            raise
-        except Exception as e:
-            # A refusal, or a transport failure that outlived its retries.
-            # Neither says the batch came back misaligned, so this is not the
-            # loader's ladder's business: translate the paragraphs one by one
-            # and let the run continue.
+        except StructuredRefusal as e:
             print(
-                f"[yellow]Structured batch translation failed after retries: {e}. "
+                f"[yellow]Structured batch translation was refused: {redact(e)}. "
                 f"Falling back to one-by-one translation.[/yellow]"
             )
             return [self.translate(t, False) for t in text_list]
@@ -1813,13 +1740,8 @@ class ChatGPTAPI(Base):
         self._note_structured_success()
         return paragraphs
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=60),
-        retry=retry_if_not_exception_type(
-            (StructuredOutputUnsupported, StructuredRefusal, BatchMismatch)
-        ),
-        reraise=True,
+    @patient_retry(
+        unless=(StructuredOutputUnsupported, StructuredRefusal, BatchMismatch)
     )
     def _execute_structured_batch_translate(self, text_list, plist_len):
         """One structured batch request, retried on transport failures only.

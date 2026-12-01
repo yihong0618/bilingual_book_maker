@@ -1,0 +1,98 @@
+"""Wait out transient request failures, not fatal errors or answered rungs."""
+
+import logging
+import time
+
+from tenacity import Retrying, retry, retry_if_exception, stop_never, wait_exponential
+
+from .redaction import redact
+
+logger = logging.getLogger(__name__)
+
+# The longest single wait between attempts, in seconds. Waits grow
+# exponentially up to this and then stay there: five minutes is long enough
+# to sit out a rate limit and short enough that a provider coming back is
+# noticed within one.
+RETRY_WAIT_CAP = 300
+
+# Errors that will not clear by waiting, matched by class name so this module
+# imports no provider SDK: a rejected key, a request the endpoint will refuse
+# in exactly the same words next time, a model that does not exist. Every
+# other failure — 429, timeout, dropped connection, 5xx, a bare
+# RequestException — is weather, and is waited out.
+FATAL_ERROR_NAMES = frozenset(
+    {
+        "AuthenticationError",
+        "PermissionDeniedError",
+        "BadRequestError",
+        "InvalidRequestError",
+        "NotFoundError",
+        "UnprocessableEntityError",
+        "ModelUnavailable",
+    }
+)
+
+
+# Failures that are ours, not the provider's, and that the next attempt would
+# reproduce exactly. A `TypeError` here is this process calling `translate`
+# with an argument list the route does not have — patient retrying of that is
+# an infinite loop, not tolerance. Deliberately narrow: `ValueError` is *not*
+# in here, because reply parsing raises those on an answer the next attempt
+# may well get right. KeyboardInterrupt and SystemExit are never swallowed —
+# Ctrl-C during an hours-long wait has to stop the run.
+FATAL_ERROR_TYPES = (TypeError, KeyboardInterrupt, SystemExit)
+
+
+def _is_retryable(error):
+    """Whether waiting could plausibly change the answer."""
+    if not isinstance(error, Exception) or isinstance(error, FATAL_ERROR_TYPES):
+        return False
+    return type(error).__name__ not in FATAL_ERROR_NAMES
+
+
+def _say_retrying(retry_state):
+    """One line per retry, so a long tolerance does not look like a hang."""
+    error = retry_state.outcome.exception()
+    logger.warning(
+        "retrying after %s (%s) — attempt %d, waiting %.0fs",
+        type(error).__name__,
+        redact(error),
+        retry_state.attempt_number,
+        retry_state.next_action.sleep,
+    )
+
+
+def _policy(unless=(), deadline=None):
+    """Retry one request indefinitely. An answered rung belongs to its caller.
+
+    A deadline is the PDF role pass's monotonic time budget: shorten the
+    final wait to fit, then propagate the last error unchanged.
+    """
+    backoff = wait_exponential(multiplier=1, min=1, max=RETRY_WAIT_CAP)
+
+    def bounded_wait(state):
+        return max(0, min(backoff(state), deadline - time.monotonic()))
+
+    return dict(
+        retry=retry_if_exception(
+            lambda e: _is_retryable(e) and not isinstance(e, unless)
+        ),
+        wait=backoff if deadline is None else bounded_wait,
+        stop=(
+            stop_never
+            if deadline is None
+            else lambda state: time.monotonic() >= deadline
+        ),
+        before_sleep=_say_retrying,
+        reraise=True,
+    )
+
+
+def patient_retry(*, unless=()):
+    """Decorate one sync or async request with the shared retry policy."""
+    return retry(**_policy(unless=unless))
+
+
+def request_attempts(*, deadline=None):
+    """Attempts for a call that has per-request state or a time budget."""
+    return Retrying(**_policy(deadline=deadline))

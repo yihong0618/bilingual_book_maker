@@ -25,6 +25,8 @@ from unittest.mock import Mock
 import pytest
 from tenacity import stop_never
 
+from book_maker.request_retry import patient_retry
+
 from book_maker.loader.helper import (
     FATAL_ERROR_NAMES,
     RETRY_WAIT_CAP,
@@ -83,7 +85,7 @@ class TestItWaitsOutWhatMightClear:
         assert model.calls == 1
 
     def test_there_is_no_attempt_cap_at_all(self):
-        assert EPUBBookLoaderHelper.translate_with_backoff.retry.stop is stop_never
+        assert patient_retry()(Flaky.translate).retry.stop is stop_never
 
 
 class TestTheCallMatchesTheRoutesSignature:
@@ -188,7 +190,7 @@ class TestItGivesUpOnlyOnWhatWillNotClear:
 
 
 class TestTheWaitsAreBoundedEvenIfTheAttemptsAreNot:
-    WAIT = EPUBBookLoaderHelper.translate_with_backoff.retry.wait
+    WAIT = patient_retry()(Flaky.translate).retry.wait
 
     @pytest.mark.parametrize("attempt", [1, 2, 5, 20, 200])
     def test_no_single_wait_exceeds_the_cap(self, attempt):
