@@ -34,7 +34,7 @@ from book_maker.markdown_spans import CODE_SPAN, MATH_SPANS
 from book_maker.redaction import redact
 from book_maker.translation_checks import suspected_echo
 
-from .bundle import TRANSLATE_RESULT, TRANSLATE_STATE, TRANSLATE_TEMP, sha256_text
+from .bundle import TRANSLATE_RESULT, TRANSLATE_STATE, TRANSLATE_TEMP, sha256_file
 from .messages import ECHO_UNRESOLVED
 from .preflight import MARKDOWN_FORMAT, parse_markdown, run_tool
 
@@ -529,7 +529,7 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
         record = {
             "completed": True,
             "output": str(output),
-            "output_sha256": sha256_text(output.read_text(encoding="utf-8")),
+            "output_sha256": sha256_file(output),
             "pairs": getattr(self, "pair_count", 0),
             "batches": getattr(self, "batch_count", 0),
             "untranslated_batches": getattr(self, "untranslated_batches", 0),

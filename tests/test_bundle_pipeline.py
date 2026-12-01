@@ -787,16 +787,34 @@ def test_edited_prompt_file_refuses_stale_translation_state(
     assert refused.value.detail == SETTINGS_CHANGED
 
 
-def test_completion_record_states_what_was_finished(tmp_path, pandoc, fake_format):
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_completion_record_states_what_was_finished(
+    tmp_path, pandoc, fake_format, newline, monkeypatch
+):
+    from book_maker.pipeline.reading_edition import ReadingEditionMarkdownLoader
+    from book_maker.pipeline.translate import _completion_record
+
+    # Exercise both native text-writer policies regardless of the test OS.
+    def write_with_newline(loader, path, content):
+        with open(path, "w", encoding="utf-8", newline=newline) as handle:
+            handle.write(loader.SAVE_FILE_SEPARATOR.join(content))
+
+    monkeypatch.setattr(ReadingEditionMarkdownLoader, "save_file", write_with_newline)
     bundle = prepared(tmp_path, pandoc)
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
-    record = json.loads(
-        bundle.work_file("translate.result.json").read_text(encoding="utf-8")
-    )
+    completion = bundle.work_file("translate.result.json")
+    record = json.loads(completion.read_text(encoding="utf-8"))
     assert record["completed"] is True
     assert record["untranslated_batches"] == 0
     assert record["pairs"] == 6
     assert record["output_sha256"] == sha256_file(bundle.bilingual_markdown)
+    data = bundle.bilingual_markdown.read_bytes()
+    assert newline.encode() in data
+    bundle.bilingual_markdown.write_bytes(data + b" ")
+    with pytest.raises(
+        PipelineError, match="bilingual Markdown changed after it was written"
+    ):
+        _completion_record(bundle, completion)
 
 
 # --------------------------------------------------------------------------
