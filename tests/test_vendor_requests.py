@@ -775,6 +775,18 @@ def test_a_block_moves_to_the_next_model_at_once(monkeypatch, waits, capsys):
     assert "RECITATION" in lines[0] and "gemini-b" in lines[0]
 
 
+def test_an_unsupported_language_is_refused_like_a_block(monkeypatch, waits):
+    wire = Wire([("response", gemini_blocked("LANGUAGE"))])
+    model = build_gemini(monkeypatch, wire)
+
+    with pytest.raises(RequestRefused) as refused:
+        model.translate("A paragraph.")
+
+    assert "(finish reason: LANGUAGE)" in str(refused.value)
+    assert len(wire.sent) == 1
+    assert [wait for wait in waits if wait] == []
+
+
 def test_a_text_every_model_blocks_is_refused(monkeypatch, waits):
     seen = []
     wire = Wire(
@@ -865,11 +877,10 @@ def test_a_blocked_batch_is_divided_not_refused(monkeypatch, waits, reply):
         (gemini_blocked("STOP"), "STOP"),
         (gemini_blocked("MAX_TOKENS"), "MAX_TOKENS"),
         (gemini_blocked("OTHER"), "OTHER"),
-        (gemini_blocked("LANGUAGE"), "LANGUAGE"),
         (httpx.Response(200, json={"candidates": []}), "None"),
         (gemini_prompt_blocked("BLOCKED_REASON_UNSPECIFIED"), "None"),
     ],
-    ids=["stop", "max tokens", "other", "language", "none", "unspecified prompt"],
+    ids=["stop", "max tokens", "other", "none", "unspecified prompt"],
 )
 def test_an_empty_reply_that_is_not_a_block_is_asked_again(
     monkeypatch, caplog, waits, reply, named

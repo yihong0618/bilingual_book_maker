@@ -61,9 +61,10 @@ def _finish_reason(response):
     return getattr(candidates[0], "finish_reason", None) if candidates else None
 
 
-# The finish reasons by which the provider says it blocked a reply, from the
-# SDK's `FinishReason`. Not LANGUAGE (a language the model does not
-# support), not OTHER: neither says the content was refused.
+# The finish reasons by which the provider says it will not answer this text,
+# from the SDK's `FinishReason`: the content was blocked, or (LANGUAGE) the
+# model does not support the language, which asking again cannot change
+# either. Not OTHER: it does not say the text was refused.
 BLOCK_FINISH_REASONS = frozenset(
     {
         types.FinishReason.SAFETY,
@@ -71,6 +72,7 @@ BLOCK_FINISH_REASONS = frozenset(
         types.FinishReason.BLOCKLIST,
         types.FinishReason.PROHIBITED_CONTENT,
         types.FinishReason.SPII,
+        types.FinishReason.LANGUAGE,
         types.FinishReason.IMAGE_SAFETY,
         types.FinishReason.IMAGE_PROHIBITED_CONTENT,
         types.FinishReason.IMAGE_RECITATION,
