@@ -172,10 +172,12 @@ output to a log:
 
 **`--resume` goes on the second run, not the first.** With no
 `.<book>.temp.bin` it raises `can not load resume file` and translates
-nothing. On any crash, rerun the same command with `--resume` added. If the
-run stops with a fatal translation error, fix the cause (key quota, endpoint
-down) and rerun; do not delete the cache unless the book or plan changed
-intentionally.
+nothing. On any crash, rerun the same command with `--resume` added. A run
+stops by itself only when the endpoint refuses the request (a rejected key, a
+model it does not have): the line gives the endpoint's reason, so fix that
+and rerun. A rate limit or an endpoint that is down is waited out, one
+warning line per wait; leave it running. Do not delete the cache unless the
+book or plan changed intentionally.
 
 ## Flag menu: EPUB flags
 

@@ -178,6 +178,7 @@ translation; no `--resume` is needed on this route.
 | `--glossary` | the same file contract as on an EPUB; worth it on a paper with recurring terms |
 | `--img-model gpt-6-luna` | a paper, a textbook, anything with code listings: a vision model corrects docling's region roles (an author line taken for a heading, a listing read as footnotes; 40 of 66 label faults fixed in the study, `docs/en/evaluation/pdf-structure-llm-roles.md`). About 3k prompt tokens a page. `(--provider openai)` already turns it on through the example's `img_model`; `--img-model none` turns it off. Needs an OpenAI-compatible endpoint that reads images; a local route gets it only with `--img-base-url` (and `--img-key`) at a hosted one. Changing it re-extracts |
 | `--no-formula-images` | almost never: it replaces every display equation's picture with a bare placeholder |
+| `--no-zh-punctuation` | almost never. For a Chinese target the book's translations get full-width punctuation wherever the model wrote ASCII `, : ; ! ? ( )` next to Chinese text, and the run says how many (`Chinese punctuation: N ASCII marks …`); pass it only when the user wants the model's punctuation left as it is |
 | `--pdf-parser datalab` | only when `DATALAB_API_KEY` is already set, and the user chose it (the section above) |
 | `--batch-api` | the anthropic route (a Claude model): every request goes through Anthropic's Message Batches, at half the price. Refused with `--use_context` in either mode, so leave `CONTEXT` out (pin terms with `--glossary` instead). The run submits once, prints a status line every 30 s (usually minutes, at most 24 h) and then writes the book; a rerun polls the batch it already submitted, never pays twice. Offer it on a long book: a 500-page textbook cost $4.40 on claude-sonnet-5-5. Leave it off the two-page first look: a few requests are not worth the wait |
 
@@ -250,6 +251,11 @@ late section:
   export writes only inside the bundle). Rerunning the `make_book.py`
   command instead is refused and names these two steps; it rebuilds
   nothing.
+- a Chinese book with ASCII commas and parentheses mixed into the Chinese
+  (translated by an older version, or with `--no-zh-punctuation`)? Run
+  `python tools/pdf_to_book.py punctuation <name>_book`, then the same
+  export and copy. Only the translations change and nothing is translated
+  again.
 
 Then report the settings used (the run prints the OCR engine and languages,
 the device and, with `--img-model`, the image model's token line), what the
@@ -272,7 +278,8 @@ first look and the read-back showed, and hand over `<name>_bilingual.epub`.
 | `Region roles: C of D asked items on page N changed; read that page in source.md …` | most of a page was relabeled; read that page before translating |
 | `Extraction: removed N control character(s) that docling read from glyphs on page(s) …` | informational: stray control bytes from odd glyphs, dropped so the EPUB builds. Look at the named pages in `source.md` for a missing symbol (a minus, an approximately-equal sign) |
 | `Warning: page N extracted C characters, several times what a printed page holds …` | usually a figure carrying hidden text; remove it from `source.md` or leave the page out with `--pages` |
-| `Unsupported Markdown structure: raw tex … at block N under heading "…". Normalize the source before translation.` | a sentence the EPUB writer cannot carry as text (raw TeX, raw HTML, a link-like `[u](y)`). Escape it in `source.md` (a backslash before `\`, `[` or `<`) and rerun; stopped before translation. Raw TeX a *model* writes into a translation is caught only at export: escape it in `book_bilingual.md` and export as for an echo (Deliver) |
+| `Unsupported Markdown structure: raw tex … at block N under heading "…". Normalize the source before translation.` | a sentence the EPUB writer cannot carry as text (raw TeX, raw HTML, a link-like `[u](y)`). Escape it in `source.md` (a backslash before `\`, `[` or `<`) and rerun; stopped before translation. What a *model* writes into a translation is caught at export (next row) |
+| `The translation is complete and saved, but the EPUB cannot be built from it: … at line N of …/book_bilingual.md. Edit that line, then rebuild with: …` | a translation wrote something the EPUB writer reads as structure: raw TeX, or `[PEAA](…)` where the source had `[PEAA] (…)`, a link to a file that is not there. Nothing is translated again. Fix that line of `book_bilingual.md` (a backslash before `\`, `[` or `<`, or the space put back), then take the two steps the line names. One such line per problem |
 | `Unsupported Markdown structure: control character U+0000 at line N. …` | `source.md` still holds a control character (an older bundle, or an edit); delete it and rerun. Nothing was translated |
 | `--pdf-parser datalab sends the PDF to Datalab Convert, which needs a key …` | `DATALAB_API_KEY` is not set; run on docling (drop the flag). Nothing was sent |
 | `--pdf-parser datalab does not run docling, and these options only configure docling: …` | drop the named flags; Datalab reads scans and equations itself. Nothing was sent |

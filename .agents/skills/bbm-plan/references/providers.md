@@ -78,7 +78,9 @@ for the probe:
   of `BBM_API_KEY` and the format's own variables. **Explicit flags win**,
   so `--provider nvidia --model <id>` keeps the user's model.
 - A key is bound to its address: the entry's `env_key` is not sent when an
-  `--api_base` moves the run elsewhere. The `img_*` and `classify_*` fields
+  `--api_base` moves the run elsewhere, unless the same variable is also the
+  format's own fallback (`OPENAI_API_KEY` for the openai format), which the
+  run then says. The `img_*` and `classify_*` fields
   follow the same rule (`docs/en/providers.md#which-key-goes-where`); the
   EPUB flow adds a `classify_model` only when the user names a classifier.
 
