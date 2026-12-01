@@ -687,6 +687,61 @@ def test_a_failed_recovery_book_is_reported_and_the_run_still_exits_1(
     assert resumed.p_to_save == ["<T>one</T>"]
 
 
+@pytest.mark.parametrize("failure", ["fatal", "publication", "checkpoint", "interrupt"])
+def test_a_stopped_run_reports_on_standard_output_as_written(
+    tmp_path, monkeypatch, capsys, failure
+):
+    # Beside the loader's other messages, through rich, with markup in the
+    # text escaped: "[/dev/disk3]" is printed, not read as a closing tag.
+    # And whole: a pipe gets no wrapped path.
+    reason = "[Errno 28] No space left on device: [/dev/disk3]"
+    interrupted = []
+
+    class Stopping(RecordingModel):
+        def translate(self, text):
+            if failure == "fatal":
+                self._fatal_error_detected = True
+                return self.TRANSLATION_ERROR_MARKER
+            if failure == "interrupt" and self.calls:
+                interrupted.append(True)
+                raise KeyboardInterrupt
+            return super().translate(text)
+
+    monkeypatch.setenv("COLUMNS", "40")  # narrower than every expected line
+    loader, output = _make_loader(
+        tmp_path, monkeypatch, [("chapter.xhtml", ["one", "two"])], model=Stopping
+    )
+    loader.quiet = True
+    expected, code = "Fatal translation error detected. Aborting book creation.", 1
+    if failure == "publication":
+
+        def fail_write(path, book, options):
+            raise OSError(reason)
+
+        monkeypatch.setattr(epub, "write_epub", fail_write)
+        expected = f"Could not write EPUB for {output}: {reason}"
+    elif failure in ("checkpoint", "interrupt"):
+        dump = pickle.dump
+
+        def fail_dump(payload, stream):
+            if failure == "checkpoint" or interrupted:
+                raise OSError(reason)
+            dump(payload, stream)
+
+        monkeypatch.setattr(pickle, "dump", fail_dump)
+        expected = f"Could not save EPUB progress to {loader.bin_path}: {reason}"
+        if failure == "interrupt":
+            expected, code = f"Interrupt recovery failed: {expected}", 130
+
+    with pytest.raises(SystemExit) as stopped:
+        loader.make_bilingual_book()
+
+    assert stopped.value.code == code
+    captured = capsys.readouterr()
+    assert captured.out.splitlines().count(expected) == 1
+    assert expected not in captured.err
+
+
 @pytest.mark.parametrize("existing", [False, True], ids=["fresh", "old-checkpoint"])
 @pytest.mark.parametrize("failure", ["exception", "flag", "write"])
 def test_failed_accumulated_tag_run_saves_no_progress(

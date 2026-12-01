@@ -27,7 +27,7 @@ from bs4 import BeautifulSoup as bs
 from bs4 import Tag
 from bs4.element import NavigableString
 from ebooklib import ITEM_DOCUMENT, epub
-from rich import print
+from rich import get_console, print
 from rich.markup import escape
 from tqdm import tqdm
 
@@ -263,6 +263,17 @@ def _replacement_for(destination):
         os.replace(candidate, destination)
     finally:
         candidate.unlink(missing_ok=True)
+
+
+def _print_whole_line(markup):
+    """`rich.print` for a line a caller has to read in one piece.
+
+    rich wraps at the 80 columns it assumes for a pipe, and a path or a list
+    of file names broken across two lines is what these lines must not hand
+    a caller (`announce_saved_book` avoids rich for the same reason). Same
+    console, same stream, same markup; only the wrap is off.
+    """
+    get_console().print(markup, soft_wrap=True)
 
 
 class _BookWriteError(Exception):
@@ -1010,7 +1021,7 @@ class EPUBBookLoader(BaseBookLoader):
         _, untreated = reobfuscate_written_epub(path, fonts)
         if untreated:
             names = ", ".join(font.file_name for font in untreated)
-            print(
+            _print_whole_line(
                 f"[yellow]{len(untreated)} font(s) are embedded without the "
                 f"obfuscation the source book declared: {escape(names)}[/yellow]"
             )
@@ -4005,7 +4016,9 @@ class EPUBBookLoader(BaseBookLoader):
                 self._save_progress()
             except Exception as exc:
                 message = f"{message}; could not save progress: {exc}"
-        builtins.print(" ".join(message.splitlines()), file=sys.stderr)
+        _print_whole_line(
+            f"[bold red]{escape(' '.join(message.splitlines()))}[/bold red]"
+        )
         raise SystemExit(1)
 
     def _stop_on_fatal_translation(self):
@@ -4236,7 +4249,10 @@ class EPUBBookLoader(BaseBookLoader):
                     self._save_progress()
                     self._save_temp_book()
                 except Exception as exc:
-                    builtins.print(f"Interrupt recovery failed: {exc}", file=sys.stderr)
+                    _print_whole_line(
+                        "[bold red]Interrupt recovery failed: "
+                        f"{escape(str(exc))}[/bold red]"
+                    )
             # A halted run has no finished book. 0 told every caller — a
             # script, a shell, an agent — that it did, and the shell's own
             # code for a process killed by SIGINT is 130.
@@ -4245,7 +4261,7 @@ class EPUBBookLoader(BaseBookLoader):
             self._abort_book(str(exc))
         except _CheckpointWriteError as exc:
             # Do not retry the save while handling its own failure.
-            builtins.print(str(exc), file=sys.stderr)
+            _print_whole_line(f"[bold red]{escape(str(exc))}[/bold red]")
             raise SystemExit(1)
         except Exception as e:
             # Handle connection errors gracefully

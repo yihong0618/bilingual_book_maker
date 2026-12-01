@@ -421,6 +421,8 @@ def test_failed_publication_preserves_the_finished_edition(
     tmp_path, monkeypatch, capsys, retranslate, stage
 ):
     monkeypatch.chdir(tmp_path)
+    # narrower than the error, which must still arrive as one line
+    monkeypatch.setenv("COLUMNS", "40")
     path = _write_source(tmp_path / "book.epub", LONG_FONT, IDPF_ALGORITHM)
     first = _load(path)
     first.quiet = True
@@ -496,10 +498,10 @@ def test_failed_publication_preserves_the_finished_edition(
     captured = capsys.readouterr()
     assert "Bilingual book saved:" not in captured.out + captured.err
     assert "Traceback" not in captured.out + captured.err
-    errors = [
-        line for line in (captured.out + captured.err).splitlines() if reason in line
-    ]
+    # on standard output, beside the loader's other messages
+    errors = [line for line in captured.out.splitlines() if reason in line]
     assert len(errors) == 1 and str(output) in errors[0]
+    assert reason not in captured.err
 
 
 def _identify_output_as(identifier):
@@ -528,7 +530,8 @@ def test_a_font_the_pass_cannot_treat_ships_as_written_and_is_named(
     and undeclared, so the declaration still describes the bytes — and the
     run names the font. Refusing the book failed the write after every
     request was paid for, and failed the same way on each resume."""
-    monkeypatch.setenv("COLUMNS", "1000")  # one physical line to compare
+    # narrower than the line, which must still arrive as one line
+    monkeypatch.setenv("COLUMNS", "40")
     algorithm = ADOBE_ALGORITHM if case == "no-key" else IDPF_ALGORITHM
     path = _write_source(tmp_path / "book.epub", LONG_FONT, algorithm)
     loader = _load(path)
