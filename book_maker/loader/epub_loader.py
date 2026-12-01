@@ -252,11 +252,8 @@ def _replacement_for(destination):
     except FileNotFoundError:
         mode = None
     candidate = destination.with_name(f".{uuid4().hex}.tmp")
-    fd = os.open(
-        candidate,
-        os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-        mode if mode is not None else 0o666,
-    )
+    # Reserve the name; the serializer opens its own write handle.
+    fd = os.open(candidate, os.O_CREAT | os.O_EXCL, mode if mode is not None else 0o666)
     try:
         os.close(fd)
         yield candidate
@@ -268,6 +265,10 @@ def _replacement_for(destination):
 
 
 class _BookWriteError(Exception):
+    pass
+
+
+class _CheckpointWriteError(Exception):
     pass
 
 
@@ -4226,6 +4227,10 @@ class EPUBBookLoader(BaseBookLoader):
             sys.exit(130)
         except _BookWriteError as exc:
             self._abort_book(str(exc))
+        except _CheckpointWriteError as exc:
+            # Do not retry the save while handling its own failure.
+            builtins.print(str(exc), file=sys.stderr)
+            raise SystemExit(1)
         except Exception as exc:
             self._abort_book(f"Translation failed: {exc}")
 
@@ -4364,8 +4369,11 @@ class EPUBBookLoader(BaseBookLoader):
                 # fingerprint binds them to the decisions that produced the
                 # unit list, which the same text can change between runs
                 payload["plan_fingerprint"] = self._plan_fingerprint
-            with open(self.bin_path, "wb") as f:
-                pickle.dump(payload, f)
+            with _replacement_for(self.bin_path) as candidate:
+                with candidate.open("wb") as f:
+                    pickle.dump(payload, f)
             self._last_saved_progress = len(self.p_to_save)
-        except Exception:
-            raise Exception("can not save resume file")
+        except Exception as exc:
+            raise _CheckpointWriteError(
+                f"Could not save EPUB progress to {self.bin_path}: {exc}"
+            ) from exc

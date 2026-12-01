@@ -1,6 +1,8 @@
+import os
 import pickle
 import threading
 import zipfile
+from pathlib import Path
 
 import pytest
 from ebooklib import ITEM_DOCUMENT, epub
@@ -701,6 +703,60 @@ def test_epub_resume_rejects_changed_source_job_identity(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match="EPUB or translation filters changed"):
         resumed.make_bilingual_book()
+
+
+@pytest.mark.parametrize("fault", ["dump", "replace"])
+def test_failed_checkpoint_save_still_resumes_the_base_checkpoint(
+    tmp_path, monkeypatch, fault
+):
+    chapters = [("one.xhtml", ["one", "two"])]
+    _write_epub(tmp_path / "book.epub", chapters)
+    checkpoint = tmp_path / ".book.temp.bin"
+    # Actual checkpoint from interrupting the in-place writer after "one".
+    original = (Path(__file__).parent / "fixtures/epub-progress-v3.pickle").read_bytes()
+    checkpoint.write_bytes(original)
+    loader, output = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
+    assert loader.p_to_save == ["<T>one</T>"]
+    attempted = []
+    dump = pickle.dump
+    replace = os.replace
+
+    def interrupted_dump(payload, stream):
+        if len(payload["translations"]) == 2 and not attempted:
+            attempted.append(stream.name)
+            stream.write(b"incomplete pickle")
+            raise OSError("interrupted dump")
+        dump(payload, stream)
+
+    def interrupted_replace(src, dst):
+        if Path(dst) == checkpoint and not attempted:
+            payload = pickle.loads(Path(src).read_bytes())
+            if len(payload["translations"]) == 2:
+                attempted.append(src)
+                raise OSError("interrupted replace")
+        replace(src, dst)
+
+    with monkeypatch.context() as inject:
+        if fault == "dump":
+            inject.setattr(pickle, "dump", interrupted_dump)
+        else:
+            inject.setattr(os, "replace", interrupted_replace)
+        with pytest.raises(SystemExit) as stopped:
+            loader.make_bilingual_book()
+
+    assert stopped.value.code == 1
+    (candidate,) = map(Path, attempted)
+    assert candidate.parent == checkpoint.parent and not candidate.exists()
+    assert checkpoint.read_bytes() == original
+    assert loader._last_saved_progress == 1
+    assert not output.exists()
+
+    resumed, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
+    resumed.make_bilingual_book()
+    assert resumed.translate_model.calls == ["two"]
+    content = _document_texts(output)["one.xhtml"]
+    for text in ("one", "two"):
+        assert content.count(f"&lt;T&gt;{text}&lt;/T&gt;") == 1
 
 
 def test_epub_temp_book_replays_the_filtered_translation_plan(tmp_path, monkeypatch):
