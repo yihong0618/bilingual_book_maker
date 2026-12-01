@@ -71,10 +71,11 @@ def _print_retry_details(retry_state: RetryCallState) -> None:
         )
 
 
-def _should_retry(exception: Exception) -> bool:
+def _should_retry(exception: BaseException) -> bool:
     """Determine if we should retry based on exception type."""
-    # Never retry on user interrupt
-    if isinstance(exception, KeyboardInterrupt):
+    # tenacity hands this every BaseException. Ctrl-C and an exit are the
+    # operator stopping the run: never asked again, never waited on.
+    if not isinstance(exception, Exception):
         return False
     # A miscounted batch is not a transient failure: the same group asked
     # again usually comes back miscounted again, and each attempt re-pays
