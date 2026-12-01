@@ -8,6 +8,7 @@ fixed, because a translation has to be deterministic to be asserted.
 
 import importlib.util
 import json
+import multiprocessing
 import re
 import sys
 import zipfile
@@ -618,6 +619,84 @@ def test_resume_translates_only_the_pending_blocks(tmp_path, pandoc, fake_format
     body = bundle.bilingual_markdown.read_text(encoding="utf-8")
     assert body.count("译:Chapter One") == 1
     assert bundle.stage_status("translate") == "completed"
+
+
+def _pause_during_translation(argv, pipe):
+    """Signal after paid requests, then stay inside the next request until killed."""
+    from book_maker import cli
+
+    class PausingTranslator(FakeTranslator):
+        def _account(self, text):
+            if len(self.translated) == 36:
+                pipe.send(self.translated)
+                pipe.recv()
+            super()._account(text)
+
+    with pytest.MonkeyPatch.context() as patch:
+        register_fake_format(patch, cls=PausingTranslator)
+        cli.main(argv)
+
+
+@pytest.mark.parametrize(
+    "bundle_sample", [False, True], ids=["markdown", "to-epub-sample"]
+)
+def test_a_hard_kill_repays_only_the_bounded_tail(
+    tmp_path, pandoc, fake_format, bundle_sample
+):
+    from book_maker import cli
+    from book_maker.pipeline.to_epub import bundle_path
+
+    paragraphs = ["# Book", *(f"Paragraph {i}." for i in range(50))]
+    options = [*OPTIONS, "--batch_size", "1", "--quiet"]
+    if bundle_sample:
+        options += ["--to-epub", "--test", "--test_num", "42"]
+    else:
+        options.append("--resume")
+
+    def command(directory):
+        book = write_fixture(directory, "\n\n".join(paragraphs))
+        if not bundle_sample:
+            # Same command on all invocations, starting with no paid batches.
+            (directory / ".book.temp.bin").write_text("[]", encoding="utf-8")
+        return ["--book_name", str(book), *options]
+
+    def output(directory):
+        if bundle_sample:
+            return Bundle(bundle_path(directory / "book.md")).bilingual_markdown
+        return directory / "book_bilingual.md"
+
+    reference = tmp_path / "reference"
+    cli.main(command(reference))
+    all_calls = FakeTranslator.instances[-1].translated
+    assert all_calls == (paragraphs[:42] if bundle_sample else paragraphs)
+
+    run = tmp_path / "run"
+    argv = command(run)
+    context = multiprocessing.get_context("spawn")
+    reader, writer = context.Pipe()
+    child = context.Process(target=_pause_during_translation, args=(argv, writer))
+    child.start()
+    writer.close()
+    try:
+        assert reader.poll(60), "the run did not reach the kill point"
+        paid = reader.recv()
+    finally:
+        child.kill()
+        child.join(10)
+        reader.close()
+    assert child.exitcode not in (None, 0)
+    assert paid == all_calls[:36]
+    cli.main(argv)
+
+    requested = FakeTranslator.instances[-1].translated
+    start = len(all_calls) - len(requested)
+    assert len(paid) - 16 <= start <= len(paid)
+    assert requested == all_calls[start:]
+    assert output(run).read_bytes() == output(reference).read_bytes()
+    if bundle_sample:
+        bundle = Bundle(bundle_path(run / "book.md"))
+        assert bundle.read_manifest()["translation"]["sample"] is True
+        assert bundle.epub.is_file()
 
 
 def test_a_completed_translation_is_reused_on_rerun(

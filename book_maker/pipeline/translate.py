@@ -29,6 +29,8 @@ import shlex
 import time
 from pathlib import Path
 
+from book_maker.loader.md_loader import MarkdownCheckpointRefused
+
 from .bundle import TRANSLATE_RESULT, TRANSLATE_STATE, sha256_file, sha256_text
 from .errors import PipelineError
 from .messages import (
@@ -514,6 +516,11 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
                 "replaced_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
         ]
+    if not resume:
+        # Retire a clean finish's terminal checkpoint *before* attributing
+        # any state to the new attempt. A kill before its first request
+        # must not make the old translations look like progress on this run.
+        bundle.work_file(TRANSLATE_STATE).unlink(missing_ok=True)
     bundle.update_manifest(translation=translation)
     bundle.set_stage(STAGE, "running", resumed=resume)
 
@@ -541,6 +548,9 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
 
     try:
         runner(argv, markdown_loader_class=loader)
+    except MarkdownCheckpointRefused as err:
+        bundle.set_stage(STAGE, "failed")
+        raise PipelineError(str(err), stage=STAGE) from err
     except SystemExit as err:
         # Zero included: the loader's interrupt path exits zero after
         # saving progress, and that is not a finished book.
@@ -666,12 +676,17 @@ def _resume_decision(bundle, manifest, stages, fingerprint, identity):
     state = bundle.work_file(TRANSLATE_STATE)
     translation = manifest.get("translation") or {}
     recorded = translation.get("fingerprint")
+    stage = stages.get(STAGE) or {}
+    finished = stage.get("status") == "completed"
+    if finished and stage.get("resumed") is False:
+        # No interrupted run's progress: if this book was reusable the
+        # caller already returned it, otherwise begin a fresh translation.
+        return False, None
     if recorded == fingerprint:
         return state.is_file(), None
     from book_maker.translator.claude_batch import state_path_beside
 
     batches = state_path_beside(state)
-    finished = (stages.get(STAGE) or {}).get("status") == "completed"
     if batches.is_file() and not finished:
         raise PipelineError(
             MESSAGE_BATCHES_PENDING.format(path=shlex.quote(str(batches))),

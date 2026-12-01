@@ -59,16 +59,19 @@ class BaseBookLoader(ABC):
         """
         try:
             with open(self.bin_path, encoding="utf-8") as f:
-                content = f.read()
-                try:
-                    state = json.loads(content)
-                except json.JSONDecodeError:
-                    state = content.splitlines()
-                if not isinstance(state, list):
-                    raise ValueError("resume file must contain a list")
-                self.p_to_save = state
+                self.p_to_save = self._legacy_state(f.read())
         except Exception as e:
             raise Exception("can not load resume file") from e
+
+    @staticmethod
+    def _legacy_state(content):
+        try:
+            state = json.loads(content)
+        except json.JSONDecodeError:
+            state = content.splitlines()
+        if not isinstance(state, list):
+            raise ValueError("resume file must contain a list")
+        return state
 
     @abstractmethod
     def _save_temp_book(self):

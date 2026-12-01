@@ -1,11 +1,13 @@
 import json
+import os
 import re
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
-from book_maker.loader.md_loader import MarkdownBookLoader
+from book_maker.loader.md_loader import MarkdownBookLoader, MarkdownCheckpointRefused
 
 
 class EchoModel:
@@ -160,10 +162,7 @@ class InterruptingListModel(ListModel):
     def translate_list(self, texts):
         self.list_calls.append(list(texts))
         if texts == ["Two."]:
-            time.sleep(0.03)
             raise KeyboardInterrupt
-        if texts == ["Three."]:
-            time.sleep(0.06)
         return [f"<T>{text}</T>" for text in texts]
 
 
@@ -261,21 +260,25 @@ def test_markdown_resume_state_preserves_multiline_translations(tmp_path):
     book = tmp_path / "book.md"
     book.write_text("One.\n\nTwo.\n")
 
-    loader = make_loader(book, MultilineModel)
+    # The base format was a contiguous JSON list, also permitting a
+    # multi-paragraph translation stored as a single string.
+    checkpoint = tmp_path / ".book.temp.bin"
+    first = "<T>One.\nsecond translated line</T>"
+    checkpoint.write_text(json.dumps([first]), encoding="utf-8")
+    loader = make_loader(book, MultilineModel, resume=True)
     loader.batch_size = 1
     with pytest.raises(SystemExit) as exc:
         loader.translate_model.translate = lambda text: (_ for _ in ()).throw(
             KeyboardInterrupt
         )
-        loader.p_to_save = ["<T>One.\nsecond translated line</T>"]
         loader.make_bilingual_book()
     assert exc.value.code == 0
 
-    state = json.loads((tmp_path / ".book.temp.bin").read_text(encoding="utf-8"))
-    assert state == [["<T>One.\nsecond translated line</T>"]]
-
     resumed = make_loader(book, EchoModel, resume=True)
-    assert resumed.p_to_save == [["<T>One.\nsecond translated line</T>"]]
+    resumed.batch_size = 1
+    resumed.make_bilingual_book()
+    assert resumed.translate_model.calls == ["Two."]
+    assert first in Path(resumed._output_path()).read_text(encoding="utf-8")
 
 
 def test_markdown_structure_blocks_are_not_sent_to_translator(tmp_path):
@@ -660,41 +663,135 @@ def test_markdown_context_section_interrupt_persists_partial_section(tmp_path):
 
     # Batches completed before the interrupt within the same section are
     # persisted, not just whole finished sections.
-    state = json.loads((tmp_path / ".book.temp.bin").read_text(encoding="utf-8"))
-    assert state == [["<T># One</T>", "<T>One a.</T>"]]
-
     resume_loader = make_loader(
         book, ListModel, resume=True, context_flag=True, parallel_workers=4
     )
     resume_loader.batch_size = 1
     resume_loader.make_bilingual_book()
+    assert resume_loader.translate_model.list_calls == [["Two."], ["Three."]]
 
     content = (tmp_path / "book_bilingual.md").read_text(encoding="utf-8")
     for chunk in ("<T># One</T>", "<T>One a.</T>", "<T>Two.</T>", "<T>Three.</T>"):
         assert content.count(chunk) == 1
 
 
-def test_markdown_parallel_interrupt_persists_contiguous_prefix_and_resumes(tmp_path):
+@pytest.mark.parametrize("failure", [KeyboardInterrupt, RuntimeError])
+def test_parallel_checkpoint_keeps_batches_behind_a_pending_first_batch(
+    tmp_path, monkeypatch, failure
+):
     book = tmp_path / "book.md"
     book.write_text("One.\n\nTwo.\n\nThree.\n")
 
-    loader = make_loader(book, InterruptingListModel, parallel_workers=3)
+    published = threading.Event()
+
+    class PendingFirst(ListModel):
+        def translate_list(self, texts):
+            if texts == ["One."]:
+                assert published.wait(timeout=10)
+                raise failure("injected before batch one completes")
+            return super().translate_list(texts)
+
+    loader = make_loader(book, PendingFirst, parallel_workers=2)
     loader.batch_size = 1
-    with pytest.raises(SystemExit) as exc:
+    # Clock at start, on accepting Two, on accepting Three, after saving.
+    times = iter((0, 10))
+    monkeypatch.setattr("book_maker.loader.md_loader.monotonic", lambda: next(times, 30))
+    publish = loader._save_progress
+
+    def observe_checkpoint():
+        publish()
+        if not published.is_set():
+            state = json.loads(Path(loader.bin_path).read_text(encoding="utf-8"))
+            assert state["results"] == [None, ["<T>Two.</T>"], ["<T>Three.</T>"]]
+            published.set()
+
+    monkeypatch.setattr(loader, "_save_progress", observe_checkpoint)
+    expected_error = SystemExit if failure is KeyboardInterrupt else Exception
+    with pytest.raises(expected_error):
         loader.make_bilingual_book()
-    assert exc.value.code == 0
 
-    state = json.loads((tmp_path / ".book.temp.bin").read_text(encoding="utf-8"))
-    assert state == [["<T>One.</T>"]]
-
-    resume_loader = make_loader(book, ListModel, resume=True, parallel_workers=3)
+    resume_loader = make_loader(book, ListModel, resume=True, parallel_workers=2)
     resume_loader.batch_size = 1
     resume_loader.make_bilingual_book()
 
     content = (tmp_path / "book_bilingual.md").read_text(encoding="utf-8")
-    assert content.count("<T>One.</T>") == 1
-    assert content.count("<T>Two.</T>") == 1
-    assert content.count("<T>Three.</T>") == 1
+    assert resume_loader.translate_model.list_calls == [["One."]]
+    assert content.splitlines() == [
+        "One.",
+        "<T>One.</T>",
+        "Two.",
+        "<T>Two.</T>",
+        "Three.",
+        "<T>Three.</T>",
+    ]
+
+
+@pytest.mark.parametrize(
+    "damage", ["truncate", "empty", "version", "source", "grouping", "session-gap"]
+)
+def test_invalid_checkpoint_refuses_without_requests_or_replacement(tmp_path, damage):
+    book = tmp_path / "book.md"
+    book.write_text("One.\n\nTwo.\n", encoding="utf-8")
+    writer = make_loader(book, ListModel)
+    writer.batch_size = 1
+    writer.make_bilingual_book()
+    path = Path(writer.bin_path)
+    if damage == "truncate":
+        path.write_bytes(path.read_bytes()[:-3])
+    elif damage == "empty":
+        path.write_bytes(b"")
+    elif damage == "source":
+        book.write_text("Two.\n\nOne.\n", encoding="utf-8")
+    elif damage in ("version", "session-gap"):
+        state = json.loads(path.read_bytes())
+        if damage == "version":
+            state["format"] = "unknown"
+        else:
+            state["results"][0] = None
+        path.write_text(json.dumps(state), encoding="utf-8")
+
+    before = path.read_bytes()
+    with pytest.raises(MarkdownCheckpointRefused, match="move the checkpoint aside"):
+        loader = make_loader(book, ListModel, resume=True)
+        loader.batch_size = 2 if damage == "grouping" else 1
+        if damage == "session-gap":
+            loader.context_mode = "session"
+        loader.make_bilingual_book()
+    assert ListModel.instances[-1].list_calls == []
+    assert path.read_bytes() == before
+
+
+def test_failure_before_atomic_replace_leaves_previous_checkpoint(
+    tmp_path, monkeypatch
+):
+    book = tmp_path / "book.md"
+    book.write_text("One.\n\nTwo.\n", encoding="utf-8")
+    loader = make_loader(book, InterruptingModel)
+    loader.batch_size = 1
+    with pytest.raises(SystemExit):
+        loader.make_bilingual_book()
+    checkpoint = Path(loader.bin_path)
+    previous = checkpoint.read_bytes()
+    resumed = make_loader(book, ListModel, resume=True)
+    resumed.batch_size = 1
+
+    def fail(candidate, destination):
+        assert Path(candidate).parent == checkpoint.parent
+        assert destination == checkpoint
+        assert json.loads(Path(candidate).read_bytes())["results"][-1] == [
+            "<T>Two.</T>"
+        ]
+        raise OSError("injected before replace")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail)
+        with pytest.raises(OSError, match="injected before replace"):
+            resumed.make_bilingual_book()
+    assert checkpoint.read_bytes() == previous
+    retry = make_loader(book, ListModel, resume=True)
+    retry.batch_size = 1
+    retry.make_bilingual_book()
+    assert retry.translate_model.list_calls == [["Two."]]
 
 
 def test_every_block_knows_the_source_line_it_starts_on(tmp_path):

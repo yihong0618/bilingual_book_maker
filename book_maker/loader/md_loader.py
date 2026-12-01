@@ -1,15 +1,21 @@
+import hashlib
+import json
+import os
 import re
 import sys
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 
 from rich import print
 from rich.markup import escape
 from tqdm import tqdm
 
+from book_maker.pipeline.messages import MARKDOWN_CHECKPOINT_REFUSED
 from book_maker.session_context import handoff_path
 from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
 from book_maker.utils import prompt_config_to_kwargs
@@ -34,9 +40,16 @@ class MarkdownBatch:
     block_lines: tuple = ()
 
 
+class MarkdownCheckpointRefused(SystemExit):
+    """Stop before requesting a translation or replacing the checkpoint."""
+
+
 class MarkdownBookLoader(BaseBookLoader):
     # Set by the CLI from --quiet: no echo of each translated block.
     quiet = False
+    CHECKPOINT_BATCHES = 16
+    CHECKPOINT_SECONDS = 30
+    CHECKPOINT_FORMAT = "markdown-batches-v1"
 
     def __init__(
         self,
@@ -89,6 +102,7 @@ class MarkdownBookLoader(BaseBookLoader):
         self.md_chunk_char_budget = 2000
         self.single_translate = single_translate
         self.context_flag = context_flag
+        self.context_mode = context_mode
         self.context_paragraph_limit = context_paragraph_limit
         self.parallel_workers = max(1, parallel_workers)
         self.md_blocks = []
@@ -102,6 +116,7 @@ class MarkdownBookLoader(BaseBookLoader):
 
         self.resume = resume
         self.bin_path = self._state_path(md_name)
+        self._checkpoint_source = None
         if self.resume:
             self.load_state()
 
@@ -126,6 +141,85 @@ class MarkdownBookLoader(BaseBookLoader):
             f"{Path(self.md_name).parent}/"
             f"{Path(self.md_name).stem}_bilingual_temp.txt"
         )
+
+    def load_state(self):
+        refusal = MARKDOWN_CHECKPOINT_REFUSED.format(path=self.bin_path)
+        try:
+            content = Path(self.bin_path).read_text(encoding="utf-8")
+            # A new checkpoint is a JSON object, even if only its opening
+            # brace survived. Never interpret its fragments as translations.
+            if content.strip() and not content.lstrip().startswith("{"):
+                self.p_to_save = self._legacy_state(content)
+                return
+            state = json.loads(content)
+            if (
+                state["format"] != self.CHECKPOINT_FORMAT
+                or not isinstance(state["source"], str)
+                or not isinstance(state["results"], list)
+            ):
+                raise ValueError("invalid checkpoint")
+            self._checkpoint_source = state["source"]
+            self.p_to_save = state["results"]
+        except (OSError, ValueError, TypeError, KeyError):
+            raise MarkdownCheckpointRefused(refusal) from None
+
+    def _bind_checkpoint(self, batches):
+        # The CLI sets the chunk budget and batch size *after* construction.
+        # Bind the actual partition, not the loader's constructor defaults.
+        partition = [(b.block_lines, b.block_texts, b.breadcrumb) for b in batches]
+        source = hashlib.sha256(
+            json.dumps([self.origin_book, partition], ensure_ascii=False).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        if self._checkpoint_source is None:
+            results = [
+                self._coerce_saved_batch(saved, batch.block_texts)
+                for saved, batch in zip(self.p_to_save, batches)
+            ]
+            results.extend([None] * (len(batches) - len(results)))
+            self.p_to_save = results
+        else:
+            refusal = MARKDOWN_CHECKPOINT_REFUSED.format(path=self.bin_path)
+            if source != self._checkpoint_source or len(self.p_to_save) != len(batches):
+                raise MarkdownCheckpointRefused(refusal)
+            session = self.context_mode == "session" or getattr(
+                self.translate_model, "SESSION_CONTEXT_ALWAYS_ON", False
+            )
+            gap = False
+            for saved, batch in zip(self.p_to_save, batches):
+                if saved is None:
+                    gap = True
+                elif (
+                    not isinstance(saved, list)
+                    or len(saved) not in (1, len(batch.block_texts))
+                    or not all(isinstance(item, str) for item in saved)
+                    or (gap and session)
+                ):
+                    raise MarkdownCheckpointRefused(refusal)
+        self._checkpoint_source = source
+
+    def _save_progress(self):
+        path = Path(self.bin_path)
+        state = {
+            "format": self.CHECKPOINT_FORMAT,
+            "source": self._checkpoint_source,
+            "results": self.p_to_save,
+        }
+        candidate = tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=path.name + ".",
+            suffix=".tmp",
+            delete=False,
+        )
+        try:
+            with candidate:
+                json.dump(state, candidate, ensure_ascii=False)
+            os.replace(candidate.name, path)
+        finally:
+            Path(candidate.name).unlink(missing_ok=True)
 
     def process_markdown_content(self):
         """Split Markdown into translatable prose blocks and pass-through blocks."""
@@ -281,13 +375,10 @@ class MarkdownBookLoader(BaseBookLoader):
 
         except KeyboardInterrupt:
             print("Interrupted. Saving progress so you can resume later.")
-            self._save_progress()
             self._save_temp_book()
             sys.exit(0)
         except Exception as e:
             print(f"Error: {e}")
-            print("Saving progress so you can resume later.")
-            self._save_progress()
             self._save_temp_book()
             raise
 
@@ -374,25 +465,25 @@ class MarkdownBookLoader(BaseBookLoader):
         return render_items, batches
 
     def _translate_batches(self, batches, translate_missing):
-        results = [None] * len(batches)
-
-        for index, batch in enumerate(batches):
-            if index < len(self.p_to_save):
-                results[index] = self._coerce_saved_batch(
-                    self.p_to_save[index],
-                    batch.block_texts,
-                )
-
+        self._bind_checkpoint(batches)
         if not translate_missing:
-            return [result if result is not None else [] for result in results]
+            return self.p_to_save
 
         pending = [
             (index, batch)
             for index, batch in enumerate(batches)
-            if results[index] is None
+            if self.p_to_save[index] is None
         ]
-        if not pending:
-            return results
+        try:
+            if pending:
+                self._translate_pending(batches, pending)
+        finally:
+            # Executors have joined: this includes workers that returned
+            # while another worker's exception was unwinding the run.
+            self._save_progress()
+        return self.p_to_save
+
+    def _translate_pending(self, batches, pending):
         batched = getattr(self.translate_model, "batch_queue", None) is not None
         if batched:
             self._run_message_batch(pending)
@@ -411,11 +502,26 @@ class MarkdownBookLoader(BaseBookLoader):
             disable=self.quiet,
         )
         report_lock = threading.Lock()
+        unsaved = 0
+        last_save = monotonic()
 
-        def report(batch, translated):
-            # Lock so parallel workers emit each batch as one uninterleaved
-            # block; also serializes pbar updates.
+        def translate_entry(index, batch, translator=None):
+            nonlocal unsaved, last_save
+            translated = self._translate_batch(
+                batch.block_texts, batch.breadcrumb, translator=translator
+            )
+            # Accept on the worker, not in future-iteration order. One lock
+            # keeps snapshots consistent and reports uninterleaved.
             with report_lock:
+                self.p_to_save[index] = translated
+                unsaved += 1
+                if (
+                    unsaved >= self.CHECKPOINT_BATCHES
+                    or monotonic() - last_save >= self.CHECKPOINT_SECONDS
+                ):
+                    self._save_progress()
+                    unsaved = 0
+                    last_save = monotonic()
                 for source, target in zip(
                     batch.block_texts, () if self.quiet else translated
                 ):
@@ -428,37 +534,20 @@ class MarkdownBookLoader(BaseBookLoader):
 
         try:
             if self.context_flag and workers > 1:
-                self._translate_sections_parallel(pending, results, report)
+                self._translate_sections_parallel(pending, translate_entry)
             elif self.context_flag or min(workers, len(pending)) <= 1:
                 for index, batch in pending:
-                    results[index] = self._translate_batch(
-                        batch.block_texts,
-                        batch.breadcrumb,
-                    )
-                    report(batch, results[index])
+                    translate_entry(index, batch)
             else:
-                effective_workers = min(workers, len(pending))
-                with ThreadPoolExecutor(max_workers=effective_workers) as executor:
-                    futures = {
-                        executor.submit(
-                            self._translate_batch,
-                            batch.block_texts,
-                            batch.breadcrumb,
-                        ): (index, batch)
+                with ThreadPoolExecutor(max_workers=workers) as executor:
+                    futures = [
+                        executor.submit(translate_entry, index, batch)
                         for index, batch in pending
-                    }
+                    ]
                     for future in as_completed(futures):
-                        index, batch = futures[future]
-                        results[index] = future.result()
-                        report(batch, results[index])
-        except (KeyboardInterrupt, Exception):
-            self.p_to_save = self._contiguous_results(results)
-            raise
+                        future.result()
         finally:
             pbar.close()
-
-        self.p_to_save = self._contiguous_results(results)
-        return results
 
     def _run_message_batch(self, pending):
         """`--batch-api`: record every pending request, then batch them.
@@ -491,7 +580,7 @@ class MarkdownBookLoader(BaseBookLoader):
                 f"usable translation; they are sent live now[/yellow]"
             )
 
-    def _translate_sections_parallel(self, pending, results, report):
+    def _translate_sections_parallel(self, pending, translate_entry):
         """Translate independent Markdown sections concurrently while keeping
         per-section context intact.
 
@@ -499,7 +588,7 @@ class MarkdownBookLoader(BaseBookLoader):
         batches are grouped into heading-delimited sections; each section is
         translated sequentially (so context accumulates in reading order) on
         its own context-isolated translator clone, and sections run in
-        parallel. `results` is filled by batch index, so output order is
+        parallel. Results are recorded by batch index, so output order is
         preserved regardless of completion order.
         """
         sections = self._group_sections(pending)
@@ -507,7 +596,7 @@ class MarkdownBookLoader(BaseBookLoader):
 
         if effective_workers <= 1:
             for section in sections:
-                self._translate_section(section, results, report)
+                self._translate_section(section, translate_entry)
             return
 
         print(
@@ -520,7 +609,7 @@ class MarkdownBookLoader(BaseBookLoader):
         ordered = sorted(sections, key=self._section_chars, reverse=True)
         with ThreadPoolExecutor(max_workers=effective_workers) as executor:
             futures = [
-                executor.submit(self._translate_section, section, results, report)
+                executor.submit(self._translate_section, section, translate_entry)
                 for section in ordered
             ]
             for future in as_completed(futures):
@@ -606,19 +695,10 @@ class MarkdownBookLoader(BaseBookLoader):
             windows.append(window)
         return windows
 
-    def _translate_section(self, section, results, report):
-        """Translate one section's batches in reading order on an isolated
-        translator clone, writing each finished batch into `results` so an
-        interrupt only loses in-flight batches, not the whole section. Each
-        section owns a distinct set of indexes, so writes never collide."""
+    def _translate_section(self, section, translate_entry):
         translator = self._clone_translator_for_context()
         for index, batch in section:
-            results[index] = self._translate_batch(
-                batch.block_texts,
-                batch.breadcrumb,
-                translator=translator,
-            )
-            report(batch, results[index])
+            translate_entry(index, batch, translator)
 
     def _clone_translator_for_context(self):
         """Return a translator with its own context buffers so parallel
@@ -684,15 +764,6 @@ class MarkdownBookLoader(BaseBookLoader):
     def _emit_untranslated(self, result, source_text):
         """A batch with no translation yet: the source keeps its place."""
         result.append(source_text)
-
-    @staticmethod
-    def _contiguous_results(results):
-        contiguous = []
-        for result in results:
-            if result is None:
-                break
-            contiguous.append(result)
-        return contiguous
 
     def _translate_batch(self, batch_texts, breadcrumb="", translator=None):
         translator = translator if translator is not None else self.translate_model

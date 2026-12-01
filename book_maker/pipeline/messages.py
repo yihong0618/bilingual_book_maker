@@ -16,6 +16,11 @@ UNSUPPORTED_STRUCTURE = (
 SETTINGS_CHANGED = (
     "Source or translation settings changed; start a new translation bundle."
 )
+MARKDOWN_CHECKPOINT_REFUSED = (
+    "Cannot resume from {path}: invalid checkpoint or different source or batching. "
+    "Restore the matching source, settings and checkpoint, or move the checkpoint "
+    "aside and start a new translation."
+)
 # A hand-edited book_bilingual.md is refused, never overwritten. Every path
 # is shell-quoted so the command can be pasted. The harness export rebuilds
 # only the bundle's own EPUB and writes nothing beside the PDF (lead 260925,
