@@ -17,6 +17,9 @@ import shutil
 import sys
 from dataclasses import dataclass
 
+from book_maker.redaction import public_address
+
+from .bundle import sha256_text
 from .errors import PipelineError
 from .messages import OCR_ENGINE_INSTALL, OCR_ENGINE_MISSING, OCR_ENGINE_NOT_MACOS
 
@@ -93,6 +96,7 @@ class ExtractionSettings:
     structure: str = None
     structure_rev: str = None
     structure_base: str = None
+    structure_base_sha256: str = None
 
     def __post_init__(self):
         # Frozen, so the normalising goes through object.__setattr__: a
@@ -133,12 +137,24 @@ class ExtractionSettings:
             "ocr_lang": list(self.ocr_lang) if self.ocr and self.ocr_lang else None,
             "table_mode": self.table_mode,
             "formula_images": self.formula_images,
+            **self.structure_identity(),
+        }
+
+    def structure_identity(self):
+        """Public provenance and, only when credentials were removed, a digest."""
+        base = (self.structure_base or None) if self.structure else None
+        shown = public_address(base)
+        identity = {
             "structure": self.structure or None,
             "structure_rev": (self.structure_rev or None) if self.structure else None,
-            "structure_base": (
-                (self.structure_base or None) if self.structure else None
-            ),
+            "structure_base": shown,
         }
+        if base != shown:
+            identity["structure_base_sha256"] = sha256_text(base)
+        elif base and self.structure_base_sha256:
+            # A new-format manifest already holds the public address.
+            identity["structure_base_sha256"] = self.structure_base_sha256
+        return identity
 
     @classmethod
     def from_manifest(cls, extraction):
@@ -159,4 +175,5 @@ class ExtractionSettings:
             structure=extraction.get("structure") or None,
             structure_rev=extraction.get("structure_rev") or None,
             structure_base=extraction.get("structure_base") or None,
+            structure_base_sha256=extraction.get("structure_base_sha256") or None,
         )

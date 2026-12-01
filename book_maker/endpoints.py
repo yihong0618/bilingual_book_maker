@@ -51,6 +51,8 @@ from dataclasses import dataclass, replace
 from os import environ as env
 from urllib.parse import urlparse
 
+from book_maker.redaction import public_address
+
 SOURCE_CLI = "cli"
 SOURCE_PROVIDER = "provider"
 SOURCE_RUN = "run"
@@ -146,7 +148,10 @@ class EndpointChoice:
 
     def where(self):
         """The address to print: the base, or the format's own host."""
-        return self.api_base or f"the {self.api_format} endpoint's default host"
+        return (
+            public_address(self.api_base)
+            or f"the {self.api_format} endpoint's default host"
+        )
 
     def describe(self):
         return f"{self.model} at {self.where()} ({self.source})"
@@ -352,11 +357,15 @@ def _choose(model, base, run, source, *, image):
     # address is refused like any other model there.
     api_format = infer_api_format(base, model) if base else None
     if base and api_format != "openai":
-        raise SystemExit(unsupported.format(base=base, api_format=api_format))
+        raise SystemExit(
+            unsupported.format(base=public_address(base), api_format=api_format)
+        )
     if is_jev_wire(model, base):
         if image:
             raise SystemExit(
-                unsupported.format(base=base or JEV_DEFAULT_BASE, api_format=JEV_FORMAT)
+                unsupported.format(
+                    base=public_address(base) or JEV_DEFAULT_BASE, api_format=JEV_FORMAT
+                )
             )
         if not base:
             base = jev_default_base(model)

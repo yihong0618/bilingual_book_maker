@@ -77,6 +77,59 @@ def test_the_image_base_is_identity():
     )
 
 
+def test_private_image_addresses_do_not_escape_and_still_distinguish_bundles(
+    tmp_path, capsys
+):
+    from book_maker.pipeline.bundle import EXTRACTION_JOB, sha256_file
+
+    public = "https://image.example:8443/v1"
+    private = "https://user-sentinel:pass-sentinel@image.example:8443/v1?query-sentinel"
+    pdf = tmp_path / "book.pdf"
+    pdf.write_bytes(b"%PDF-1.7")
+    bundle = Bundle(tmp_path / "bundle").create()
+    bundle.update_manifest(source={"origin_sha256": sha256_file(pdf)})
+
+    def settings(base):
+        return ExtractionSettings(
+            structure="vision", structure_rev=REV, structure_base=base
+        )
+
+    translator = FakeVisionTranslator({})
+    translator.usage.summary = lambda: "1 token"
+    image = request(translator, model="vision", base=private)
+    docling_parser._write_provenance(
+        bundle,
+        pdf,
+        "cpu",
+        "auto",
+        None,
+        None,
+        settings=settings(image.base),
+        structure={"status": "complete"},
+        image=image,
+    )
+    to_epub._print_image_usage(image)
+    for text in (
+        bundle.work_file(EXTRACTION_JOB).read_text(),
+        bundle.manifest_path.read_text(),
+        capsys.readouterr().out,
+    ):
+        assert public in text and "sentinel" not in text
+
+    def reused(base):
+        return stages.already_prepared(bundle, pdf, "docling", None, settings(base))
+
+    assert reused(private)
+    assert not reused(private + "-other")
+    assert not reused(public)
+    # A bundle written with a plain URL before digests existed.
+    manifest = bundle.read_manifest()
+    del manifest["extraction"]["structure_base_sha256"]
+    bundle.write_manifest(manifest)
+    assert reused(public)
+    assert not reused(private)
+
+
 def test_from_manifest_reads_the_structure_back():
     luna = ExtractionSettings(structure="gpt-5.6-luna", structure_rev=REV)
     manifest = {"structure": "gpt-5.6-luna", "structure_rev": REV}

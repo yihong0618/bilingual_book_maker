@@ -26,6 +26,8 @@ import time
 from collections import deque
 from pathlib import Path
 
+from book_maker.redaction import public_address
+
 from .bundle import (
     EXTRACTION_JOB,
     one_based_pages,
@@ -602,7 +604,7 @@ class StructureRequest:
         self.verdict = None
 
     def where(self):
-        return self.base or "the run's endpoint"
+        return public_address(self.base) or "the run's endpoint"
 
 
 class _Answer(dict):
@@ -656,7 +658,7 @@ def _structure_ask(choice, options=None, *, translator=None):
         choice.model,
         prefer=("schema",),
         source=choice.source,
-        base=choice.api_base or None,
+        base=public_address(choice.api_base) or None,
         separate=True,
     )
     schema_backend = classifier.backend("schema")
@@ -1462,9 +1464,7 @@ def _write_provenance(
     # The structure model asked for (identity, read back by
     # `from_manifest`), and whether its pass ran; the pass's counts beside.
     roles = {
-        "structure": settings.structure,
-        "structure_rev": settings.structure_rev if settings.structure else None,
-        "structure_base": settings.structure_base if settings.structure else None,
+        **settings.structure_identity(),
         # Where the choice came from (cli, provider) and the endpoint's
         # answer to the probe image: provenance, not identity.
         "img_source": getattr(image, "source", None),
