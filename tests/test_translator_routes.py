@@ -5,17 +5,28 @@ translator: where the endpoint URL comes from, and that a comma-separated
 `--key` really rotates rather than being sent verbatim as one credential.
 """
 
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import httpx
 import pytest
+import requests
 from anthropic import AuthenticationError as AnthropicAuthError
 from anthropic import NotFoundError as AnthropicNotFound
 
 from book_maker.translator.caiyun_translator import Caiyun
 from book_maker.translator.claude_translator import Claude
 from book_maker.translator.custom_api_translator import CustomAPI
+
+
+def _reply(body, status=200):
+    """A real `requests.Response`: the routes read its status and its body."""
+    response = requests.Response()
+    response.status_code = status
+    response._content = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    response.encoding = "utf-8"
+    return response
 
 
 class TestCustomAPIEndpoint:
@@ -28,7 +39,7 @@ class TestCustomAPIEndpoint:
             patch("book_maker.translator.custom_api_translator.requests.post") as post,
             patch("book_maker.translator.custom_api_translator.time.sleep"),
         ):
-            post.return_value = SimpleNamespace(text='{"data": "訳"}')
+            post.return_value = _reply({"data": "訳"})
             assert translator.translate("text") == "訳"
 
         assert post.call_args.kwargs["url"] == "https://host/translate"
@@ -50,7 +61,7 @@ class TestCustomAPIEndpoint:
             patch("book_maker.translator.custom_api_translator.requests.post") as post,
             patch("book_maker.translator.custom_api_translator.time.sleep"),
         ):
-            post.return_value = SimpleNamespace(text='{"data": "訳"}')
+            post.return_value = _reply({"data": "訳"})
             translator.translate("text")
 
         assert json.loads(post.call_args.kwargs["data"])["source_lang"] == "English"
@@ -154,7 +165,7 @@ class TestKeyRotation:
         translator.headers["x-authorization"] = "token stale"
 
         with patch("book_maker.translator.caiyun_translator.requests.request") as req:
-            req.return_value = SimpleNamespace(json=lambda: {"target": ["translated"]})
+            req.return_value = _reply({"target": "translated"})
             translator.translate("text")
 
         # the header the request actually carried, not just the final state

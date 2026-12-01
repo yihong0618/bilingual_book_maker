@@ -1,10 +1,13 @@
 import json
-import time
 
 import requests
-from rich import print
 
+from ..request_retry import patient_retry, raise_if_refused
 from .base_translator import Base, NO_PROMPT_SECTIONS
+
+# (connect, read), in seconds. `requests` waits for ever by default, and a
+# connection that stops answering must end its attempt so the next can start.
+TIMEOUT = (10, 60)
 
 
 class Caiyun(Base):
@@ -14,6 +17,10 @@ class Caiyun(Base):
 
     # Handed text and nothing else: --prompt has no slot here.
     PROMPT_SECTION_SLOTS = NO_PROMPT_SECTIONS
+
+    # `translate` waits out its own failures (`request_retry`), so no loader
+    # wraps it in a second wait.
+    owns_request_retries = True
 
     def __init__(self, key, language, **kwargs) -> None:
         super().__init__(key, language)
@@ -34,7 +41,14 @@ class Caiyun(Base):
     def rotate_key(self):
         self.headers["x-authorization"] = f"token {next(self.keys)}"
 
+    @patient_retry()
     def translate(self, text):
+        """Caiyun's translation of `text`; the shared policy owns every retry.
+
+        A reply without `target` — the service's rate-limit answer among
+        them — is asked again under the policy's waits; it used to get one
+        blind retry after 60 seconds.
+        """
         self.rotate_key()
         # for caiyun translate src issue #279
         text_list = text.splitlines()
@@ -53,21 +67,15 @@ class Caiyun(Base):
             self.api_url,
             data=json.dumps(payload),
             headers=self.headers,
+            timeout=TIMEOUT,
         )
-        try:
-            t_text = response.json()["target"]
-        except Exception as e:
-            print(str(e), response.text, "will sleep 60s for the time limit")
-            if "limit" in response.json()["message"]:
-                print("will sleep 60s for the time limit")
-            time.sleep(60)
-            response = requests.request(
-                "POST",
-                self.api_url,
-                data=json.dumps(payload),
-                headers=self.headers,
+        raise_if_refused("Caiyun", response.status_code, response.text)
+        response.raise_for_status()
+        t_text = response.json().get("target")
+        if not isinstance(t_text, str) or not t_text:
+            raise ValueError(
+                f"Caiyun's reply carries no translation: {response.text[:200]}"
             )
-            t_text = response.json()["target"]
 
         # for issue #279
         if num:

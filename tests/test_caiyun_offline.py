@@ -12,6 +12,7 @@ the request is the manual `live-smokes` job's question.
 import json
 
 import pytest
+import requests
 
 from book_maker import cli
 from book_maker.translator import caiyun_translator
@@ -53,13 +54,14 @@ EXPECTED_BOOK = "\n".join(
 )
 
 
-class Reply:
-    def __init__(self, body):
-        self._body = body
-        self.text = json.dumps(body, ensure_ascii=False)
-
-    def json(self):
-        return self._body
+def Reply(body, status=200):
+    """A real `requests.Response`: the route reads its status and its body."""
+    response = requests.Response()
+    response.status_code = status
+    response._content = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    response.encoding = "utf-8"
+    response.url = URL
+    return response
 
 
 @pytest.fixture
@@ -90,7 +92,8 @@ def service(monkeypatch):
         raise AssertionError(f"the translator waited {seconds}s to retry")
 
     monkeypatch.setattr(caiyun_translator.requests, "request", request)
-    monkeypatch.setattr(caiyun_translator.time, "sleep", no_wait)
+    # the shared retry policy waits through `time.sleep`
+    monkeypatch.setattr("time.sleep", no_wait)
     yield sent
     assert not script, f"requests never sent: {script}"
 

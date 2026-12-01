@@ -1,7 +1,14 @@
 from .base_translator import Base, NO_PROMPT_SECTIONS
+from ..request_retry import patient_retry, raise_if_refused
 import json
 import requests
 import time
+
+# (connect, read), in seconds. The endpoint is the user's own and may be a
+# model that takes minutes before its first byte; the read limit is the
+# LLM routes' 300 seconds, so a slow answer is not cut off and asked again
+# for ever.
+TIMEOUT = (10, 300)
 
 
 class CustomAPI(Base):
@@ -11,6 +18,10 @@ class CustomAPI(Base):
 
     # Handed text and nothing else: --prompt has no slot here.
     PROMPT_SECTION_SLOTS = NO_PROMPT_SECTIONS
+
+    # `translate` waits out its own failures (`request_retry`), so no loader
+    # wraps it in a second wait.
+    owns_request_retries = True
 
     def __init__(
         self, key, language, api_base=None, source_lang="auto", **kwargs
@@ -32,13 +43,25 @@ class CustomAPI(Base):
         pass
 
     def translate(self, text):
+        t_text = self._request(text)
+        time.sleep(5)
+        return t_text
+
+    @patient_retry()
+    def _request(self, text):
+        """One request for `text`; the shared policy decides about the next."""
         data = {
             "text": text,
             "source_lang": self.source_lang,
             "target_lang": self.language,
         }
         post_data = json.dumps(data)
-        r = requests.post(url=self.custom_api, data=post_data, timeout=10).text
-        t_text = json.loads(r)["data"]
-        time.sleep(5)
+        r = requests.post(url=self.custom_api, data=post_data, timeout=TIMEOUT)
+        raise_if_refused("customapi", r.status_code, r.text)
+        r.raise_for_status()
+        t_text = json.loads(r.text).get("data")
+        if not isinstance(t_text, str) or not t_text:
+            raise ValueError(
+                f"the endpoint's reply carries no translation: {r.text[:200]}"
+            )
         return t_text

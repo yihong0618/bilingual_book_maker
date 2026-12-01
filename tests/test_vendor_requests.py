@@ -1,16 +1,18 @@
 """The vendor translators' requests, measured at the HTTP boundary.
 
-Qwen, DeepL, DeepL free and Gemini each run their own client library for
-real; only the transport under it answers, from a script. Waits are
-recorded instead of slept. What is pinned is the contract: `translate`
-returns the provider's translation or raises — never the source, a marker,
-"None" or "" for a failed request — a transient failure is waited out and
-asked again for as long as it lasts, and a refusal stops the run at once.
+Qwen, DeepL, DeepL free, Gemini, Google, Caiyun, TranSmart and customapi
+each run their own client library for real; only the transport under it
+answers, from a script. Waits are recorded instead of slept. What is pinned
+is the contract: `translate` returns the provider's translation or raises —
+never the source, a marker, "None" or "" for a failed request — a transient
+failure is waited out and asked again for as long as it lasts, and a
+refusal stops the run at once.
 """
 
 import json
 from http import HTTPStatus
 from types import SimpleNamespace
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -22,21 +24,27 @@ from book_maker.loader.epub_loader import EPUBBookLoader
 from book_maker.loader.helper import translate_list_or_singles
 from book_maker.loader.txt_loader import TXTBookLoader
 from book_maker.request_retry import RequestRefused
+from book_maker.translator import caiyun_translator, custom_api_translator
 from book_maker.translator import deepl_free_translator, deepl_translator
 from book_maker.translator import qwen_translator
 from book_maker.translator.base_translator import BatchMismatch
+from book_maker.translator.caiyun_translator import Caiyun
+from book_maker.translator.custom_api_translator import CustomAPI
 from book_maker.translator.deepl_free_translator import DeepLFree
 from book_maker.translator.deepl_translator import DeepL
 from book_maker.translator.gemini_translator import Gemini
+from book_maker.translator.google_translator import Google
 from book_maker.translator.qwen_translator import QwenTranslator
+from book_maker.translator.tencent_transmart_translator import TencentTranSmart
 from book_maker.vendor import deeplx
 
 # Long enough for the run to register it as a secret, so an endpoint that
 # echoes it back is what is being tested.
 KEY = "vendor-test-key-5f3a9c"
 
-# More failures than any of the four used to tolerate: Qwen gave up after
-# 6 attempts, Gemini after 7, DeepL after 2 and DeepL free after 1.
+# More failures than any route used to tolerate: Qwen gave up after 6
+# attempts, Gemini after 7, Google after 4, DeepL and Caiyun after 2, DeepL
+# free, TranSmart and customapi after 1.
 WEATHER = [
     ("status", 429),
     ("status", 503),
@@ -268,6 +276,72 @@ def install_deepl_free(monkeypatch, wire):
     )
 
 
+def install_google(monkeypatch, wire):
+    def post(self, url, data=None, headers=None, timeout=None, **kwargs):
+        return _requests_answer(
+            wire.take(unquote(data[len("q=") :]), timeout),
+            lambda text: {"sentences": [{"trans": text}]},
+            keyed=False,
+        )
+
+    monkeypatch.setattr(requests.Session, "post", post)
+
+
+def install_caiyun(monkeypatch, wire):
+    def request(method, url, data=None, headers=None, timeout=None, **kwargs):
+        return _requests_answer(
+            wire.take(json.loads(data)["source"], timeout),
+            lambda text: {"target": text},
+            keyed=True,
+        )
+
+    monkeypatch.setattr(caiyun_translator.requests, "request", request)
+
+
+def install_tencent(monkeypatch, wire, analysis=None):
+    """The translation request answers from `wire`; the analysis request
+    before it from `analysis`, or always well when there is none."""
+
+    def post(self, url, **kwargs):
+        body, timeout = kwargs["json"], kwargs.get("timeout")
+        if body["header"]["fn"] == "text_analysis":
+            if analysis is None:
+                wire.timeouts.append(timeout)
+                step = ok(None)
+            else:
+                step = analysis.take(body["text"], timeout)
+            return _requests_answer(
+                step,
+                lambda _: {
+                    "sentence_list": [{"tgt_str": body["text"]}],
+                    "language": "en",
+                },
+                keyed=False,
+            )
+        return _requests_answer(
+            wire.take("".join(body["source"]["text_list"]), timeout),
+            lambda text: {"auto_translation": [text]},
+            keyed=False,
+        )
+
+    monkeypatch.setattr(requests.Session, "post", post)
+
+
+def install_customapi(monkeypatch, wire):
+    def post(url=None, data=None, timeout=None, **kwargs):
+        return _requests_answer(
+            wire.take(json.loads(data)["text"], timeout),
+            lambda text: {"data": text},
+            keyed=False,
+        )
+
+    monkeypatch.setattr(custom_api_translator.requests, "post", post)
+    # the route's own pause between paragraphs, which is not a retry wait
+    monkeypatch.setattr(
+        custom_api_translator, "time", SimpleNamespace(sleep=lambda _: None)
+    )
+
+
 # --------------------------------------------------------------- the vendors
 
 
@@ -294,6 +368,29 @@ def build_deepl_free(monkeypatch, wire, **kwargs):
     return DeepLFree("", "Chinese")
 
 
+def build_google(monkeypatch, wire, **kwargs):
+    install_google(monkeypatch, wire)
+    return Google("", "Chinese")
+
+
+def build_caiyun(monkeypatch, wire, **kwargs):
+    install_caiyun(monkeypatch, wire)
+    return Caiyun(KEY, "Chinese")
+
+
+def build_tencent(monkeypatch, wire, **kwargs):
+    install_tencent(monkeypatch, wire)
+    return TencentTranSmart("", "Chinese")
+
+
+CUSTOM_API = "https://custom.test/translate"
+
+
+def build_customapi(monkeypatch, wire, **kwargs):
+    install_customapi(monkeypatch, wire)
+    return CustomAPI("", "Chinese", api_base=CUSTOM_API)
+
+
 VENDORS = {
     "qwen": SimpleNamespace(
         build=build_qwen,
@@ -318,6 +415,30 @@ VENDORS = {
         build=build_deepl_free,
         install=install_deepl_free,
         argv=["--api_format", "deeplfree"],
+        env=None,
+    ),
+    "google": SimpleNamespace(
+        build=build_google,
+        install=install_google,
+        argv=["--api_format", "google"],
+        env=None,
+    ),
+    "caiyun": SimpleNamespace(
+        build=build_caiyun,
+        install=install_caiyun,
+        argv=["--api_format", "caiyun"],
+        env="BBM_CAIYUN_API_KEY",
+    ),
+    "tencent": SimpleNamespace(
+        build=build_tencent,
+        install=install_tencent,
+        argv=["--api_format", "tencent"],
+        env=None,
+    ),
+    "customapi": SimpleNamespace(
+        build=build_customapi,
+        install=install_customapi,
+        argv=["--api_format", "customapi", "--api_base", CUSTOM_API],
         env=None,
     ),
 }
@@ -766,3 +887,33 @@ def test_a_single_reply_with_text_is_kept_whatever_stopped_it(monkeypatch, waits
     model = build_gemini(monkeypatch, wire)
     assert model.translate("A paragraph.") == "部分译文"
     assert len(wire.sent) == 1
+
+
+# ------------------------------------------- TranSmart's analysis request
+
+
+def test_a_failed_transmart_analysis_is_waited_out(monkeypatch, caplog, waits):
+    # it used to hand the bare text back, which `translate` could not unpack
+    analysis = Wire([("status", 503), ("drop", None), ok(None)])
+    wire = Wire([ok("译文。")])
+    install_tencent(monkeypatch, wire, analysis)
+
+    assert TencentTranSmart("", "Chinese").translate("A paragraph.") == "译文。"
+
+    assert len(analysis.sent) == 3 and len(wire.sent) == 1
+    assert [wait for wait in waits if wait] == [1, 2]
+    assert len(retry_lines(caplog)) == 2
+    timeouts = analysis.timeouts + wire.timeouts
+    assert all(a_finite_timeout(timeout) for timeout in timeouts)
+
+
+def test_a_refused_transmart_analysis_stops(monkeypatch, waits):
+    analysis = Wire([("status", 403)])
+    wire = Wire([])
+    install_tencent(monkeypatch, wire, analysis)
+
+    with pytest.raises(RequestRefused, match="HTTP 403"):
+        TencentTranSmart("", "Chinese").translate("A paragraph.")
+
+    assert len(analysis.sent) == 1 and wire.sent == []
+    assert [wait for wait in waits if wait] == []
