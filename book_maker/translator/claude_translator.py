@@ -10,8 +10,8 @@ from anthropic import (
     UnprocessableEntityError,
 )
 
+from . import reasoning
 from .base_translator import BUILTIN_PROMPT, Base, resolve_prompt
-from .reasoning import ANTHROPIC_NO_THINKING
 from ..config import config
 from ..session_context import (
     SEED_MAX_TOKENS,
@@ -279,17 +279,54 @@ class Claude(Base):
         """
         return self.session is None
 
-    def request_extra_body(self, model=None):
-        """See `Base.request_extra_body`.
+    # ---- --no-thinking ----------------------------------------------------
 
-        One spelling, no negotiation: `thinking` is part of the anthropic
-        wire format itself rather than a vendor extension, so every endpoint
-        that speaks the format takes the field and there is nothing to learn
-        by being refused. `--extra_body` still wins the merge.
+    def _no_thinking_control(self, model=None):
+        """The `thinking` value `--no-thinking` sends to this model now, or {}.
+
+        `thinking` is part of the anthropic wire format, so every endpoint
+        that speaks it knows the field, but not every model takes the same
+        value: the endpoint is asked over `reasoning.ANTHROPIC_CONTROLS`.
+        Empty when the flag is off, when the ladder has run out for this
+        endpoint and model (the run was told once), and when `--extra_body`
+        sets `thinking` itself: the operator said what to send, and it is
+        sent as written and never stepped.
         """
-        if not self.no_thinking:
-            return self.extra_body or None
-        return {**ANTHROPIC_NO_THINKING, **self.extra_body}
+        if not self.no_thinking or reasoning.ANTHROPIC_NO_THINKING_FIELDS & set(
+            self.extra_body
+        ):
+            return {}
+        return reasoning.ANTHROPIC_CONTROLS.control(self.api_url, model or self.model)
+
+    def _extra_body_with(self, control):
+        """The request's `extra_body` around `control`; `--extra_body` wins."""
+        return {**control, **self.extra_body} or None
+
+    def request_extra_body(self, model=None):
+        """See `Base.request_extra_body`."""
+        return self._extra_body_with(self._no_thinking_control(model))
+
+    def _negotiating(self, send, model=None):
+        """`send(extra_body)`, sent again at once when the `thinking` is refused.
+
+        A refusal of the control is an answer, not weather: the same request
+        goes straight back with the next value, with no wait and no retry
+        line, and the patient retry never sees it (to which a 400 is final).
+        Anything else — a refused history, a token limit, another parameter,
+        a model that does not exist — propagates exactly as before, and so
+        does every error when no control was sent. `send` gets a fresh body
+        each time round; it must not build its own.
+        """
+        model = model or self.model
+        while True:
+            control = self._no_thinking_control(model)
+            try:
+                return send(self._extra_body_with(control))
+            except (BadRequestError, UnprocessableEntityError) as error:
+                if not control or not reasoning.ANTHROPIC_CONTROLS.rejected(
+                    self.api_url, model, error, sent=control
+                ):
+                    raise
 
     def set_request_extras(self, extra_body=None, extra_headers=None):
         """See `Base.set_request_extras`. Headers ride on the client."""
@@ -479,23 +516,26 @@ class Claude(Base):
             {"role": "user", "content": prompt},
         ]
         try:
-            r = self.client.messages.create(
-                # Layer (b) of the seed bound: this route's native cap, and
-                # unlike the openai one it is a required field, so there is no
-                # spelling to discover and nothing to fall back to. It was
-                # 4096 — an order of magnitude above what a handoff report
-                # measures — which bounded nothing the seed cares about.
-                max_tokens=SEED_MAX_TOKENS,
-                messages=messages,
-                # The same system message every other request on this route
-                # sends, `--source_lang` note included: the compact turn
-                # used the raw attribute and so ran under different standing
-                # instructions than the window it was condensing.
-                system=self.standing_instructions(),
-                temperature=self.temperature,
-                model=self.model,
-                extra_body=self.request_extra_body(),
-                **self._cache_kwargs(),
+            r = self._negotiating(
+                lambda extra_body: self.client.messages.create(
+                    # Layer (b) of the seed bound: this route's native cap,
+                    # and unlike the openai one it is a required field, so
+                    # there is no spelling to discover and nothing to fall
+                    # back to. It was 4096 — an order of magnitude above what
+                    # a handoff report measures — which bounded nothing the
+                    # seed cares about.
+                    max_tokens=SEED_MAX_TOKENS,
+                    messages=messages,
+                    # The same system message every other request on this
+                    # route sends, `--source_lang` note included: the compact
+                    # turn used the raw attribute and so ran under different
+                    # standing instructions than the window it was condensing.
+                    system=self.standing_instructions(),
+                    temperature=self.temperature,
+                    model=self.model,
+                    extra_body=extra_body,
+                    **self._cache_kwargs(),
+                )
             )
             self._note_usage(r)
             report_text = _text_blocks(r)
@@ -555,12 +595,16 @@ class Claude(Base):
         Deliberately outside the translation flow: no context pairs, no
         prompt template, no saved history.
         """
+        model = model or self.model
         try:
-            r = self.client.messages.create(
-                max_tokens=4096,
-                model=model or self.model,
-                messages=[{"role": "user", "content": prompt}],
-                extra_body=self.request_extra_body(),
+            r = self._negotiating(
+                lambda extra_body: self.client.messages.create(
+                    max_tokens=4096,
+                    model=model,
+                    messages=[{"role": "user", "content": prompt}],
+                    extra_body=extra_body,
+                ),
+                model,
             )
         except (BadRequestError, UnprocessableEntityError) as e:
             self.warn_if_extras_refused(e)
@@ -629,8 +673,14 @@ class Claude(Base):
             self.batch_queue.collect(params)
             return text
 
+        # `--no-thinking` is negotiated here, request by request, live or
+        # replayed: a body rebuilt with the next `thinking` value is a new
+        # request to the batch store too, so it goes live unless the store
+        # holds an answer for exactly that body.
         try:
-            r, replayed = self._create(**params)
+            r, replayed = self._negotiating(
+                lambda extra_body: self._create(**dict(params, extra_body=extra_body))
+            )
         except APIStatusError as e:
             self._explain_wrong_shape(e)
         if not replayed:

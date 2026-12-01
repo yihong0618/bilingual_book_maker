@@ -20,6 +20,7 @@ from anthropic.types import Message
 
 from book_maker.cli import attach_message_batches, message_batch_state_path
 from book_maker.loader.md_loader import MarkdownBookLoader
+from book_maker.translator import reasoning
 from book_maker.translator.base_translator import BATCH_DELIMITER
 from book_maker.translator.claude_batch import (
     PARALLEL_SET_ASIDE,
@@ -398,3 +399,90 @@ def test_parallel_workers_do_not_replay_the_batch_concurrently(
     assert len(fake.created) == 1 and fake.live == []
     out = " ".join(capsys.readouterr().out.split())
     assert " ".join(PARALLEL_SET_ASIDE.split()) in out
+
+
+class RefusesThinkingDisabled(FakeAnthropic):
+    """A model that turns thinking off only with `between_tools`.
+
+    It refuses `thinking: {"type": "disabled"}` in the batch (the item comes
+    back errored) and live (a 400), in the words api.anthropic.com uses.
+    """
+
+    REFUSAL = (
+        'To turn thinking off on this model, send "thinking": {"type": '
+        '"between_tools"} instead of {"type": "disabled"}.'
+    )
+
+    @staticmethod
+    def _refused(body):
+        return (body.get("thinking") or {}).get("type") == "disabled"
+
+    def _error_body(self):
+        return {
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": self.REFUSAL},
+        }
+
+    def _create(self, **params):
+        self.live.append(params)
+        if self._refused(params.get("extra_body") or {}):
+            raise BadRequestError(
+                "Error code: 400",
+                response=httpx.Response(
+                    400,
+                    request=httpx.Request(
+                        "POST", "https://api.anthropic.com/v1/messages"
+                    ),
+                ),
+                body=self._error_body(),
+            )
+        return self.answer(params)
+
+    def _results(self, batch_id):
+        entries = []
+        for request in self.batches_store[batch_id]:
+            if self._refused(request["params"]):
+                error = self._error_body()
+                result = SimpleNamespace(
+                    type="errored",
+                    error=SimpleNamespace(model_dump=lambda mode, e=error: e),
+                )
+            else:
+                result = SimpleNamespace(
+                    type="succeeded", message=self.answer(request["params"])
+                )
+            entries.append(
+                SimpleNamespace(custom_id=request["custom_id"], result=result)
+            )
+        return iter(entries)
+
+
+def test_no_thinking_refused_in_the_batch_is_negotiated_when_sent_live(
+    tmp_path, monkeypatch
+):
+    """`--no-thinking` with `--batch-api` on a model that refuses `disabled`.
+
+    The batch is built before anything is known, so it asks with the first
+    rung and every item comes back errored. The replay sends each live: the
+    first refusal moves the ladder and that request goes again with
+    `between_tools`; every later one is built with it.
+    """
+    monkeypatch.setattr(reasoning, "ANTHROPIC_CONTROLS", reasoning.anthropic_controls())
+    fake = RefusesThinkingDisabled()
+    loader = make_loader(tmp_path, fake)
+    loader.translate_model.no_thinking = True
+    loader.make_bilingual_book()
+
+    assert len(fake.created) == 1
+    assert all(
+        request["params"]["thinking"] == {"type": "disabled"}
+        for request in fake.created[0]
+    )
+    live = [(params["extra_body"] or {}).get("thinking") for params in fake.live]
+    assert live[0] == {"type": "disabled"}
+    assert live[1:] and all(t == {"type": "between_tools"} for t in live[1:])
+    # one live request per batch item, plus the one refusal
+    assert len(live) == len(fake.created[0]) + 1
+    book = output(tmp_path)
+    for paragraph in PARAGRAPHS:
+        assert f"ZH<{paragraph}>" in book
