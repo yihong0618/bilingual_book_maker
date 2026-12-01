@@ -10,7 +10,12 @@ from google.genai import types, errors
 from rich import print
 
 from .base_translator import BUILTIN_PROMPT, Base, BatchMismatch, resolve_prompt
-from ..request_retry import is_refusal, raise_if_refused, request_attempts
+from ..request_retry import (
+    RequestRefused,
+    is_refusal,
+    raise_if_refused,
+    request_attempts,
+)
 from ..structured import RungRejected, extract_json_object, unwrap_schema_echo
 
 # Each attempt's limit, in milliseconds (the SDK's unit). The SDK sets none,
@@ -54,6 +59,56 @@ def _finish_reason(response):
     """The first candidate's finish reason, or None when there is none."""
     candidates = getattr(response, "candidates", None) or []
     return getattr(candidates[0], "finish_reason", None) if candidates else None
+
+
+# The finish reasons by which the provider says it blocked a reply, from the
+# SDK's `FinishReason`. Not LANGUAGE (a language the model does not
+# support), not OTHER: neither says the content was refused.
+BLOCK_FINISH_REASONS = frozenset(
+    {
+        types.FinishReason.SAFETY,
+        types.FinishReason.RECITATION,
+        types.FinishReason.BLOCKLIST,
+        types.FinishReason.PROHIBITED_CONTENT,
+        types.FinishReason.SPII,
+        types.FinishReason.IMAGE_SAFETY,
+        types.FinishReason.IMAGE_PROHIBITED_CONTENT,
+        types.FinishReason.IMAGE_RECITATION,
+    }
+)
+
+
+def _reason_name(reason):
+    """`SAFETY`, not `FinishReason.SAFETY`."""
+    return getattr(reason, "value", reason)
+
+
+def _block_reason(response):
+    """Why the provider blocked this reply, or None when it did not.
+
+    A prompt it refused outright (`prompt_feedback.block_reason`, any value
+    but unspecified), or a candidate stopped for a `BLOCK_FINISH_REASONS`.
+    """
+    feedback = getattr(response, "prompt_feedback", None)
+    blocked = getattr(feedback, "block_reason", None)
+    if blocked and blocked != types.BlockedReason.BLOCKED_REASON_UNSPECIFIED:
+        return _reason_name(blocked)
+    finish = _finish_reason(response)
+    if finish in BLOCK_FINISH_REASONS:
+        return _reason_name(finish)
+    return None
+
+
+class _Blocked(Exception):
+    """A reply without text that the provider blocked: an answer, not weather.
+
+    `model` is the model that blocked it, filled in by the attempt.
+    """
+
+    def __init__(self, reason):
+        super().__init__(f"the reply was blocked (finish reason: {reason})")
+        self.reason = reason
+        self.model = None
 
 
 generation_config = types.GenerateContentConfig(
@@ -279,41 +334,92 @@ class Gemini(Base):
         survive the key or model the failure rotated to. The full history
         is the snapshot: a chat built from it derives the curated one the
         SDK sends, as the original did.
+
+        A reply the provider blocked is not weather either: the message
+        moves at once to the next configured model that has not blocked it,
+        and is refused when none is left. The count is this message's; the
+        next one may use every model again.
         """
         history = list(self.convo.get_history())
-        for attempt in request_attempts(unless=(BatchMismatch,)):
-            with attempt:
-                try:
-                    response = self.convo.send_message(message, config=config)
-                    self._note_usage(response)
-                    result = read(response)
-                except BaseException as error:
-                    self._undo_attempt(error, history)
-                    raise
+        blocked = set()
+        while True:
+            try:
+                result = self._attempts(message, read, config, history, blocked)
+                break
+            except _Blocked as block:
+                self._move_past_block(block, blocked, history)
         self._manage_conversation_history()
         time.sleep(self.interval)
         return result
 
-    def _undo_attempt(self, error, history):
+    def _attempts(self, message, read, config, history, blocked):
+        """`read(reply)` from one model, transient failures waited out."""
+        for attempt in request_attempts(unless=(BatchMismatch, _Blocked)):
+            with attempt:
+                model = self.model
+                try:
+                    response = self.convo.send_message(message, config=config)
+                    self._note_usage(response)
+                    return read(response)
+                except BaseException as error:
+                    if isinstance(error, _Blocked):
+                        error.model = model
+                    self._undo_attempt(error, history, blocked)
+                    raise
+
+    def _move_past_block(self, block, blocked, history):
+        """The next model that has not blocked this message, or the refusal."""
+        blocked.add(block.model)
+        following = self._next_model(blocked)
+        if following is None:
+            raise RequestRefused(
+                f"Gemini blocked this text on every configured model "
+                f"(finish reason: {block.reason})"
+            ) from None
+        print(
+            f"[yellow]ℹ {block.model} blocked this text (finish reason: "
+            f"{block.reason}); asking {following}[/yellow]"
+        )
+        self.model = following
+        self.create_convo(history)
+
+    def _next_model(self, avoid):
+        """The configured model after the current one not in `avoid`, or None.
+
+        Chosen from the configured names and the current model, not from
+        the shared `model_list` cycle, which a parallel worker or a rotation
+        may have moved: that could lead back to a model that blocked this
+        message.
+        """
+        names = list(getattr(self, "_configured_model_names", None) or (self.model,))
+        start = names.index(self.model) + 1 if self.model in names else 0
+        for name in names[start:] + names[:start]:
+            if name not in avoid:
+                return name
+        return None
+
+    def _undo_attempt(self, error, history, blocked=frozenset()):
         """Rotate past a failed attempt and restore the chat to `history`.
 
         A refusal (a 4xx that is not weather) is raised as `RequestRefused`
         and rotates nothing: the run stops on it. Any other API or transport
-        failure moves to the next key, or for an answer the endpoint blocked
-        to the next model, as this route always has. A reply that could not
-        be used, and an interrupt, keep both.
+        failure moves to the next key, or for an API error that says blocked
+        or stop to the next model, as this route always has — never to one
+        in `blocked`, the models that blocked this message. A reply that
+        could not be used, a blocked reply (its caller picks the model), and
+        an interrupt keep both.
         """
         refused = isinstance(error, errors.ClientError) and is_refusal(error.code)
         if (
             isinstance(error, Exception)
-            and not isinstance(error, (ValueError, BatchMismatch))
+            and not isinstance(error, (ValueError, BatchMismatch, _Blocked))
             and not refused
         ):
             message = str(error).lower()
             if isinstance(error, errors.APIError) and (
                 "blocked" in message or "stop" in message
             ):
-                self.rotate_model()
+                self.model = self._next_model(blocked | {self.model}) or self.model
             else:
                 self.rotate_key()
         self.create_convo(history)
@@ -321,14 +427,22 @@ class Gemini(Base):
             raise_if_refused("Gemini", error.code, f"{error.status}: {error.message}")
 
     def _read_translation(self, response):
-        """The reply's translation, or ValueError for a reply without one."""
+        """The reply's translation, or why there is none.
+
+        A reply without text that the provider blocked is `_Blocked`; any
+        other reply without text is ValueError, asked again. A reply with
+        text is kept whatever its finish reason, as before.
+        """
         t_text = self._extract_translation_text(response.text or "")
-        if not t_text:
-            raise ValueError(
-                f"Gemini answered with no text (finish reason: "
-                f"{_finish_reason(response)})"
-            )
-        return t_text
+        if t_text:
+            return t_text
+        reason = _block_reason(response)
+        if reason:
+            raise _Blocked(reason)
+        raise ValueError(
+            f"Gemini answered with no text (finish reason: "
+            f"{_reason_name(_finish_reason(response))})"
+        )
 
     def translate(self, text: str) -> str:
         """Gemini's translation of `text`, or the error that stopped it."""
@@ -460,8 +574,14 @@ class Gemini(Base):
         Checked before the reply is accepted, so a misaligned one never
         joins the chat. A reply cut off by the output limit is a batch too
         big for one answer: `BatchMismatch`, so the loader divides it,
-        because asking the same batch again would be cut off again.
+        because asking the same batch again would be cut off again. A
+        blocked reply is one too, with or without text (a block cuts the
+        JSON): divided, the blocked paragraph ends up alone, where the
+        single request's rule for blocks decides.
         """
+        reason = _block_reason(response)
+        if reason:
+            raise BatchMismatch(f"the reply was blocked (finish reason: {reason})")
         if _finish_reason(response) == types.FinishReason.MAX_TOKENS:
             raise BatchMismatch("the reply was cut off by the output token limit")
         translated = self._parse_batch_response(response.text or "", len(texts))

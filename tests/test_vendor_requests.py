@@ -111,6 +111,24 @@ def gemini_reply(text, finish="STOP"):
     )
 
 
+def gemini_blocked(finish="SAFETY", text=None):
+    """A 200 the provider stopped for `finish`, with no text unless given."""
+    candidate = {"finishReason": finish, "index": 0}
+    if text is not None:
+        candidate["content"] = {"role": "model", "parts": [{"text": text}]}
+    return httpx.Response(200, json={"candidates": [candidate]})
+
+
+def gemini_prompt_blocked(reason="PROHIBITED_CONTENT"):
+    """A 200 refusing the prompt itself: no candidate at all."""
+    return httpx.Response(200, json={"promptFeedback": {"blockReason": reason}})
+
+
+def gemini_model(request):
+    """The model a request was sent to, from `…/models/<model>:generateContent`."""
+    return request.url.path.rsplit("/", 1)[-1].split(":")[0]
+
+
 def gemini_error(code, message="try later"):
     status = HTTPStatus(code).name
     return httpx.Response(
@@ -258,10 +276,10 @@ def build_qwen(monkeypatch, wire, **kwargs):
     return QwenTranslator(KEY, "Chinese", request_interval=0, **kwargs)
 
 
-def build_gemini(monkeypatch, wire, **kwargs):
-    install_gemini(monkeypatch, wire)
+def build_gemini(monkeypatch, wire, models=("gemini-test",), seen=None, **kwargs):
+    install_gemini(monkeypatch, wire, seen)
     model = Gemini(KEY, "Chinese", **kwargs)
-    model.set_model_list(["gemini-test"])
+    model.set_model_list(list(models))
     model.set_interval(0)
     return model
 
@@ -593,3 +611,158 @@ def test_gemini_asks_with_a_timeout_and_no_sdk_retry(monkeypatch, waits):
     # one HTTP request per attempt: the SDK added none of its own
     assert len(wire.sent) == 2
     assert all(timeout["read"] == 300 for timeout in wire.timeouts)
+
+
+# ------------------------------------- gemini: a blocked reply is an answer
+
+
+def chat_turns(model):
+    return [
+        "".join(part.text or "" for part in turn.parts or [])
+        for turn in model.convo.get_history()
+    ]
+
+
+def test_a_block_on_the_only_model_is_refused_at_once(monkeypatch, waits):
+    wire = Wire([ok("Zero"), ("response", gemini_blocked("SAFETY"))])
+    model = build_gemini(monkeypatch, wire, context_flag=True)
+    model.translate("zero")
+    before = chat_turns(model)
+
+    with pytest.raises(RequestRefused) as refused:
+        model.translate("A paragraph.")
+
+    assert str(refused.value) == (
+        "Gemini blocked this text on every configured model " "(finish reason: SAFETY)"
+    )
+    assert len(wire.sent) == 2
+    assert [wait for wait in waits if wait] == []
+    assert chat_turns(model) == before
+
+
+def test_a_block_moves_to_the_next_model_at_once(monkeypatch, waits, capsys):
+    seen = []
+    wire = Wire([("response", gemini_blocked("RECITATION")), ok("译文。")])
+    model = build_gemini(monkeypatch, wire, models=("gemini-a", "gemini-b"), seen=seen)
+
+    assert model.translate("A paragraph.") == "译文。"
+
+    assert [gemini_model(request) for request in seen] == ["gemini-a", "gemini-b"]
+    assert [wait for wait in waits if wait] == []
+    lines = [line for line in capsys.readouterr().out.splitlines() if "blocked" in line]
+    assert len(lines) == 1
+    assert "RECITATION" in lines[0] and "gemini-b" in lines[0]
+
+
+def test_a_text_every_model_blocks_is_refused(monkeypatch, waits):
+    seen = []
+    wire = Wire(
+        [
+            ("response", gemini_blocked("SAFETY")),
+            ("response", gemini_prompt_blocked("PROHIBITED_CONTENT")),
+        ]
+    )
+    model = build_gemini(monkeypatch, wire, models=("gemini-a", "gemini-b"), seen=seen)
+
+    with pytest.raises(RequestRefused) as refused:
+        model.translate("A paragraph.")
+
+    assert str(refused.value) == (
+        "Gemini blocked this text on every configured model "
+        "(finish reason: PROHIBITED_CONTENT)"
+    )
+    assert [gemini_model(request) for request in seen] == ["gemini-a", "gemini-b"]
+    assert [wait for wait in waits if wait] == []
+
+
+def test_the_next_paragraph_starts_with_every_model_again(monkeypatch, waits):
+    seen = []
+    wire = Wire(
+        [
+            ("response", gemini_blocked("SAFETY")),
+            ok("First"),
+            ("response", gemini_blocked("SPII")),
+            ok("Second"),
+        ]
+    )
+    model = build_gemini(monkeypatch, wire, models=("gemini-a", "gemini-b"), seen=seen)
+
+    assert model.translate("Alpha.") == "First"
+    # gemini-a blocked the first paragraph, not this one
+    assert model.translate("Omega.") == "Second"
+    assert [gemini_model(request) for request in seen] == [
+        "gemini-a",
+        "gemini-b",
+        "gemini-b",
+        "gemini-a",
+    ]
+
+
+def test_a_rotation_on_an_api_error_skips_a_model_that_blocked(monkeypatch, waits):
+    # the error's words ("blocked", "stop") move it to another model, as this
+    # route always has; the shared cycle would lead back to gemini-a, which
+    # has already blocked this message
+    seen = []
+    wire = Wire(
+        [
+            ("response", gemini_blocked("SAFETY")),
+            ("response", gemini_error(503, "upstream stopped: blocked by load")),
+            ok("译文。"),
+        ]
+    )
+    model = build_gemini(monkeypatch, wire, models=("gemini-a", "gemini-b"), seen=seen)
+
+    assert model.translate("A paragraph.") == "译文。"
+    assert [gemini_model(request) for request in seen] == [
+        "gemini-a",
+        "gemini-b",
+        "gemini-b",
+    ]
+    assert [wait for wait in waits if wait] == [1]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        gemini_blocked("SAFETY"),
+        gemini_blocked("SAFETY", text='{"translated_paragraphs": ["A"'),
+        gemini_prompt_blocked("BLOCKLIST"),
+    ],
+    ids=["no text", "cut by the block", "prompt"],
+)
+def test_a_blocked_batch_is_divided_not_refused(monkeypatch, waits, reply):
+    wire = Wire([("response", reply), ok("A"), ok("B")])
+    model = build_gemini(monkeypatch, wire)
+    assert aligned(model)._translate_texts_aligned(["one", "two"]) == ["A", "B"]
+    assert len(wire.sent) == 3
+    assert [wait for wait in waits if wait] == []
+
+
+@pytest.mark.parametrize(
+    "reply,named",
+    [
+        (gemini_blocked("STOP"), "STOP"),
+        (gemini_blocked("MAX_TOKENS"), "MAX_TOKENS"),
+        (gemini_blocked("OTHER"), "OTHER"),
+        (gemini_blocked("LANGUAGE"), "LANGUAGE"),
+        (httpx.Response(200, json={"candidates": []}), "None"),
+        (gemini_prompt_blocked("BLOCKED_REASON_UNSPECIFIED"), "None"),
+    ],
+    ids=["stop", "max tokens", "other", "language", "none", "unspecified prompt"],
+)
+def test_an_empty_reply_that_is_not_a_block_is_asked_again(
+    monkeypatch, caplog, waits, reply, named
+):
+    wire = Wire([("response", reply), ok("译文。")])
+    model = build_gemini(monkeypatch, wire, models=("gemini-a", "gemini-b"))
+    assert model.translate("A paragraph.") == "译文。"
+    lines = retry_lines(caplog)
+    assert len(lines) == 1 and f"finish reason: {named}" in lines[0]
+    assert model.model == "gemini-a"
+
+
+def test_a_single_reply_with_text_is_kept_whatever_stopped_it(monkeypatch, waits):
+    wire = Wire([("response", gemini_blocked("SAFETY", text="部分译文"))])
+    model = build_gemini(monkeypatch, wire)
+    assert model.translate("A paragraph.") == "部分译文"
+    assert len(wire.sent) == 1
