@@ -13,11 +13,11 @@ What it changes, only next to Chinese text ("before" and "after" skip the
 emphasis delimiters `*` and `_`, so `**粗體**,` counts as after a Han
 character):
 
-* `,` after a Han character or a Chinese closing mark (`CLOSING_MARKS`), or
+* `,` after a Han character or a Chinese mark (`CLOSING_MARKS`, `STOPS`), or
   before a Han character (`Service Layer,而且`);
-* `:` `;` `!` `?` after a Han character or a Chinese closing mark -- only
-  after: `C:資料` can be a path;
-* `(` after a Han character or a Chinese closing mark, together with the
+* `:` `;` `!` `?` after a Han character or a Chinese mark -- only after:
+  `C:資料` can be a path;
+* `(` after a Han character or a Chinese mark (`。(註…)`), together with the
   `)` that closes it in the same block and table cell; a parenthesis whose
   match is not there stays as it is, and so does an inner pair that is not
   itself next to Chinese text. Marks are judged left to right, so the comma
@@ -62,6 +62,8 @@ FULL_CLOSE = "）"
 # A full-width mark that ends a Chinese phrase: a mark after one of these
 # belongs to the Chinese text too.
 CLOSING_MARKS = frozenset("）」』》】”’")
+# A full-width stop or pause: what follows it is still the Chinese text.
+STOPS = frozenset("，。：；！？、")
 EMPHASIS = frozenset("*_")
 
 # Han characters: the unified ideographs and their extensions, the
@@ -500,13 +502,13 @@ def _convert(text, protected, pairs):
 
 
 def _chinese_before(chars, protected, i):
-    """Whether the visible character before `i` is Han or a closing mark."""
+    """Whether the visible character before `i` is Han or a Chinese mark."""
     j = i - 1
     while j >= 0 and chars[j] in EMPHASIS and not protected[j]:
         j -= 1
     if j < 0 or protected[j]:
         return False
-    return chars[j] in CLOSING_MARKS or bool(HAN.match(chars[j]))
+    return chars[j] in CLOSING_MARKS or chars[j] in STOPS or bool(HAN.match(chars[j]))
 
 
 def _han_after(chars, protected, i):

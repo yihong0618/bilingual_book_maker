@@ -41,6 +41,10 @@ CHANGED = [
     ("真的?好!對;", "真的？好！對；"),
     ("「引文」:說明,「另一」,完", "「引文」：說明，「另一」，完"),
     ("（甲）(乙),好", "（甲）（乙），好"),
+    # after a full-width stop the text is still Chinese
+    ("完了。(見下文)然後", "完了。（見下文）然後"),
+    ("如下：(a)甲、(b)乙", "如下：（a）甲、（b）乙"),
+    ("真的！?", "真的！？"),
     # nested: an inner pair next to Chinese text is written too
     ("外(內(中文)外)後", "外（內（中文）外）後"),
     # ... an inner pair next to Latin text stays ASCII inside a written one
