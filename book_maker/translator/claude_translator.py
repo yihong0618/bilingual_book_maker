@@ -540,8 +540,9 @@ class Claude(Base):
         # allowance, because the current Claude models think by default (the
         # model decides per request how much) and the thinking counts against
         # this cap: seen live 261201, Haiku 5.5 answered a 200-token cap with
-        # a thinking block only, cut at max_tokens, and a Sonnet 5.5 run
-        # reported every handoff empty at SEED_MAX_TOKENS alone. The allowance
+        # a thinking block only, cut at max_tokens, and on a Sonnet 5.5 run
+        # about one handoff request in four came back empty at
+        # SEED_MAX_TOKENS alone, the others with a report. The allowance
         # is as safe to be generous with here as there: `seed_cap` truncates
         # the seed whatever arrives, so the headroom costs some output tokens
         # on one request per window and cannot make the seed bigger.
