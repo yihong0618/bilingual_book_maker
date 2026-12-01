@@ -3974,12 +3974,20 @@ class EPUBBookLoader(BaseBookLoader):
                 f"usable translation; they are sent live now[/yellow]"
             )
 
+    def _failure_keeps_progress(self):
+        # The accumulated_num guard is tag-mode-shaped: its positional
+        # slots are unreliable mid-batch. Plan-mode checkpoints are
+        # unit-keyed and only record finished units, so a batched plan
+        # run is exactly as resumable as an unbatched one.
+        return self.accumulated_num == 1 or self.plan_mode
+
     def _abort_book(self, message):
-        # Before planning (or with no new completed slots) an existing
-        # checkpoint is already the best recovery point. Do not replace it
-        # with an empty prefix from a failed run.
-        if len(self.p_to_save) > self._last_saved_progress or not os.path.exists(
-            self.bin_path
+        # Only completed slots past the last checkpoint are worth a save: a
+        # run that translated nothing creates no checkpoint, and the one it
+        # resumed from is never replaced by a shorter prefix.
+        if (
+            self._failure_keeps_progress()
+            and len(self.p_to_save) > self._last_saved_progress
         ):
             try:
                 self._save_progress()
@@ -4210,11 +4218,7 @@ class EPUBBookLoader(BaseBookLoader):
                 self.announce_saved_book(f"{name}_bilingual.epub")
         except KeyboardInterrupt as e:
             print(e)
-            # The accumulated_num guard is tag-mode-shaped: its positional
-            # slots are unreliable mid-batch. Plan-mode checkpoints are
-            # unit-keyed and only record finished units, so a batched plan
-            # run is exactly as resumable as an unbatched one.
-            if self.accumulated_num == 1 or self.plan_mode:
+            if self._failure_keeps_progress():
                 print("you can resume it next time")
                 try:
                     self._save_progress()

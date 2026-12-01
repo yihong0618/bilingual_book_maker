@@ -602,6 +602,76 @@ def test_fatal_translation_only_checkpoints_completed_work(
     assert resumed.p_to_save == ["<T>one</T>"]
 
 
+@pytest.mark.parametrize("existing", [False, True], ids=["fresh", "old-checkpoint"])
+@pytest.mark.parametrize("failure", ["exception", "flag", "write"])
+def test_failed_accumulated_tag_run_saves_no_progress(
+    tmp_path, monkeypatch, failure, existing
+):
+    # Tag-mode slots are positional and unreliable mid-batch, so a failed
+    # run with accumulated_num above 1 neither creates nor rewrites a
+    # checkpoint.
+    class Failing(RecordingModel):
+        def translate(self, text):
+            if failure == "exception":
+                raise RuntimeError("translator stopped")
+            if failure == "flag":
+                self._fatal_error_detected = True
+                return self.TRANSLATION_ERROR_MARKER
+            return super().translate(text)
+
+    checkpoint = tmp_path / ".book.temp.bin"
+    original = (Path(__file__).parent / "fixtures/epub-progress-v3.pickle").read_bytes()
+    if existing:
+        checkpoint.write_bytes(original)
+    loader, output = _make_loader(
+        tmp_path, monkeypatch, [("chapter.xhtml", ["one", "two"])], model=Failing
+    )
+    loader.quiet = True
+    loader.accumulated_num = 200
+    if failure == "write":
+
+        def fail_write(path, book, options):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(epub, "write_epub", fail_write)
+
+    with pytest.raises(SystemExit) as stopped:
+        loader.make_bilingual_book()
+
+    assert stopped.value.code == 1
+    assert not output.exists()
+    assert not output.with_name("book_bilingual_temp.epub").exists()
+    if existing:
+        assert checkpoint.read_bytes() == original
+    else:
+        assert not checkpoint.exists()
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["fresh", "resumed"])
+def test_fatal_flag_before_translation_leaves_the_checkpoint_alone(
+    tmp_path, monkeypatch, resume
+):
+    chapters = [("one.xhtml", ["one", "two"])]
+    _write_epub(tmp_path / "book.epub", chapters)
+    checkpoint = tmp_path / ".book.temp.bin"
+    original = (Path(__file__).parent / "fixtures/epub-progress-v3.pickle").read_bytes()
+    if resume:
+        checkpoint.write_bytes(original)
+    loader, output = _make_loader(tmp_path, monkeypatch, chapters, resume=resume)
+    loader.translate_model._fatal_error_detected = True
+
+    with pytest.raises(SystemExit) as stopped:
+        loader.make_bilingual_book()
+
+    assert stopped.value.code == 1
+    assert loader.translate_model.calls == []
+    assert not output.exists()
+    if resume:
+        assert checkpoint.read_bytes() == original
+    else:
+        assert not checkpoint.exists()
+
+
 def test_accumulated_sequential_run_writes_and_announces_once(
     tmp_path, monkeypatch, capsys
 ):
