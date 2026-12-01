@@ -12,6 +12,7 @@ from anthropic import (
 
 from . import reasoning
 from .base_translator import BUILTIN_PROMPT, Base, resolve_prompt
+from .capabilities import REASONING_ALLOWANCE_TOKENS
 from ..config import config
 from ..session_context import (
     SEED_MAX_TOKENS,
@@ -151,6 +152,24 @@ def _strip_outer_fence(text, source=None):
         return text
     body = body.strip()
     return body if body else text
+
+
+def _empty_handoff_reason(message, cap):
+    """Why a handoff reply carried no text, as the failure line says it.
+
+    A reply cut at `max_tokens` before its first text block spent the cap on
+    something else first (thinking, on the models that think by default),
+    and the line says so with the numbers; any other empty reply keeps the
+    general words.
+    """
+    if getattr(message, "stop_reason", None) != "max_tokens":
+        return "the endpoint returned an empty reply"
+    usage = getattr(message, "usage", None)
+    output = getattr(usage, "output_tokens", None) if usage is not None else None
+    return (
+        f"the reply was cut at max_tokens ({cap}) before any text, after "
+        f"{'?' if output is None else output} output tokens"
+    )
 
 
 def _reply_text(message):
@@ -515,16 +534,22 @@ class Claude(Base):
             *self.session.messages(),
             {"role": "user", "content": prompt},
         ]
+        # Layer (b) of the seed bound: this route's native cap, a required
+        # field, so there is no spelling to discover and nothing to fall back
+        # to. The report's own size plus the openai route's thinking
+        # allowance, because the current Claude models think by default (the
+        # model decides per request how much) and the thinking counts against
+        # this cap: seen live 261201, Haiku 5.5 answered a 200-token cap with
+        # a thinking block only, cut at max_tokens, and a Sonnet 5.5 run
+        # reported every handoff empty at SEED_MAX_TOKENS alone. The allowance
+        # is as safe to be generous with here as there: `seed_cap` truncates
+        # the seed whatever arrives, so the headroom costs some output tokens
+        # on one request per window and cannot make the seed bigger.
+        cap = SEED_MAX_TOKENS + REASONING_ALLOWANCE_TOKENS
         try:
             r = self._negotiating(
                 lambda extra_body: self.client.messages.create(
-                    # Layer (b) of the seed bound: this route's native cap,
-                    # and unlike the openai one it is a required field, so
-                    # there is no spelling to discover and nothing to fall
-                    # back to. It was 4096 — an order of magnitude above what
-                    # a handoff report measures — which bounded nothing the
-                    # seed cares about.
-                    max_tokens=SEED_MAX_TOKENS,
+                    max_tokens=cap,
                     messages=messages,
                     # The same system message every other request on this
                     # route sends, `--source_lang` note included: the compact
@@ -550,7 +575,7 @@ class Claude(Base):
             # accumulated context and buying nothing for it. Emptiness is the
             # only thing refused here (owner ruling 260913); a reply that is
             # merely poor is seeded, bounded by the cap.
-            self._compact_failed("the endpoint returned an empty reply", budget)
+            self._compact_failed(_empty_handoff_reason(r, cap), budget)
             return
         self._compact_failures = 0
 
