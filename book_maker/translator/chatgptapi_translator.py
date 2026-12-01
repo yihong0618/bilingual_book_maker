@@ -1530,12 +1530,9 @@ class ChatGPTAPI(Base):
                 self.context_translated_list.pop(0)
 
     def translate(self, text, needprint=True):
-        try:
-            t_text = self.get_translation(text)
-            return t_text
-        except Exception as e:
-            print(f"Translation failed after retries: {redact(e)}")
-            raise
+        # What it raises is the caller's to report: a refusal stops the run
+        # on its first answer, so no line here can say how it was reached.
+        return self.get_translation(text)
 
     def translate_list(self, text_list):
         """

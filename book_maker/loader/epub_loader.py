@@ -33,6 +33,7 @@ from tqdm import tqdm
 
 from book_maker import translation_metadata as tmeta
 from book_maker.redaction import redact
+from book_maker.request_retry import refused_by_provider
 from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
 from book_maker.session_context import handoff_path
 from book_maker.utils import (
@@ -2505,9 +2506,6 @@ class EPUBBookLoader(BaseBookLoader):
             )
             self._note_misalign_recovery()
             return self._divide_and_translate(texts, translator, units)
-        except Exception as e:
-            print(f"[bold red]Translation error: {str(e)}[/bold red]")
-            raise
         if len(result) == len(texts):
             evidence = self._marker_slot_mismatch(
                 texts, result, units
@@ -4217,6 +4215,13 @@ class EPUBBookLoader(BaseBookLoader):
                 # The message is the whole explanation — a traceback on top
                 # of it only buries what the reader needs.
                 print(f"[bold red]{escape(error_msg)}[/bold red]")
+            elif refused_by_provider(e):
+                # The endpoint's own reason for a rejected key, model or
+                # request, said once; nothing in our code explains it better.
+                _print_whole_line(
+                    "[bold red]The endpoint refused the request: "
+                    f"{escape(redact(error_msg))}[/bold red]"
+                )
             elif "Connection" in error_msg or "connection" in error_msg:
                 print(
                     "[bold red]Translation failed: Connection error - "

@@ -50,6 +50,16 @@ class RequestRefused(Exception):
     user_facing = True  # its message is the whole explanation: no traceback
 
 
+def refused_by_provider(error):
+    """Whether `error` is a provider's definitive no, raised by its SDK.
+
+    The classes `FATAL_ERROR_NAMES` lists: a rejected key, a model that does
+    not exist, a request the endpoint will not take. Their message is the
+    endpoint's own reason, so a caller prints it without a traceback.
+    """
+    return isinstance(error, Exception) and type(error).__name__ in FATAL_ERROR_NAMES
+
+
 def is_refusal(status):
     """Whether an HTTP status is the provider's last word, not weather."""
     return 400 <= status < 500 and status not in TRANSIENT_CLIENT_STATUSES

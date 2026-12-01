@@ -716,7 +716,16 @@ class UserFacingError(Exception):
     user_facing = True
 
 
-@pytest.mark.parametrize("kind", ["unexpected", "user-facing", "connection"])
+class AuthenticationError(Exception):
+    """Named as the provider SDKs name a rejected key."""
+
+
+SDK_REFUSAL = "Error code: 401 - {'error': {'message': 'Invalid or missing API key.'}}"
+
+
+@pytest.mark.parametrize(
+    "kind", ["unexpected", "user-facing", "connection", "provider-refusal"]
+)
 def test_a_translation_exception_is_reported_by_kind_and_recovered(
     tmp_path, monkeypatch, capsys, kind
 ):
@@ -724,6 +733,7 @@ def test_a_translation_exception_is_reported_by_kind_and_recovered(
         "unexpected": RuntimeError("translator stopped"),
         "user-facing": UserFacingError("Set the API key and run again"),
         "connection": RuntimeError("Connection refused by the server"),
+        "provider-refusal": AuthenticationError(SDK_REFUSAL),
     }[kind]
 
     class StopAfterOne(RecordingModel):
@@ -749,6 +759,11 @@ def test_a_translation_exception_is_reported_by_kind_and_recovered(
         assert "Traceback" not in captured.out + captured.err
     if kind == "user-facing":
         assert "Set the API key and run again" in lines
+    if kind == "provider-refusal":
+        # the endpoint's reason, once, and nothing else about the error
+        assert [line for line in lines if "401" in line] == [
+            f"The endpoint refused the request: {SDK_REFUSAL}"
+        ]
     if kind == "connection":
         assert (
             "Translation failed: Connection error - Connection refused by the server"
