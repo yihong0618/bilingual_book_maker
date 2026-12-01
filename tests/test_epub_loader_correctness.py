@@ -577,30 +577,37 @@ def test_epub_sequential_translation_failure_exits_nonzero(tmp_path, monkeypatch
 REFUSAL = "Example refused the request (HTTP 403): this key may not use this model"
 
 
-class RefusedAtChapterTwo(RecordingModel):
-    """Translates the first chapter, then gets the provider's last word."""
-
-    def translate(self, text):
-        if text == "two":
-            raise RequestRefused(REFUSAL)
-        return super().translate(text)
-
-
 @pytest.mark.parametrize("accumulated_num", [1, 200], ids=["unbatched", "batched"])
-@pytest.mark.parametrize("route", ["sequential", "plan"])
+@pytest.mark.parametrize("route", ["sequential", "plan", "parallel", "parallel-plan"])
 def test_a_refusal_mid_book_stops_the_run(
     tmp_path, monkeypatch, capsys, route, accumulated_num
 ):
     # A translator answers with a translation or raises; a fatal error is a
-    # raise like any other, and every route has to stop on it the same way.
+    # raise like any other, and every route has to stop on it.
+    chapter_one_sent = threading.Event()
+
+    class RefusedAtChapterTwo(RecordingModel):
+        def translate(self, text):
+            if text == "two":
+                # in a parallel run, chapter one is under way before two fails
+                assert chapter_one_sent.wait(timeout=2)
+                raise RequestRefused(REFUSAL)
+            chapter_one_sent.set()
+            return super().translate(text)
+
     monkeypatch.setenv("COLUMNS", "1000")  # one physical line per message
+    parallel = route.startswith("parallel")
     chapters = [("a.xhtml", ["one"]), ("b.xhtml", ["two"])]
     loader, output = _make_loader(
-        tmp_path, monkeypatch, chapters, model=RefusedAtChapterTwo
+        tmp_path,
+        monkeypatch,
+        chapters,
+        model=RefusedAtChapterTwo,
+        parallel_workers=2 if parallel else 1,
     )
     loader.quiet = True
     loader.accumulated_num = accumulated_num
-    if "plan" in route:
+    if route.endswith("plan"):
         loader.plan_mode = True
         loader.plan_classify = "all"
         loader.translate_tags = "auto"
@@ -612,20 +619,97 @@ def test_a_refusal_mid_book_stops_the_run(
 
     assert stopped.value.code == 1
     captured = capsys.readouterr()
-    assert REFUSAL in captured.out + captured.err
+    lines = captured.out.splitlines()
+    # the reason alone, in the loader's own words: no traceback
+    assert "Traceback" not in captured.out + captured.err
     assert "Bilingual book saved:" not in captured.out + captured.err
     assert output.read_bytes() == previous
     # Tag-mode slots are positional and unreliable mid-batch; plan-mode
     # checkpoints are unit-keyed. Only a run whose slots can be trusted
-    # leaves a checkpoint and a recovery book behind.
-    keeps_progress = accumulated_num == 1 or "plan" in route
+    # leaves a checkpoint behind, and only a sequential one a recovery book.
+    keeps_progress = accumulated_num == 1 or route.endswith("plan")
+    if parallel:
+        assert f"Error processing chapter b.xhtml: {REFUSAL}" in lines
+        assert f"chapter failed: b.xhtml: {REFUSAL}" in lines
+        assert (
+            "1/2 chapters failed — saving progress, not writing the bilingual "
+            "book. Re-run with --resume."
+            if keeps_progress
+            else "1/2 chapters failed — not writing the bilingual book."
+        ) in lines
+    else:
+        assert REFUSAL in lines
     recovery = output.with_name("book_bilingual_temp.epub")
     assert (tmp_path / ".book.temp.bin").exists() == keeps_progress
-    assert recovery.exists() == keeps_progress
-    if keeps_progress:
+    assert recovery.exists() == (keeps_progress and not parallel)
+    if recovery.exists():
         assert "&lt;T&gt;one&lt;/T&gt;" in _document_texts(recovery)["a.xhtml"]
+    if keeps_progress:
         resumed, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
         assert resumed.p_to_save == ["<T>one</T>"]
+
+
+@pytest.mark.parametrize("route", ["tag", "plan"])
+def test_no_chapter_starts_after_one_has_failed(tmp_path, monkeypatch, capsys, route):
+    # Two workers, five chapters, the second refused. The chapter already
+    # running when it fails finishes; the two that have not started send
+    # nothing. Their translations would be paid for and thrown away: the
+    # checkpoint is the document-ordered prefix, and it ends at the failure.
+    chapter_three_sent = threading.Event()
+    chapter_two_failed = threading.Event()
+
+    class RefusedAtChapterTwo(RecordingModel):
+        def translate(self, text):
+            if text == "two":
+                assert chapter_three_sent.wait(timeout=2)
+                self.calls.append(text)  # sent, and refused
+                raise RequestRefused(REFUSAL)
+            if text == "three":
+                chapter_three_sent.set()
+                assert chapter_two_failed.wait(timeout=2)
+            return super().translate(text)
+
+    monkeypatch.setenv("COLUMNS", "1000")  # one physical line per message
+    chapters = [
+        (f"{name}.xhtml", [text])
+        for name, text in zip("abcde", ["one", "two", "three", "four", "five"])
+    ]
+    loader, output = _make_loader(
+        tmp_path, monkeypatch, chapters, model=RefusedAtChapterTwo, parallel_workers=2
+    )
+    loader.quiet = True
+    if route == "plan":
+        loader.plan_mode = True
+        loader.plan_classify = "all"
+        loader.translate_tags = "auto"
+    process_chapter = loader._process_chapter_parallel
+
+    def noting_the_failure(chapter_data):
+        result = process_chapter(chapter_data)
+        if result["error"]:
+            chapter_two_failed.set()
+        return result
+
+    monkeypatch.setattr(loader, "_process_chapter_parallel", noting_the_failure)
+
+    with pytest.raises(SystemExit) as stopped:
+        loader.make_bilingual_book()
+
+    assert stopped.value.code == 1
+    assert sorted(loader.translate_model.calls) == ["one", "three", "two"]
+    lines = capsys.readouterr().out.splitlines()
+    # a chapter that never started did not fail
+    assert [line for line in lines if line.startswith("chapter failed: ")] == [
+        f"chapter failed: b.xhtml: {REFUSAL}"
+    ]
+    assert (
+        "1/5 chapters failed — saving progress, not writing the bilingual book. "
+        "Re-run with --resume."
+    ) in lines
+    assert not output.exists()
+    # chapter three was translated, but the prefix ends at chapter two
+    resumed, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
+    assert resumed.p_to_save == ["<T>one</T>"]
 
 
 class UserFacingError(Exception):
@@ -762,10 +846,11 @@ def test_a_stopped_run_reports_on_standard_output_as_written(
     assert expected not in captured.err
 
 
+@pytest.mark.parametrize("workers", [1, 2], ids=["sequential", "parallel"])
 @pytest.mark.parametrize("existing", [False, True], ids=["fresh", "old-checkpoint"])
 @pytest.mark.parametrize("failure", ["exception", "write"])
 def test_failed_accumulated_tag_run_saves_no_progress(
-    tmp_path, monkeypatch, failure, existing
+    tmp_path, monkeypatch, failure, existing, workers
 ):
     # Tag-mode slots are positional and unreliable mid-batch, so a failed
     # run with accumulated_num above 1 neither creates nor rewrites a
@@ -780,8 +865,13 @@ def test_failed_accumulated_tag_run_saves_no_progress(
     original = (Path(__file__).parent / "fixtures/epub-progress-v3.pickle").read_bytes()
     if existing:
         checkpoint.write_bytes(original)
+    chapters = (
+        [("chapter.xhtml", ["one", "two"])]
+        if workers == 1
+        else [("a.xhtml", ["one"]), ("b.xhtml", ["two"])]
+    )
     loader, output = _make_loader(
-        tmp_path, monkeypatch, [("chapter.xhtml", ["one", "two"])], model=Failing
+        tmp_path, monkeypatch, chapters, model=Failing, parallel_workers=workers
     )
     loader.quiet = True
     loader.accumulated_num = 200

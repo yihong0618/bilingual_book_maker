@@ -445,6 +445,8 @@ class EPUBBookLoader(BaseBookLoader):
         self.enable_parallel = False
         self._progress_lock = Lock()
         self._pending_translation_results = {}
+        # Set by a parallel chapter that failed; see _process_chapter_parallel.
+        self._chapter_failed = False
         self._last_saved_progress = 0
         self._checkpoint_job_ids = []
         self._planned_job_ids = []
@@ -3568,7 +3570,16 @@ class EPUBBookLoader(BaseBookLoader):
             "processed_content": None,
             "success": False,
             "error": None,
+            "started": False,
         }
+        if self._chapter_failed:
+            # A chapter has failed, and nothing this one translates would be
+            # kept: a translator waits out what can be waited out, so what
+            # it raises is fatal or a defect, and the checkpoint is a
+            # document-ordered prefix that ends at the failed chapter.
+            # Chapters already running finish; this one sends nothing.
+            return chapter_result
+        chapter_result["started"] = True
 
         try:
             # Create a chapter-specific translator instance to avoid context conflicts
@@ -3666,6 +3677,7 @@ class EPUBBookLoader(BaseBookLoader):
             chapter_result["success"] = True
 
         except Exception as e:
+            self._chapter_failed = True
             chapter_result["error"] = str(e)
             print(f"Error processing chapter {item.file_name}: {e}")
 
@@ -4088,6 +4100,7 @@ class EPUBBookLoader(BaseBookLoader):
                 chapter_data_list = [(plan, p_to_save_len) for plan in output_plans]
 
                 failed_chapters = []
+                self._chapter_failed = False
                 with ThreadPoolExecutor(max_workers=effective_workers) as executor:
                     future_to_item = {
                         executor.submit(
@@ -4100,6 +4113,10 @@ class EPUBBookLoader(BaseBookLoader):
                         item = future_to_item[future]
                         try:
                             result = future.result()
+                            if not result["started"]:
+                                # never run, because an earlier chapter failed;
+                                # that failure already keeps the book unwritten
+                                continue
                             if result["success"] and result["processed_content"]:
                                 item.content = result["processed_content"]
                             elif not result["success"]:
@@ -4114,14 +4131,13 @@ class EPUBBookLoader(BaseBookLoader):
                             )
 
                         except Exception as e:
+                            self._chapter_failed = True
                             print(f"❌ Error processing {item.file_name}: {e}")
                             failed_chapters.append((item.file_name, str(e)))
                             new_book.add_item(item)
                             chapter_pbar.update(1)
 
                 chapter_pbar.close()
-                # The executor has joined: no worker can add to progress
-                # after we checkpoint the completed prefix.
                 self._print_usage()
                 if failed_chapters:
                     # fail loud: a partial book must not masquerade as done
@@ -4129,12 +4145,21 @@ class EPUBBookLoader(BaseBookLoader):
                         print(
                             f"[bold red]chapter failed: {file_name}: {error}[/bold red]"
                         )
-                    print(
-                        f"[bold red]{len(failed_chapters)}/{len(output_plans)} "
-                        f"chapters failed — saving progress, not writing the "
-                        f"bilingual book. Re-run with --resume.[/bold red]"
-                    )
-                    self._save_progress()
+                    failed = f"{len(failed_chapters)}/{len(output_plans)}"
+                    if self._failure_keeps_progress():
+                        print(
+                            f"[bold red]{failed} chapters failed — saving "
+                            f"progress, not writing the bilingual book. "
+                            f"Re-run with --resume.[/bold red]"
+                        )
+                        # The executor has joined: no worker can add to
+                        # progress after we checkpoint the completed prefix.
+                        self._save_progress()
+                    else:
+                        print(
+                            f"[bold red]{failed} chapters failed — not writing "
+                            f"the bilingual book.[/bold red]"
+                        )
                     raise SystemExit(1)
                 print(f"✅ Completed all {len(output_plans)} chapters")
             else:

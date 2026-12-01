@@ -47,6 +47,8 @@ class RequestRefused(Exception):
     rule above so that a rejected key stops the run like everywhere else.
     """
 
+    user_facing = True  # its message is the whole explanation: no traceback
+
 
 def is_refusal(status):
     """Whether an HTTP status is the provider's last word, not weather."""
