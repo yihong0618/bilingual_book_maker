@@ -15,7 +15,6 @@ from rich import print
 from rich.markup import escape
 from tqdm import tqdm
 
-from book_maker.pipeline.messages import MARKDOWN_CHECKPOINT_REFUSED
 from book_maker.session_context import handoff_path
 from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
 from book_maker.utils import prompt_config_to_kwargs
@@ -38,6 +37,13 @@ class MarkdownBatch:
     block_texts: list[str]
     breadcrumb: str = ""
     block_lines: tuple = ()
+
+
+MARKDOWN_CHECKPOINT_REFUSED = (
+    "Cannot resume from {path}: invalid checkpoint or different source or batching. "
+    "Restore the matching source, settings and checkpoint, or move the checkpoint "
+    "aside and start a new translation."
+)
 
 
 class MarkdownCheckpointRefused(SystemExit):
