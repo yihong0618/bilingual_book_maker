@@ -531,8 +531,8 @@ def test_a_refusal_stops_the_run_before_the_next_unit(
     assert len(wire.sent) == 2
     assert not any("Three." in sent for sent in wire.sent)
     assert retry_lines(caplog) == []
-    progress = json.loads((tmp_path / ".book.temp.bin").read_text(encoding="utf-8"))
-    assert progress == ["第一。"]
+    progress = json.loads((tmp_path / ".book.txt.temp.bin").read_text(encoding="utf-8"))
+    assert progress["paragraph_batches"] == ["第一。"]
     assert not (tmp_path / "book_bilingual.txt").exists()
 
 

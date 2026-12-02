@@ -87,14 +87,14 @@ def test_txt_resume_state_preserves_multiline_translations(tmp_path):
     book.write_text("one\ntwo\n", encoding="utf-8")
 
     loader = make_loader(book)
-    loader.p_to_save = ["<T>one\nsecond translated line</T>"]
-    loader._save_progress()
-
-    state = json.loads((tmp_path / ".book.temp.bin").read_text(encoding="utf-8"))
-    assert state == ["<T>one\nsecond translated line</T>"]
+    loader.make_bilingual_book()
+    state = json.loads((tmp_path / ".book.txt.temp.bin").read_text(encoding="utf-8"))
+    assert state["paragraph_batches"] == ["<T>one\ntwo</T>"]
 
     resumed = make_loader(book, EchoModel, resume=True)
-    assert resumed.p_to_save == ["<T>one\nsecond translated line</T>"]
+    resumed.make_bilingual_book()
+    assert resumed.p_to_save == state["paragraph_batches"]
+    assert not resumed.translate_model.calls
 
 
 @pytest.mark.parametrize("single", [False, True])

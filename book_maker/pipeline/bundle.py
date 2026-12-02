@@ -14,12 +14,13 @@ book: fingerprints of what went in, what each stage produced, and the
 limitations that were reported. It never holds a credential.
 """
 
-import hashlib
 import json
 import os
 import re
 import time
 from pathlib import Path
+
+from book_maker.files import sha256_bytes, sha256_text, sha256_file
 
 from .errors import PipelineError
 from .messages import OCR_LANG_EMPTY
@@ -40,22 +41,6 @@ TRANSLATE_RESULT = "translate.result.json"
 TRANSLATE_TEMP = "translate.partial.txt"
 EXTRACTION_JOB = "extraction.job.json"
 SUBMIT_UNKNOWN = "extraction.submit-unknown.json"
-
-
-def sha256_bytes(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def sha256_text(text):
-    return sha256_bytes(text.encode("utf-8"))
-
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def contained_path(root, relative, *, what="path"):

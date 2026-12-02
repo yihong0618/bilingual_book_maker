@@ -7,12 +7,10 @@ import pickle
 import posixpath
 import re
 import shlex
-import stat
 import string
 import sys
 import time
 import warnings
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import copy, deepcopy
@@ -21,7 +19,6 @@ from pathlib import Path
 import traceback
 from threading import Lock
 from urllib.parse import quote
-from uuid import uuid4
 
 from bs4 import BeautifulSoup as bs
 from bs4 import Tag
@@ -32,6 +29,7 @@ from rich.markup import escape
 from tqdm import tqdm
 
 from book_maker import translation_metadata as tmeta
+from book_maker.files import replacement_for
 from book_maker.redaction import redact
 from book_maker.request_retry import refused_by_provider
 from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
@@ -258,27 +256,6 @@ def check_file_filters_against(book, only_filelist, exclude_filelist):
         lines.append(f"  the book's documents: {', '.join(documents)}")
         print("\n".join(lines))
         raise SystemExit(1)
-
-
-@contextmanager
-def _replacement_for(destination):
-    """Commit a unique sibling after all writes, retaining output permissions."""
-    destination = Path(destination)
-    try:
-        mode = stat.S_IMODE(destination.stat().st_mode)
-    except FileNotFoundError:
-        mode = None
-    candidate = destination.with_name(f".{uuid4().hex}.tmp")
-    # Reserve the name; the serializer opens its own write handle.
-    fd = os.open(candidate, os.O_CREAT | os.O_EXCL, mode if mode is not None else 0o666)
-    try:
-        os.close(fd)
-        yield candidate
-        if mode is not None:
-            candidate.chmod(mode)
-        os.replace(candidate, destination)
-    finally:
-        candidate.unlink(missing_ok=True)
 
 
 def _print_whole_line(markup):
@@ -993,7 +970,7 @@ class EPUBBookLoader(BaseBookLoader):
             return
         stage = "write EPUB"
         try:
-            with _replacement_for(path) as candidate:
+            with replacement_for(path) as candidate:
                 self._stamp_disclosure(book)
                 with warnings.catch_warnings():
                     # EbookLib warns even when we opt into raising the error.
@@ -1368,26 +1345,6 @@ class EPUBBookLoader(BaseBookLoader):
             f"group rollover or a session compaction, which is where a "
             f"grouped run goes wrong. Raise --test_num to exercise them."
         )
-
-    def _resolved_prompt(self):
-        """The prompt the run sends, not the one the command typed.
-
-        `--prompt` is only one of the places a prompt comes from: the
-        environment (`$OPENAI_API_SYS_MSG`, `$BBM_CHATGPTAPI_*_MSG`), the
-        route's own default and the `--source_lang` note all settle
-        into it. Hashing the raw `--prompt` config missed every one of
-        them, so exporting a different system message and resuming spliced
-        two sets of instructions into one book without a word.
-
-        A route that cannot answer (a fixed MT engine, a test double built
-        without the base's `__init__`) falls back to the raw config, which
-        is what the fingerprint had before and still binds `--prompt`.
-        """
-        model = self.translate_model
-        try:
-            return model.resolved_prompt_parts()
-        except Exception:
-            return self._prompt_config or {}
 
     def _configured_models(self):
         """Every model this command may translate through, in order.
@@ -4411,7 +4368,7 @@ class EPUBBookLoader(BaseBookLoader):
                 # fingerprint binds them to the decisions that produced the
                 # unit list, which the same text can change between runs
                 payload["plan_fingerprint"] = self._plan_fingerprint
-            with _replacement_for(self.bin_path) as candidate:
+            with replacement_for(self.bin_path) as candidate:
                 with candidate.open("wb") as f:
                     pickle.dump(payload, f)
             self._last_saved_progress = len(self.p_to_save)

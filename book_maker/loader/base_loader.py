@@ -51,17 +51,25 @@ class BaseBookLoader(ABC):
     def make_bilingual_book(self):
         pass
 
-    def load_state(self):
-        """The resume file as a list of already-translated pieces.
+    def _resolved_prompt(self):
+        """The prompt the run sends, not the one the command typed.
 
-        JSON, with a plain-lines fallback for the files earlier versions
-        wrote. Overridden where a loader keeps another shape on disk.
+        `--prompt` is only one of the places a prompt comes from: the
+        environment (`$OPENAI_API_SYS_MSG`, `$BBM_CHATGPTAPI_*_MSG`), the
+        route's own default and the `--source_lang` note all settle
+        into it. Hashing the raw `--prompt` config missed every one of
+        them, so exporting a different system message and resuming spliced
+        two sets of instructions into one book without a word.
+
+        A route that cannot answer (a fixed MT engine, a test double built
+        without the base's `__init__`) falls back to the raw config, which
+        is what the fingerprint had before and still binds `--prompt`.
         """
+        model = self.translate_model
         try:
-            with open(self.bin_path, encoding="utf-8") as f:
-                self.p_to_save = self._legacy_state(f.read())
-        except Exception as e:
-            raise Exception("can not load resume file") from e
+            return model.resolved_prompt_parts()
+        except Exception:
+            return self._prompt_config or {}
 
     @staticmethod
     def _legacy_state(content):
@@ -76,11 +84,3 @@ class BaseBookLoader(ABC):
     @abstractmethod
     def _save_temp_book(self):
         pass
-
-    def _save_progress(self):
-        """Write the resume file `load_state` reads back."""
-        try:
-            with open(self.bin_path, "w", encoding="utf-8") as f:
-                json.dump(self.p_to_save, f, ensure_ascii=False)
-        except Exception as e:
-            raise Exception("can not save resume file") from e

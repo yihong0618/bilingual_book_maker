@@ -77,6 +77,7 @@ from book_maker.pipeline.pdf_figures import (
     parse_pdf_image_dpi,
 )
 from book_maker.pipeline.pdf_settings import OCR_ENGINES
+from book_maker.loader.plain_progress import PlainCheckpointRefused
 from book_maker.loader.rights import require_unprotected_epub
 from book_maker.prompt_options import (
     PROMPT_ENV_VARS,
@@ -2087,7 +2088,7 @@ def main(argv=None, *, markdown_loader_class=None):
 
     try:
         e.make_bilingual_book()
-    except PlanLedgerError as err:
+    except (PlainCheckpointRefused, PlanLedgerError) as err:
         # The plan JSON is the one file this workflow asks a person (or an
         # agent) to hand-edit, so its lint errors are the failure a user is
         # most likely to see — print them like every other plan failure,

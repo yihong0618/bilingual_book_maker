@@ -6,10 +6,12 @@ import re
 import sys
 from pathlib import Path
 
+from book_maker.files import sha256_bytes
 from book_maker.request_retry import request_attempts
 from book_maker.utils import prompt_config_to_kwargs
 
 from .base_loader import BaseBookLoader
+from .plain_progress import progress_path, read_progress, settings, write_progress
 
 # This loader's own default prompt, and the reason it has one: a subtitle
 # block is a number, a timeline and the line, and a model told only
@@ -53,6 +55,8 @@ class SRTBookLoader(BaseBookLoader):
         parallel_workers=1,
     ) -> None:
         self.srt_name = srt_name
+        self._prompt_config = {**DEFAULT_PROMPT_CONFIG, **(prompt_config or {})}
+        self.language = language
         self.translate_model = model(
             key,
             language,
@@ -64,9 +68,7 @@ class SRTBookLoader(BaseBookLoader):
             # system message rather than silently losing it. The whole config
             # used to be discarded here, so `--prompt` was accepted and did
             # nothing on srt books.
-            **prompt_config_to_kwargs(
-                {**DEFAULT_PROMPT_CONFIG, **(prompt_config or {})}
-            ),
+            **prompt_config_to_kwargs(self._prompt_config),
         )
         self.is_test = is_test
         self.p_to_save = []
@@ -79,9 +81,7 @@ class SRTBookLoader(BaseBookLoader):
         self.parallel_workers = max(1, parallel_workers)
 
         self.resume = resume
-        self.bin_path = f"{Path(srt_name).parent}/.{Path(srt_name).stem}.temp.bin"
-        if self.resume:
-            self.load_state()
+        self.bin_path = progress_path(srt_name)
 
     def _make_new_book(self, book):
         pass
@@ -189,16 +189,41 @@ class SRTBookLoader(BaseBookLoader):
             self.accumulated_num = 512
 
         try:
-            with open(f"{self.srt_name}", encoding="utf-8") as f:
-                self.blocks = self._parse_srt(f.read())
+            raw = Path(self.srt_name).read_bytes()
+            self.blocks = self._parse_srt(
+                raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            )
         except Exception as e:
             raise Exception("can not load file") from e
+
+        self._binding = settings(
+            sha256_bytes(raw),
+            self.language,
+            self._resolved_prompt(),
+            accumulated_num=self.accumulated_num,
+        )
+        if self.resume:
+            with read_progress(self.bin_path, self.srt_name) as state:
+                cues = state["cues"]
+                if (
+                    state["subtitle_settings"] != self._binding
+                    or not isinstance(cues, list)
+                    or len(cues) > len(self.blocks)
+                ):
+                    raise ValueError
+                for cue, source in zip(cues, self.blocks):
+                    if cue["number"] != source["number"] or not isinstance(
+                        cue["text"], str
+                    ):
+                        raise ValueError
+                self.p_to_save = [cue["text"] for cue in cues]
 
         try:
             for begin, end in self._cue_groups():
                 missing = max(begin, len(self.p_to_save))
                 for text in self._translate_cues(self.blocks[missing:end]):
                     self.p_to_save.append(text)
+                    self._save_progress()
                 for index in range(begin, end):
                     self._emit_block(index, self.p_to_save[index])
                 if self.is_test and end > self.test_num:
@@ -234,20 +259,10 @@ class SRTBookLoader(BaseBookLoader):
         )
 
     def _save_progress(self):
-        try:
-            with open(self.bin_path, "w", encoding="utf-8") as f:
-                f.write("===".join(self.p_to_save))
-        except Exception as e:
-            raise Exception("can not save resume file") from e
-
-    def load_state(self):
-        try:
-            with open(self.bin_path, encoding="utf-8") as f:
-                text = f.read()
-                if text:
-                    self.p_to_save = text.split("===")
-                else:
-                    self.p_to_save = []
-
-        except Exception as e:
-            raise Exception("can not load resume file") from e
+        cues = [
+            {"number": source["number"], "text": text}
+            for source, text in zip(self.blocks, self.p_to_save)
+        ]
+        write_progress(
+            self.bin_path, {"subtitle_settings": self._binding, "cues": cues}
+        )

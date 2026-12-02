@@ -1,12 +1,15 @@
+import json
 import sys
 from pathlib import Path
 
 from tqdm import tqdm
 
+from book_maker.files import sha256_file, sha256_text
 from book_maker.session_context import handoff_path
 from book_maker.utils import prompt_config_to_kwargs
 
 from .base_loader import BaseBookLoader
+from .plain_progress import progress_path, read_progress, settings, write_progress
 
 import fitz
 
@@ -194,6 +197,8 @@ class PDFBookLoader(BaseBookLoader):
             raise Exception("PyMuPDF (fitz) is required to use PDF loader")
 
         self.pdf_name = pdf_name
+        self._prompt_config = prompt_config
+        self.language = language
         self.translate_model = model(
             key,
             language,
@@ -221,6 +226,7 @@ class PDFBookLoader(BaseBookLoader):
         self.pdf_layout = pdf_layout
 
         try:
+            self._source_sha256 = sha256_file(self.pdf_name)
             doc = fitz.open(self.pdf_name)
             lines = []
             total_pages = len(doc)
@@ -235,9 +241,7 @@ class PDFBookLoader(BaseBookLoader):
             raise Exception("can not load file") from e
 
         self.resume = resume
-        self.bin_path = f"{Path(pdf_name).parent}/.{Path(pdf_name).stem}.temp.bin"
-        if self.resume:
-            self.load_state()
+        self.bin_path = progress_path(pdf_name)
 
     def _make_new_book(self, book):
         pass
@@ -372,6 +376,26 @@ class PDFBookLoader(BaseBookLoader):
 
     def make_bilingual_book(self):
         batches = list(self._source_batches())
+        self._binding = settings(
+            self._source_sha256,
+            self.language,
+            self._resolved_prompt(),
+            batch_size=self.batch_size,
+            partition_sha256=sha256_text(json.dumps(batches, ensure_ascii=False)),
+        )
+        if self.resume:
+            with read_progress(self.bin_path, self.pdf_name) as state:
+                results = state["translated_batches"]
+                if (
+                    state["extraction"] != self._binding
+                    or not isinstance(results, dict)
+                    or len(results) > len(batches)
+                ):
+                    raise ValueError
+                saved = [results[str(index)] for index in range(len(results))]
+                if not all(isinstance(text, str) for text in saved):
+                    raise ValueError
+                self.p_to_save = saved
         try:
             for index, text in enumerate(tqdm(batches, desc="Translating", unit="b")):
                 if index < len(self.p_to_save):
@@ -416,4 +440,13 @@ class PDFBookLoader(BaseBookLoader):
         self.save_file(
             f"{Path(self.pdf_name).parent}/{Path(self.pdf_name).stem}_bilingual_temp.txt",
             self.bilingual_temp_result,
+        )
+
+    def _save_progress(self):
+        write_progress(
+            self.bin_path,
+            {
+                "extraction": self._binding,
+                "translated_batches": dict(enumerate(self.p_to_save)),
+            },
         )

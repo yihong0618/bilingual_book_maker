@@ -2,9 +2,11 @@ import sys
 from itertools import groupby
 from pathlib import Path
 
+from book_maker.files import sha256_bytes
 from book_maker.utils import prompt_config_to_kwargs
 
 from .base_loader import BaseBookLoader
+from .plain_progress import progress_path, read_progress, settings, write_progress
 
 
 class TXTBookLoader(BaseBookLoader):
@@ -27,6 +29,8 @@ class TXTBookLoader(BaseBookLoader):
         parallel_workers=1,
     ) -> None:
         self.txt_name = txt_name
+        self._prompt_config = prompt_config
+        self.language = language
         self.translate_model = model(
             key,
             language,
@@ -45,16 +49,15 @@ class TXTBookLoader(BaseBookLoader):
         self.parallel_workers = max(1, parallel_workers)
 
         try:
-            with open(f"{txt_name}", encoding="utf-8") as f:
-                self.origin_book = f.read().splitlines()
+            raw = Path(txt_name).read_bytes()
+            self._source_sha256 = sha256_bytes(raw)
+            self.origin_book = raw.decode("utf-8").splitlines()
 
         except Exception as e:
             raise Exception("can not load file") from e
 
         self.resume = resume
-        self.bin_path = f"{Path(txt_name).parent}/.{Path(txt_name).stem}.temp.bin"
-        if self.resume:
-            self.load_state()
+        self.bin_path = progress_path(txt_name)
 
     @staticmethod
     def _is_special_text(text):
@@ -64,6 +67,25 @@ class TXTBookLoader(BaseBookLoader):
         pass
 
     def make_bilingual_book(self):
+        self._binding = settings(
+            self._source_sha256,
+            self.language,
+            self._resolved_prompt(),
+            batch_size=self.batch_size,
+            sample_lines=self.test_num if self.is_test else None,
+        )
+        if self.resume:
+            with read_progress(self.bin_path, self.txt_name) as state:
+                saved = state["paragraph_batches"]
+                if (
+                    state["text_settings"] != self._binding
+                    or not isinstance(saved, list)
+                    or len(saved)
+                    > sum(not special for special, _ in self._source_groups())
+                    or not all(isinstance(item, str) for item in saved)
+                ):
+                    raise ValueError
+                self.p_to_save = saved
         try:
             self.bilingual_result = self._render_bilingual_result(
                 translate_missing=True
@@ -117,6 +139,7 @@ class TXTBookLoader(BaseBookLoader):
                     print(e)
                     raise Exception("Something is wrong when translate") from e
                 self.p_to_save.append(translated_text)
+                self._save_progress()
             else:
                 translated_text = None
 
@@ -137,4 +160,10 @@ class TXTBookLoader(BaseBookLoader):
         self.save_file(
             f"{Path(self.txt_name).parent}/{Path(self.txt_name).stem}_bilingual_temp.txt",
             self.bilingual_temp_result,
+        )
+
+    def _save_progress(self):
+        write_progress(
+            self.bin_path,
+            {"text_settings": self._binding, "paragraph_batches": self.p_to_save},
         )

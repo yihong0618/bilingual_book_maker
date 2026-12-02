@@ -55,6 +55,7 @@ except ImportError:  # very old bs4
     TEXT_NODE_TYPES = (NavigableString,)
 from ebooklib import ITEM_DOCUMENT
 
+from ..files import sha256_file
 from ..utils import num_tokens_from_text
 from .helper import is_pure_url
 from .markers import (
@@ -2056,11 +2057,7 @@ def file_sha256(path):
     cached = _SHA256_CACHE.get(key)
     if cached is not None:
         return cached
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    digest = h.hexdigest()
+    digest = sha256_file(path)
     _SHA256_CACHE[key] = digest
     return digest
 
