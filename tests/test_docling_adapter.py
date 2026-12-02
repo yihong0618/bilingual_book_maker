@@ -269,7 +269,6 @@ def test_a_missing_pdf_install_is_an_error_not_a_cpu_fallback(monkeypatch):
     assert 'from PyPI, run pip install "bbook_maker[pdf]"' in detail
 
 
-
 def test_the_real_docling_decision_is_reused():
     """The detection is upstream's, not a hardware probe of our own."""
     pytest.importorskip("docling.utils.accelerator_utils")

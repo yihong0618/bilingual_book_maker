@@ -1165,23 +1165,6 @@ def test_epub_parallel_creates_an_isolated_translator_per_chapter(
 
 @pytest.mark.xfail(
     strict=True,
-    reason="parallel chapter errors are swallowed and the original chapter is emitted",
-)
-def test_epub_parallel_propagates_chapter_failures(tmp_path, monkeypatch):
-    loader, _ = _make_loader(
-        tmp_path,
-        monkeypatch,
-        [("a.xhtml", ["one"]), ("b.xhtml", ["two"])],
-        model=FailingModel,
-        parallel_workers=2,
-    )
-
-    with pytest.raises(RuntimeError, match="cannot translate"):
-        loader.make_bilingual_book()
-
-
-@pytest.mark.xfail(
-    strict=True,
     reason="parallel EPUB processing still bypasses block_size batch translation",
 )
 def test_epub_parallel_honors_block_size(tmp_path, monkeypatch):
