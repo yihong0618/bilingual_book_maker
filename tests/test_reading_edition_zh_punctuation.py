@@ -485,3 +485,34 @@ def test_a_longer_fence_and_windows_line_endings_are_kept():
     )
     result = full_width_translations(text)
     assert result.text == text.replace("甲:乙", "甲：乙").replace("丙,丁", "丙，丁")
+
+
+@pytest.mark.parametrize("marker", ["```", "~~~"])
+def test_render_and_repair_preserve_the_same_punctuation_spans(
+    tmp_path, pandoc, monkeypatch, marker
+):
+    source = "Compare ~~~ fences."
+    protected = (
+        "https://example.test/資料,甲?文=乙:丙\n"
+        '<span title="larger > 中文,值">內文</span>\n'
+        f"> {marker}text\n> 甲,乙:丙\n> {marker}\n"
+        f"- {marker}text\n\t甲,乙:丙\n\t{marker}"
+    )
+    translation = f"前文,好\n{protected}\n後文,好"
+    expected = translation.replace("文,好", "文，好")
+    monkeypatch.setitem(ANSWERS, source, translation)
+    fmt = register_fake_format(monkeypatch, "zhfake", ChineseFake)
+    book = write_fixture(tmp_path / "src", source + "\n")
+    for repair in [False, True]:
+        bundle = Bundle(tmp_path / str(repair)).create()
+        import_markdown(bundle, book, pandoc=pandoc)
+        args = ["--pandoc", pandoc, "translate", str(bundle.root)]
+        if repair:
+            args.append("--no-zh-punctuation")
+        assert harness(*args, "--", *options(fmt)) == 0
+        count = len(ChineseFake.instances)
+        if repair:
+            assert translation in bilingual(bundle)
+            assert harness("--pandoc", pandoc, "punctuation", str(bundle.root)) == 0
+            assert len(ChineseFake.instances) == count
+        assert expected in bilingual(bundle)

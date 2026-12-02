@@ -85,6 +85,8 @@ HAN = re.compile(
 ASCII_PUNCTUATION = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
 # -- block structure, judged line by line ---------------------------------
+QUOTE_PREFIX = re.compile(r"^(?: {0,3}>[ \t]?)*")
+LIST_PREFIX = re.compile(r"^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 REFERENCE_DEFINITION = re.compile(r"^ {0,3}\[[^\]\n]+\]:")
 DIV_FENCE = re.compile(r"^ {0,3}:{3,}")
@@ -110,7 +112,9 @@ AUTOLINK = re.compile(
     r"<(?:[A-Za-z][A-Za-z0-9+.\-]{1,31}:[^<>\s]*"
     r"|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9](?:[A-Za-z0-9.\-]*[A-Za-z0-9])?)>"
 )
-HTML_TAG = re.compile(r"</?([A-Za-z][A-Za-z0-9\-]*)(?:\s[^<>]*)?/?>")
+HTML_TAG = re.compile(
+    r"""</?([A-Za-z][A-Za-z0-9\-]*)(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?/?>"""
+)
 # Elements whose content is not prose.
 VERBATIM_ELEMENTS = frozenset({"code", "pre", "kbd", "samp", "math", "script", "style"})
 DISPLAY_MATH, BRACKET_MATH, PAREN_MATH, INLINE_MATH = (
@@ -118,7 +122,7 @@ DISPLAY_MATH, BRACKET_MATH, PAREN_MATH, INLINE_MATH = (
 )
 ATTRIBUTES = re.compile(r"\{[^{}\n]*\}")
 URL = re.compile(
-    r"(?:(?:https?|ftp)://|www\.|mailto:)[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+",
+    r"(?:(?:https?|ftp)://|www\.|mailto:)(?:[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]|[^\x00-\x7f\s])+",
     re.IGNORECASE,
 )
 
@@ -182,17 +186,25 @@ def markdown_lines(text):
 
 def code_fence_opening(content):
     """The fence (its backticks or tildes) a line opens, or None."""
+    content = content[QUOTE_PREFIX.match(content).end() :]
+    marker = LIST_PREFIX.match(content)
+    list_width = marker.end() if marker else 0
+    content = content[list_width:]
     opening = FENCE.match(content)
     if not opening:
         return None
     fence = opening.group(1)
     if fence[0] == "`" and "`" in content[opening.end() :]:
         return None  # a backtick fence's info string holds no backtick
-    return fence
+    return fence, list_width
 
 
 def closes_code_fence(fence, content):
     """Whether `content` closes the code block `fence` opened."""
+    fence, list_width = fence
+    content = content[QUOTE_PREFIX.match(content).end() :].expandtabs(4)
+    if list_width:
+        content = content[min(list_width, _indent(content)) :]
     closing = re.match(r"^ {0,3}(`+|~+)[ \t]*$", content)
     return bool(
         closing
