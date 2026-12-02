@@ -1600,41 +1600,6 @@ def test_quiet_preserves_finished_work_but_not_resume_across_prompt_versions(
     assert bundle.stage_status("translate") == ("completed" if finished else "running")
 
 
-@pytest.mark.parametrize("change", ["source", "language", "prompt", "glossary"])
-def test_old_quiet_checkpoint_does_not_hide_another_change(
-    tmp_path, pandoc, monkeypatch, change, capsys
-):
-    register_fake_format(monkeypatch, "fake")
-    bundle = Bundle(tmp_path / "bundle").create()
-    bundle.source.write_text("# Sample\n\nA short paragraph.\n", encoding="utf-8")
-    bundle.set_stage("import", "completed")
-    options = ["--api_format", "fake", "--language", "ja"]
-    with monkeypatch.context() as previous:
-        previous.setattr("book_maker.pipeline.translate.IDENTITY_VERSION", 1)
-        translate_bundle(bundle, options, pandoc=pandoc)
-    saved = bundle.read_manifest()["translation"]
-    saved["fingerprint"] = (
-        "1a571d078bb86291ace468879d34b4732969bef0eb5e6b81f01d001a34260235"
-    )
-    saved["options"].insert(2, ["quiet", True])
-    bundle.bilingual_markdown.unlink()
-    bundle.set_stage("translate", "running", sections={"translation": saved})
-    if change == "source":
-        bundle.source.write_text("# Sample\n\nDifferent text.\n", encoding="utf-8")
-    elif change == "language":
-        options[-1] = "de"
-    elif change == "prompt":
-        options += ["--prompt", "Please translate: {text}"]
-    else:
-        path = tmp_path / "glossary.txt"
-        path.write_text("Example → Sample\n", encoding="utf-8")
-        options += ["--glossary", str(path)]
-    capsys.readouterr()
-    assert harness.main(["translate", str(bundle.root), "--", *options]) == 1
-    assert SETTINGS_CHANGED in capsys.readouterr().out
-    assert len(FakeTranslator.instances) == 1
-
-
 @pytest.mark.parametrize(
     "tag,attribute",
     [

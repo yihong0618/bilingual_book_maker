@@ -74,6 +74,8 @@ FORMATTER_VERSION = 2
 #               came in with the same unreleased change, under this number.
 #   2 (261202): dropped “accurate” from the built-in system prompt.
 IDENTITY_VERSION = 2
+# Current version -> earlier versions whose only default difference is the built-in system text.
+COMPATIBLE_PROMPT_VERSIONS = {2: frozenset({1})}
 
 # Owned by the harness: the book is the bundle's, the resume decision is
 # made from the bundle's state, and the deliverable is bilingual.
@@ -132,7 +134,7 @@ ROUTE_FIELDS = ("figure_policy", "pdf_image_dpi")
 # bundle translated one way resumes the other (261026).
 EXECUTION_FIELDS = ("batch_api",)
 IGNORED_FIELDS = (
-    ("book_name", "resume", "glossary_flag")
+    ("book_name", "resume", "glossary_flag", "quiet")
     + SIDECAR_FIELDS
     + ROUTE_FIELDS
     + EXECUTION_FIELDS
@@ -243,7 +245,7 @@ def check_options(bbm_options):
     return list(bbm_options)
 
 
-def option_identity(options, *, legacy_quiet=False):
+def option_identity(options):
     """The parsed settings, as a list safe to hash and to write down.
 
     Built from the namespace so that last-value wins exactly as it does in
@@ -255,12 +257,6 @@ def option_identity(options, *, legacy_quiet=False):
     identity = []
     defaults = _parser_defaults()
     for name, value in sorted(vars(options).items()):
-        if name == "quiet":
-            # The old identity included only a typed --quiet. Reproduce that
-            # exact sorted entry solely when checking a pre-existing bundle.
-            if not legacy_quiet:
-                continue
-            value = True
         if name in IGNORED_FIELDS:
             continue
         # A value the parser would have supplied anyway says nothing about
@@ -471,15 +467,9 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
     assets = _translated_assets(bundle)
     fingerprint = _fingerprint(bundle, identity, assets)
     recorded = (manifest.get("translation") or {}).get("fingerprint")
-    accepted = fingerprint
-    if recorded and recorded != fingerprint:
-        old_options = option_identity(options, legacy_quiet=True)
-        legacy = _fingerprint(bundle, old_options, assets)
-        if recorded == legacy:
-            accepted = legacy
     finished = (stages.get(STAGE) or {}).get("status") == "completed"
     change = None
-    if recorded and accepted != recorded:
+    if recorded and fingerprint != recorded:
         if finished or bundle.work_file(TRANSLATE_STATE).is_file():
             previous_assets = manifest["translation"].get("assets")
             if previous_assets is None:
@@ -495,10 +485,7 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
                 bundle, manifest["translation"], identity, restored
             )
             if missing and (
-                any(
-                    _fingerprint(bundle, variant, restored) == recorded
-                    for variant in (identity, old_options)
-                )
+                _fingerprint(bundle, identity, restored) == recorded
                 or (
                     restored_change and (finished or not restored_change.earlier_prompt)
                 )
@@ -508,7 +495,7 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
                     stage=STAGE,
                 )
         change = _matching_change(bundle, manifest["translation"], identity)
-    resume = _resume_decision(bundle, manifest, stages, accepted, change)
+    resume = _resume_decision(bundle, manifest, stages, fingerprint, change)
 
     report = inspect(
         bundle.source.read_text(encoding="utf-8"),
@@ -524,7 +511,7 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
     if (
         finished
         and bundle.bilingual_markdown.is_file()
-        and (accepted == recorded or change)
+        and (fingerprint == recorded or change)
     ):
         # The edit guard verified the producer's output hash.
         try:
@@ -743,9 +730,10 @@ def _matching_change(bundle, translation, identity, assets=None):
     prior = _canonical(_without_endpoint(options))
     # option_identity appends the version last; do not treat a missing or
     # unknown version, or any other difference, as this prompt change.
-    earlier_prompt = settings[-1:] == [("identity_version", 2)] and prior == _canonical(
-        [*settings[:-1], ("identity_version", 1)]
-    )
+    version = dict(options).get("identity_version")
+    earlier_prompt = version in COMPATIBLE_PROMPT_VERSIONS.get(
+        IDENTITY_VERSION, ()
+    ) and prior == _canonical([*settings[:-1], ("identity_version", version)])
     if not earlier_prompt and prior != _canonical(settings):
         return None
     if _fingerprint(bundle, options, assets) != translation.get("fingerprint"):

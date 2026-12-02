@@ -786,11 +786,12 @@ def test_version_upgrade_leaves_custom_or_promptless_work_unchanged(
 
     fmt = "google" if choice == "google" else "openai"
     StandIn = ModelTranslator
-    monkeypatch.setattr(
-        FORMAT_DICT[fmt],
-        "__new__",
-        staticmethod(lambda cls, *a, **kw: StandIn(*a, **kw)),
-    )
+
+    class OfflineRoute(FORMAT_DICT[fmt]):
+        def __new__(cls, *args, **kwargs):
+            return StandIn(*args, **kwargs)
+
+    monkeypatch.setitem(FORMAT_DICT, fmt, OfflineRoute)
     options = ["--api_format", fmt, "--key", "fixture", *COMMON]
     if choice == "file":
         prompt = tmp_path / "pair.json"
@@ -818,3 +819,36 @@ def test_version_upgrade_leaves_custom_or_promptless_work_unchanged(
     )
     after = translated(StandIn)[len(before) :]
     assert bool(after) != finished and not set(before) & set(after)
+
+
+@pytest.mark.parametrize("different", ["source", "language", "glossary", "prompt"])
+def test_finished_earlier_bundle_retranslates_another_difference(
+    tmp_path, pandoc, formats, monkeypatch, capsys, different
+):
+    from book_maker.pipeline.cli import main
+
+    bundle = prepared(tmp_path, pandoc)
+    options = list(FIRST)
+    with monkeypatch.context() as older:
+        older.setattr("book_maker.pipeline.translate.IDENTITY_VERSION", 1)
+        translate_bundle(bundle, options, pandoc=pandoc)
+    before = list(translated(ModelTranslator))
+    if different == "source":
+        bundle.source.write_text(
+            bundle.source.read_text() + "\n\nAn additional paragraph."
+        )
+    elif different == "language":
+        options[options.index("--language") + 1] = "de"
+    elif different == "glossary":
+        glossary = tmp_path / "glossary.txt"
+        glossary.write_text("Example → Sample\n")
+        options += ["--glossary", str(glossary)]
+    else:
+        options += ["--prompt", "Render: {text}"]
+    capsys.readouterr()
+    assert main(["translate", str(bundle.root), "--", *options]) == 0
+    assert "finished translation is reused" not in capsys.readouterr().out
+    assert translated(ModelTranslator)[len(before) : len(before) + 1] == before[:1]
+    assert (
+        dict(bundle.read_manifest()["translation"]["options"])["identity_version"] == 2
+    )
