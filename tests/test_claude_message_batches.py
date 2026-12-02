@@ -665,5 +665,25 @@ def test_grown_cap_survives_a_transient_error_and_learns_the_gateway_limit(
     assert [p["max_tokens"] for p in fake.live] == [4096, 8192, 8192, 4096, 4096, 4096]
     assert all(p["timeout"] == route.reply_timeout(p["max_tokens"]) for p in fake.live)
     assert waits == [1, 1]
-    assert "last accepted cap of 4096" in capsys.readouterr().out
+    assert "using 4096 instead" in capsys.readouterr().out
     assert "partial" not in output(tmp_path)
+
+
+def test_first_derived_cap_can_fall_back_to_the_historical_limit(tmp_path):
+    from anthropic import APIStatusError
+
+    def answer(params):
+        if len(fake.live) == 1:
+            response = httpx.Response(
+                400, request=httpx.Request("POST", "https://gateway.invalid")
+            )
+            raise APIStatusError("cap rejected", response=response, body=None)
+        return message("complete")
+
+    fake = FakeAnthropic(answer)
+    loader = make_loader(tmp_path, fake, text="A long paragraph. " * 1500)
+    loader.translate_model.batch_queue = None
+    loader.make_bilingual_book()
+    caps = [call["max_tokens"] for call in fake.live]
+    assert len(caps) == 2 and caps[0] > 4096 and caps[1] == 4096
+    assert "complete" in output(tmp_path)

@@ -32,7 +32,7 @@ REPLY_TOKEN_CEILING = 8192
 # Slow gateways may produce only four output tokens per second, including thinking.
 SECONDS_PER_REPLY_TOKEN = 0.25
 TRANSPORT_TIMEOUT_SECONDS = 20
-CAP_REJECTED = "The endpoint rejected a reply cap of {cap}; using its last accepted cap of {accepted} for {model} for this run."
+CAP_REJECTED = "The endpoint rejected a reply cap of {cap}; using {accepted} instead for {model} for this run."
 INITIAL_REPLY_FLOOR = 4096
 BATCH_REPLY_TOKENS = (
     INITIAL_REPLY_FLOOR  # Part of the durable Message Batch request key.
@@ -690,7 +690,11 @@ class Claude(Base):
         derived = reply_budget(source, self.extra_body)
         ceiling = ceilings.get(model, max(REPLY_TOKEN_CEILING, derived))
         cap = explicit_cap if override_cap else min(ceiling, derived)
-        last_accepted = None
+        fallback_cap = (
+            INITIAL_REPLY_FLOOR
+            if not override_cap and cap > INITIAL_REPLY_FLOOR
+            else None
+        )
 
         def send(extra_body):
             if queue is not None:
@@ -719,18 +723,19 @@ class Claude(Base):
                 try:
                     reply, replayed = self._negotiating(send, model)
                 except APIStatusError as error:
-                    if error.status_code != 400 or last_accepted is None:
+                    if error.status_code != 400 or fallback_cap is None:
                         raise
-                    ceiling = ceilings.setdefault(model, last_accepted)
+                    ceiling = min(ceiling, fallback_cap)
+                    ceilings[model] = ceiling
                     print(
                         CAP_REJECTED.format(
                             cap=cap, accepted=ceiling, model=redact(model)
                         )
                     )
-                    cap = min(ceiling, last_accepted)
-                    last_accepted = None
+                    cap = ceiling
+                    fallback_cap = None
                     continue
-                last_accepted = None
+                fallback_cap = None
                 if not replayed:
                     self._note_usage(reply, model)
                 reason = getattr(reply, "stop_reason", "end_turn")
@@ -756,7 +761,7 @@ class Claude(Base):
                     with attempt:
                         raise ValueError(detail)
                     break
-                last_accepted = cap
+                fallback_cap = cap
                 cap = min(2 * cap, ceiling)
                 print(CUT_GROWING.format(detail=detail, cap=cap))
 
