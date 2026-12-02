@@ -41,8 +41,8 @@ defaults:
 # runners" pattern). Layer cache lives in the registry, one ref per image and
 # architecture, and `pdf` also reads core's, so the dependency layers the
 # two share (the Dockerfile's `core-deps` stage) can hit. The pdf build
-# waits for core to finish, not to succeed. Tags depend only on the builds
-# and digest smokes for that image.
+# requires the core build to succeed for those shared layers; it does not
+# wait for core's smoke or tags.
 # Pull requests build every image without pushing and without writing the
 # cache: a fork PR has no registry credentials.
 
@@ -131,7 +131,6 @@ jobs:
 
   build-pdf:
     needs: build-core
-    if: ${{ !cancelled() }}
     name: Build pdf (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy: &pdf_platforms
