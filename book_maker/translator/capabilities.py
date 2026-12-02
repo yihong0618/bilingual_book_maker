@@ -22,7 +22,11 @@ from openai import (
     UnprocessableEntityError,
 )
 from rich import print
-from ..request_retry import refused_by_provider, request_attempts
+from ..request_retry import (
+    TRANSIENT_CLIENT_STATUSES,
+    refused_by_provider,
+    request_attempts,
+)
 from ..redaction import redact
 
 
@@ -129,7 +133,7 @@ PROBE_FATAL_ERRORS = (
 # again on the next paragraph. The real request behind it hits the same outage
 # and gets tenacity's retries, which is where transient failures belong.
 MAX_SCHEMA_DEFERRALS = 3
-GATEWAY_STATUSES = (502, 503, 504)
+DEFERRED_PROBE_STATUSES = TRANSIENT_CLIENT_STATUSES | {502, 503, 504}
 PROBE_REJECTED = "request rejected: {reason}"
 PROBE_TRANSIENT_ERRORS = (
     APIConnectionError,
@@ -277,7 +281,7 @@ def probe_structured_output(client, model, extra_body=None):
     except Exception as e:
         if refused_by_provider(e) and getattr(e, "status_code", None) not in (400, 422):
             raise
-        if getattr(e, "status_code", None) in (408, 409, 429, *GATEWAY_STATUSES):
+        if getattr(e, "status_code", None) in DEFERRED_PROBE_STATUSES:
             raise ProbeDeferred(str(e)) from e
         # Ambiguous (400 for an unknown param, 500 from a local server, ...):
         # not a usable endpoint for schemas either way, so degrade loudly.
