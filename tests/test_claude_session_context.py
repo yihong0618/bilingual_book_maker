@@ -476,7 +476,9 @@ class TestHandoffCutWhileThinking:
         translations = self._calls(t, handoff=False)
         from book_maker.session_context import estimate_tokens
 
-        expected = REASONING_ALLOWANCE_TOKENS + 2 * estimate_tokens(self.UNIT)
+        expected = max(
+            4096, REASONING_ALLOWANCE_TOKENS + 2 * estimate_tokens(self.UNIT)
+        )
         assert [call["max_tokens"] for call in translations] == [expected, expected]
 
     def test_a_reply_cut_while_thinking_says_so_with_its_numbers(
@@ -795,10 +797,16 @@ class TestReplyBlocks:
         )
         assert t.translate("text") == "译文"
 
-    def test_a_reply_without_text_fails_loudly(self):
+    def test_a_reply_without_text_waits_for_a_usable_answer(self, monkeypatch, caplog):
         t = self._answering(SimpleNamespace(type="thinking", thinking="…"))
-        with pytest.raises(ValueError, match="no text block.*thinking"):
-            t.translate("text")
+        t.client.messages.create.side_effect = [
+            t.client.messages.create.return_value,
+            _message("译"),
+        ]
+        waits = []
+        monkeypatch.setattr("book_maker.request_retry.time.sleep", waits.append)
+        assert t.translate("text") == "译"
+        assert waits == [1] and "no text block" in caplog.text
 
 
 class TestRequestExtras:

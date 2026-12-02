@@ -537,7 +537,9 @@ def test_live_cli_discards_cut_groups_and_waits_out_cut_singles(
     book = output(tmp_path)
     assert "ZH<First paragraph.>" in book and "ZH<Second paragraph.>" in book
     assert len(fake.live) == len(caps) + 2  # one rejected group, one other single
-    assert caps == sorted(caps) and caps[0] < caps[-1] == route.REPLY_TOKEN_CEILING
+    assert (
+        caps == sorted(caps) and caps[0] == 4096 < caps[-1] == route.REPLY_TOKEN_CEILING
+    )
     assert waits == [1, 2]
     assert caplog.text.count(f"cut at {caps[-1]} tokens, after 777 output tokens") == 2
     assert all(b"CUT" not in f.read_bytes() for f in tmp_path.rglob("*") if f.is_file())

@@ -28,7 +28,10 @@ from ..session_context import (
 from ..redaction import public_address, redact, remember
 
 REPLY_TOKEN_CEILING = 8192
-BATCH_REPLY_TOKENS = 4096  # Part of the durable Message Batch request key.
+INITIAL_REPLY_FLOOR = 4096
+BATCH_REPLY_TOKENS = (
+    INITIAL_REPLY_FLOOR  # Part of the durable Message Batch request key.
+)
 CUT_REPLY = "the reply was cut at {cap} tokens, after {output} output tokens"
 WRONG_WIRE = (
     "{address} does not answer the anthropic shape at /v1/messages ({reason}). "
@@ -50,7 +53,11 @@ def batch_budget(extra_body):
 
 def reply_budget(source, extra_body=None):
     estimated = 2 * estimate_tokens(source) + REASONING_ALLOWANCE_TOKENS
-    return max(thinking_floor(extra_body), min(REPLY_TOKEN_CEILING, estimated))
+    return max(
+        INITIAL_REPLY_FLOOR,
+        thinking_floor(extra_body),
+        min(REPLY_TOKEN_CEILING, estimated),
+    )
 
 
 # The window this route falls back to when the CLI hands it a limit of 0.
