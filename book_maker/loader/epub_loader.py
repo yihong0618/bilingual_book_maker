@@ -276,6 +276,7 @@ def _print_whole_line(markup):
 
 RESUME_MODE = "The progress file {path} was written in {mode} mode; this run continues in {mode} mode."
 RESUME_MISSING_PLAN = "The progress file {path} was written in plan mode, and no plan file is at {plan}. If that run used --plan-classify all, resume with --plan-classify all; otherwise put the plan file back. Or delete the progress file to start over."
+SENTENCE_ERROR = "Sentence translation error: {reason}"
 RESUME_PLAN_CONFLICT = "The progress file {path} was written in plan mode, which does not work with {flag}. Remove {flag} to resume, or delete the progress file to start over."
 RESUME_NEEDS_PLAN = "The progress file {path} was written in plan mode. Resume with the plan settings of that run (the same --plan-classify value and its plan file), or delete the progress file to start over."
 RESUME_CHANGED_PLAN = (
@@ -3042,7 +3043,11 @@ class EPUBBookLoader(BaseBookLoader):
         try:
             translated_sentences = self.translate_model.translate_list(sentences)
         except Exception as e:
-            print(f"[bold red]Sentence translation error: {e}[/bold red]")
+            if refused_by_provider(e):
+                raise
+            print(
+                f"[bold red]{escape(SENTENCE_ERROR.format(reason=redact(e)))}[/bold red]"
+            )
             return False
 
         if len(translated_sentences) != len(sentences):

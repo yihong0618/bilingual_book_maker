@@ -597,3 +597,43 @@ def test_session_handoff_bounds_history_on_each_route(
         assert len(handoffs) == 2
         assert max(histories + handoffs) <= 18
     assert path.with_stem("book_bilingual").exists()
+
+
+def test_sentence_refusal_stops_before_paragraph_fallback(
+    tmp_path, monkeypatch, capsys
+):
+    from make_book import main
+
+    path = tmp_path / "sentences.epub"
+    _write_epub(
+        path, [("chapter.xhtml", ["First sentence. Another sentence.", "Last."])]
+    )
+    sent = []
+
+    def send(_client, request, **kwargs):
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            402,
+            request=request,
+            json={"error": {"message": "declined [red] offline-secret"}},
+        )
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    with pytest.raises(SystemExit) as caught:
+        main(
+            [
+                "--book_name",
+                str(path),
+                "--api_format",
+                "openai",
+                "--key",
+                "offline-secret",
+                "--sentence_mode",
+                "--translate-tags",
+                "p",
+            ]
+        )
+    out = capsys.readouterr().out
+    assert caught.value.code == 1 and len(sent) == 1
+    assert out.count("declined [red]") == 1 and "offline-secret" not in out
+    assert "Sentence translation error:" not in out
