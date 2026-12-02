@@ -777,8 +777,10 @@ def test_earlier_prompt_without_checkpoint_starts_fresh_unless_batches_pending(
 
 
 @pytest.mark.parametrize("finished", [False, True])
-@pytest.mark.parametrize("choice", ["file", "variables", "google"])
-def test_version_upgrade_leaves_custom_or_promptless_work_unchanged(
+@pytest.mark.parametrize(
+    "choice", ["file", "variables", "google", "empty user", "other route"]
+)
+def test_version_upgrade_depends_on_the_prompt_the_route_used(
     tmp_path, pandoc, formats, monkeypatch, capsys, choice, finished
 ):
     from book_maker.pipeline.cli import main
@@ -799,6 +801,12 @@ def test_version_upgrade_leaves_custom_or_promptless_work_unchanged(
             json.dumps({"user": "Custom: {text}", "system": "Custom system."})
         )
         options += ["--prompt", str(prompt)]
+    elif choice == "empty user":
+        monkeypatch.setenv("BBM_CHATGPTAPI_USER_MSG_TEMPLATE", "")
+    elif choice == "other route":
+        from book_maker.prompt_options import GEMINI_PROMPT_ENV_MAP
+
+        monkeypatch.setenv(GEMINI_PROMPT_ENV_MAP["system"], "Other system.")
     elif choice == "variables":
         monkeypatch.setenv("BBM_CHATGPTAPI_USER_MSG_TEMPLATE", "Render: {text}")
         monkeypatch.setenv("BBM_CHATGPTAPI_SYS_MSG", "Fixture context.")
@@ -811,8 +819,14 @@ def test_version_upgrade_leaves_custom_or_promptless_work_unchanged(
             interrupted(bundle, options, pandoc, StandIn, after=2)
     before = list(translated(StandIn))
     capsys.readouterr()
-    assert main(["translate", str(bundle.root), "--", *options]) == 0
+    code = main(["translate", str(bundle.root), "--", *options])
     output = capsys.readouterr().out
+    if choice in ("empty user", "other route"):
+        assert code == (0 if finished else 1)
+        assert "earlier built-in prompt" in output
+        assert translated(StandIn) == before
+        return
+    assert code == 0
     assert (
         "earlier built-in prompt" not in output
         and "Resuming on another endpoint" not in output

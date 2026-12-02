@@ -201,3 +201,39 @@ def test_empty_and_number_only_subtitles(srt_file, monkeypatch, echo):
     main(["--book_name", str(srt_file), "--api_format", fmt, "--single_translate"])
     assert Answers.instances[-1].translated == ["2\n2", "7\n1984"]
     assert srt_file.with_name("subs_bilingual.srt").read_text() == source
+
+
+def test_an_empty_cue_splits_two_groups_without_buying_singles(srt_file, monkeypatch):
+    from make_book import main
+    from pipeline_helpers import FakeTranslator, register_fake_format
+
+    timeline = "00:00:01,000 --> 00:00:02,000"
+    source = "\n\n".join(
+        f"{n}\n{timeline}" + ("\nLine." if n != 3 else "") for n in range(1, 6)
+    )
+    srt_file.write_text(source)
+
+    class Answers(FakeTranslator):
+        def translate(self, text):
+            self.translated.append(text)
+            return text.replace("Line.", "Translated.")
+
+    fmt = register_fake_format(monkeypatch, cls=Answers)
+    main(
+        [
+            "--book_name",
+            str(srt_file),
+            "--api_format",
+            fmt,
+            "--accumulated_num",
+            "500",
+            "--single_translate",
+        ]
+    )
+    assert Answers.instances[-1].translated == [
+        "1\nLine.\n\n2\nLine.",
+        "4\nLine.\n\n5\nLine.",
+    ]
+    assert srt_file.with_name("subs_bilingual.srt").read_text() == source.replace(
+        "Line.", "Translated."
+    )
