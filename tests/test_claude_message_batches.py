@@ -627,7 +627,7 @@ def test_derived_cap_exceeds_an_explicit_thinking_budget(tmp_path, fake, batched
         loader.translate_model.batch_queue = None
     loader.make_bilingual_book()
     requests = [r["params"] for r in fake.created[0]] if batched else fake.live
-    assert requests and all(r["max_tokens"] > 9000 for r in requests)
+    assert requests and all(r["max_tokens"] == 9000 + 4096 for r in requests)
 
 
 def test_grown_cap_survives_a_transient_error_and_learns_the_gateway_limit(

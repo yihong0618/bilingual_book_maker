@@ -57,23 +57,20 @@ def reply_timeout(cap):
     )
 
 
-def thinking_floor(extra_body):
+def thinking_budget(extra_body):
     thinking = (extra_body or {}).get("thinking")
     budget = thinking.get("budget_tokens") if isinstance(thinking, dict) else None
-    return budget + 1 if type(budget) is int and budget > 0 else 1
+    return budget if type(budget) is int and budget > 0 else 0
 
 
 def batch_budget(extra_body):
-    return max(BATCH_REPLY_TOKENS, thinking_floor(extra_body))
+    return BATCH_REPLY_TOKENS + thinking_budget(extra_body)
 
 
 def reply_budget(source, extra_body=None):
     estimated = 2 * estimate_tokens(source) + REASONING_ALLOWANCE_TOKENS
-    return max(
-        INITIAL_REPLY_FLOOR,
-        thinking_floor(extra_body),
-        min(REPLY_TOKEN_CEILING, estimated),
-    )
+    translation_room = max(INITIAL_REPLY_FLOOR, min(REPLY_TOKEN_CEILING, estimated))
+    return translation_room + thinking_budget(extra_body)
 
 
 # The window this route falls back to when the CLI hands it a limit of 0.
@@ -690,15 +687,9 @@ class Claude(Base):
         explicit_cap = (self.extra_body or {}).get("max_tokens")
         override_cap = type(explicit_cap) is int and explicit_cap > 0
         ceilings = self.__dict__.setdefault("_reply_ceilings", {})
-        ceiling = ceilings.get(model, REPLY_TOKEN_CEILING)
-        cap = (
-            explicit_cap
-            if override_cap
-            else max(
-                thinking_floor(self.extra_body),
-                min(ceiling, reply_budget(source, self.extra_body)),
-            )
-        )
+        derived = reply_budget(source, self.extra_body)
+        ceiling = ceilings.get(model, max(REPLY_TOKEN_CEILING, derived))
+        cap = explicit_cap if override_cap else min(ceiling, derived)
         last_accepted = None
 
         def send(extra_body):
