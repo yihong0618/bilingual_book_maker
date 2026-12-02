@@ -1,5 +1,4 @@
 import sys
-from itertools import groupby
 from pathlib import Path
 
 from book_maker.files import sha256_bytes
@@ -74,14 +73,31 @@ class TXTBookLoader(BaseBookLoader):
             self._source_sha256,
             self.language,
             self._resolved_prompt(),
+            line_groups=True,
             batch_size=self.batch_size,
             sample_lines=self.test_num if self.is_test else None,
         )
         if self.resume:
             with read_progress(self.bin_path, self.txt_name) as state:
                 saved = state["paragraph_batches"]
+                binding = dict(state["text_settings"])
+                if "line_groups" not in binding:
+                    # The old loader split at every special line. Its prefix
+                    # still aligns if no saved request crossed such a line.
+                    from itertools import islice
+
+                    requested = (
+                        text for special, text in self._source_groups() if not special
+                    )
+                    if any(
+                        self._is_special_text(line)
+                        for batch in islice(requested, len(saved))
+                        for line in batch.split("\n")
+                    ):
+                        raise ValueError
+                    binding["line_groups"] = True
                 if (
-                    state["text_settings"] != self._binding
+                    binding != self._binding
                     or not isinstance(saved, list)
                     or len(saved)
                     > sum(not special for special, _ in self._source_groups())
@@ -116,13 +132,9 @@ class TXTBookLoader(BaseBookLoader):
 
     def _source_groups(self):
         lines = self.origin_book[: self.test_num] if self.is_test else self.origin_book
-        for special, group in groupby(lines, key=self._is_special_text):
-            if special:
-                yield True, "\n".join(group)
-                continue
-            prose = list(group)
-            for start in range(0, len(prose), self.batch_size):
-                yield False, "\n".join(prose[start : start + self.batch_size])
+        for start in range(0, len(lines), self.batch_size):
+            group = lines[start : start + self.batch_size]
+            yield all(self._is_special_text(line) for line in group), "\n".join(group)
 
     def _render_bilingual_result(self, translate_missing):
         result = []

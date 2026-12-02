@@ -98,23 +98,21 @@ def test_txt_resume_state_preserves_multiline_translations(tmp_path):
 
 
 @pytest.mark.parametrize("single", [False, True])
-def test_only_prose_is_requested_and_other_lines_stay_in_place(
-    tmp_path, monkeypatch, single
-):
+def test_only_wholly_special_groups_are_copied(tmp_path, monkeypatch, single):
     from make_book import main
     from pipeline_helpers import FakeTranslator, register_fake_format
 
     book = tmp_path / "book.txt"
     book.write_text(" 7 \n\nOne\nTwo\n10\n12\n   \nThree")
     fmt = register_fake_format(monkeypatch)
-    argv = ["--book_name", str(book), "--api_format", fmt]
+    argv = ["--book_name", str(book), "--api_format", fmt, "--batch_size", "2"]
     main([*argv, "--single_translate"] if single else argv)
-    assert FakeTranslator.instances[-1].translated == ["One\nTwo", "Three"]
+    assert FakeTranslator.instances[-1].translated == ["One\nTwo", "   \nThree"]
     expected = (
         " 7 \n\n"
         + ("" if single else "One\nTwo\n")
-        + "译:One\nTwo\n10\n12\n   \n"
-        + ("" if single else "Three\n")
+        + "译:One\nTwo\n10\n12\n"
+        + ("" if single else "   \nThree\n")
         + "译:Three"
     )
     assert (tmp_path / "book_bilingual.txt").read_text() == expected
@@ -128,3 +126,22 @@ def test_invalid_batch_size_stops_at_parse_time(size, capsys):
         parse_args(["--book_name", "book.txt", "--batch_size", size])
     assert stopped.value.code == 2
     assert "use a positive whole number" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("size,count", [(10, 315), (20, 158)])
+def test_line_groups_keep_the_sample_books_request_count(
+    tmp_path, monkeypatch, size, count
+):
+    from pathlib import Path
+    from make_book import main
+    from pipeline_helpers import FakeTranslator, register_fake_format
+
+    book = tmp_path / "book.txt"
+    book.write_bytes(
+        (
+            Path(__file__).resolve().parents[1] / "test_books/the_little_prince.txt"
+        ).read_bytes()
+    )
+    fmt = register_fake_format(monkeypatch)
+    main(["--book_name", str(book), "--api_format", fmt, "--batch_size", str(size)])
+    assert len(FakeTranslator.instances[-1].translated) == count
