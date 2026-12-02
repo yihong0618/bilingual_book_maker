@@ -282,6 +282,8 @@ def probe_structured_output(client, model, extra_body=None):
     except PROBE_TRANSIENT_ERRORS as e:
         raise ProbeDeferred(str(e)) from e
     except Exception as e:
+        if getattr(e, "status_code", None) in (502, 503, 504):
+            raise ProbeDeferred(str(e)) from e
         # Ambiguous (400 for an unknown param, 500 from a local server, ...):
         # not a usable endpoint for schemas either way, so degrade loudly.
         # redact: this request carries the client's --extra_headers, and a
@@ -482,6 +484,12 @@ def verify_model_routes(client, model_list, extra_body=None, probe=None):
     }
 
 
+PROBE_METHOD_MESSAGES = {
+    "shape": "[yellow]ℹ '{model}' honors JSON schema shape but not value constraints; using JSON schema for grouped translation[/yellow]",
+    "json": "[yellow]ℹ '{model}' returns JSON but does not apply the schema; using JSON object mode for grouped translation[/yellow]",
+}
+
+
 class CapabilityLedger:
     """What each model turned out to support, and how far it has been trusted.
 
@@ -562,18 +570,8 @@ class CapabilityLedger:
         stored = verdict if verdict in ("strict", "shape", "json") else False
         with self.lock:
             self.verdicts[model] = stored
-        if stored == "shape":
-            print(
-                f"[yellow]ℹ '{model}' honors JSON schema shape but not value "
-                f"constraints; using the delimiter method for translation, "
-                f"schema kept for classification[/yellow]"
-            )
-        elif stored == "json":
-            print(
-                f"[yellow]ℹ '{model}' returns JSON but does not apply the "
-                f"schema; using the delimiter method for translation, "
-                f"classification asks in the prompt[/yellow]"
-            )
+        if stored in PROBE_METHOD_MESSAGES:
+            print(PROBE_METHOD_MESSAGES[stored].format(model=model))
         elif not stored:
             print(
                 f"[yellow]ℹ '{model}' doesn't apply JSON schema ({verdict}), "

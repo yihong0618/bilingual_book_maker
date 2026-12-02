@@ -19,6 +19,7 @@ from openai import (
     APITimeoutError,
     AuthenticationError,
     BadRequestError,
+    InternalServerError,
     NotFoundError,
     PermissionDeniedError,
     RateLimitError,
@@ -126,10 +127,36 @@ class TestProbeErrorTaxonomy:
         with pytest.raises(ProbeDeferred):
             probe_structured_output(_client(Mock(side_effect=error)), "m")
 
+    @pytest.mark.parametrize("status", [502, 503, 504])
+    def test_gateway_outage_does_not_persist_a_verdict(self, status):
+        client = _client(
+            Mock(
+                side_effect=[
+                    _api_error(InternalServerError, status),
+                    _completion('{"probe":"schema_ok"}'),
+                ]
+            )
+        )
+        ledger = CapabilityLedger()
+
+        def probe(model):
+            return probe_structured_output(client, model)
+
+        assert ledger.ensure_verdict("m", probe) is False
+        assert ledger.ensure_verdict("m", probe) == "strict"
+
+    @pytest.mark.parametrize(
+        "degree,method",
+        [("shape", "JSON schema for grouped"), ("json", "JSON object mode")],
+    )
+    def test_probe_names_the_grouped_method(self, degree, method, capsys):
+        CapabilityLedger().record("model", degree)
+        assert method in " ".join(capsys.readouterr().out.split())
+
     def test_ambiguous_failures_grade_as_unusable(self):
         """A 500 from a quirky local server: not usable, but not fatal either."""
         verdict = probe_structured_output(
-            _client(Mock(side_effect=RuntimeError("boom"))), "m"
+            _client(Mock(side_effect=_api_error(InternalServerError, 500))), "m"
         )
         assert verdict.startswith("request rejected")
 
