@@ -11,6 +11,8 @@ from book_maker.request_retry import request_attempts
 from book_maker.utils import prompt_config_to_kwargs
 
 from .base_loader import BaseBookLoader
+from book_maker.redaction import redact
+
 from .plain_progress import progress_path, read_progress, settings, write_progress
 
 # This loader's own default prompt, and the reason it has one: a subtitle
@@ -237,7 +239,7 @@ class SRTBookLoader(BaseBookLoader):
             self.announce_saved_book(out_path)
 
         except (KeyboardInterrupt, Exception) as e:
-            print(e)
+            print(redact(e))
             print("you can resume it next time")
             self._save_progress()
             self._save_temp_book()

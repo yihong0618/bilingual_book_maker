@@ -541,3 +541,31 @@ def test_live_cli_discards_cut_groups_and_waits_out_cut_singles(
     assert waits == [1, 2]
     assert caplog.text.count(f"cut at {caps[-1]} tokens, after 777 output tokens") == 2
     assert all(b"CUT" not in f.read_bytes() for f in tmp_path.rglob("*") if f.is_file())
+
+
+@pytest.mark.parametrize("operation", ["retrieve", "results"])
+def test_repeatable_batch_read_waits_then_stops_without_resubmitting(
+    tmp_path, fake, operation
+):
+    from anthropic import APIStatusError
+
+    loader = make_loader(tmp_path, fake)
+    fake.processing_polls = 0
+    calls = []
+    waits = []
+
+    def read(batch_id):
+        calls.append(batch_id)
+        response = httpx.Response(
+            503 if len(calls) == 1 else 413,
+            request=httpx.Request("GET", "https://batch.test"),
+        )
+        raise APIStatusError("batch read failed", response=response, body=None)
+
+    setattr(fake.messages.batches, operation, read)
+    loader.translate_model.batch_queue.sleep = waits.append
+    with pytest.raises(BatchFailed):
+        loader.make_bilingual_book()
+    assert len(fake.created) == 1 and not fake.live
+    assert calls == ["msgbatch_1"] * 2 and waits == [1]
+    assert not (tmp_path / "book_bilingual.md").exists()

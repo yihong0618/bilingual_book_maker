@@ -22,7 +22,12 @@ from pydantic import ConfigDict, Field, ValidationError, create_model
 from rich import print
 from rich.markup import escape
 from .contributions import accept_wire_model, wire_model
-from ..request_retry import patient_retry, request_attempts
+from ..request_retry import (
+    RequestRefused,
+    patient_retry,
+    refused_by_provider,
+    request_attempts,
+)
 
 from .base_translator import (
     BUILTIN_PROMPT,
@@ -38,11 +43,9 @@ from .capabilities import (
     ENTRY_RUNG,
     RUNG_REFUSAL_ERRORS,
     CapabilityLedger,
-    ModelUnavailable,
     StructuredOutputUnsupported,
     StructuredRefusal,
     classify_bad_request,
-    describe_listing,
     probe_model_route,
     probe_structured_output,
     verify_model_routes,
@@ -597,34 +600,17 @@ class ChatGPTAPI(Base):
             # per run whatever it answers.
             state["pending"] = None
 
-            result = verify_model_routes(
-                self.openai_client,
-                pending,
-                extra_body=self.request_extra_body(),
-                # `--no-thinking` settles its spelling here, on the cheapest
-                # request of the run, rather than on a paid translate call.
-                probe=self._route_probe,
-            )
-            if not result["success"]:
-                listed = result["api_models"]
-                state["failure"] = ModelUnavailable(
-                    f"This endpoint served none of the models {pending}."
-                    + (f" It lists {describe_listing(listed)}." if listed else "")
-                    + " Check the model id, the API base, and your key's "
-                    "model permissions."
+            try:
+                verify_model_routes(
+                    self.openai_client,
+                    pending,
+                    probe=self._route_probe,
+                    extra_body=self.request_extra_body(),
                 )
-                raise state["failure"]
-
-            available = result["available_models"]
-            if available == pending:
-                return
-            # A partially available list narrows to what works, in the order
-            # the user gave. The model in hand may be one of the refused ones,
-            # in which case rotation restarts on the first that answered.
-            self._model_names = available
-            self.model_list = cycle(available)
-            if self.model not in available:
-                self.model = available[0]
+            except Exception as error:
+                if refused_by_provider(error):
+                    state["failure"] = error
+                raise
 
     def _probe_verdict(self, model=None):
         """The endpoint's graded schema support, probed once per model.
@@ -1372,6 +1358,7 @@ class ChatGPTAPI(Base):
             return compact_budget_for(self.model)
         return self.context_compact_at
 
+    @patient_retry()
     def _compact_request(self, messages):
         """The compact turn, asked with a cap on how long the report may be.
 
@@ -1434,8 +1421,8 @@ class ChatGPTAPI(Base):
             *self.session.messages(),
             {"role": "user", "content": prompt},
         ]
+        completion = self._compact_request(messages)
         try:
-            completion = self._compact_request(messages)
             # The handoff turn is billed like any other request — it carries
             # the whole window and answers with a report. Without this line
             # the meter understates a session run's cost worst exactly where
@@ -1444,7 +1431,12 @@ class ChatGPTAPI(Base):
             # also the one place a per-purpose meter would tag as compaction
             # rather than translation, if one is ever wanted.
             self._note_usage(completion)
-            report_text = completion.choices[0].message.content or ""
+            message = completion.choices[0].message
+            if getattr(message, "refusal", None):
+                raise RequestRefused(redact(message.refusal))
+            report_text = message.content or ""
+        except RequestRefused:
+            raise
         except Exception as e:
             # Keep the window. One rate-limited or dropped request is not a
             # reason to throw away a book's worth of accumulated context — the

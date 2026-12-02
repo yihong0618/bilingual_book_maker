@@ -22,13 +22,7 @@ from openai import (
     UnprocessableEntityError,
 )
 from rich import print
-from tenacity import (
-    retry,
-    retry_if_exception_type,
-    stop_after_attempt,
-    wait_exponential,
-)
-
+from ..request_retry import refused_by_provider, request_attempts
 from ..redaction import redact
 
 
@@ -98,10 +92,6 @@ STRUCTURED_PROBE_SCHEMA = {
 # refusal of the question is not an answer about the model (gpt-5 rejects
 # `max_tokens` outright, so a capped probe confirmed nothing).
 ROUTE_PROBE_PROMPT = "Reply with the single word: PONG."
-
-# How many listed model ids an error message may carry. A gateway lists
-# hundreds; the listing is a hint under the refusal, not the finding.
-LISTING_HINT_LIMIT = 12
 
 # What an endpoint says when it will not route a model: a 404, or for the
 # gateways that answer 400 instead, one of the phrases below. A 400 about a
@@ -282,7 +272,9 @@ def probe_structured_output(client, model, extra_body=None):
     except PROBE_TRANSIENT_ERRORS as e:
         raise ProbeDeferred(str(e)) from e
     except Exception as e:
-        if getattr(e, "status_code", None) in (502, 503, 504):
+        if refused_by_provider(e) and getattr(e, "status_code", None) not in (400, 422):
+            raise
+        if getattr(e, "status_code", None) in (408, 409, 502, 503, 504):
             raise ProbeDeferred(str(e)) from e
         # Ambiguous (400 for an unknown param, 500 from a local server, ...):
         # not a usable endpoint for schemas either way, so degrade loudly.
@@ -312,35 +304,6 @@ def classify_bad_request(error):
     ):
         return "max_tokens"
     return "other"
-
-
-@retry(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=2, max=10),
-    retry=retry_if_exception_type(Exception),
-    reraise=True,
-)
-def fetch_endpoint_models(client):
-    """Model ids the endpoint admits to, or None when it has no such endpoint.
-
-    None is not an error: plenty of OpenAI-compatible servers implement
-    `/chat/completions` and nothing else, so the caller falls back to asking
-    each named model directly.
-    """
-    try:
-        return [i["id"] for i in client.models.list().model_dump()["data"]]
-    except (NotFoundError, BadRequestError):
-        print(
-            "[yellow]This endpoint has no model listing to compare a name "
-            "against.[/yellow]"
-        )
-        return None
-    except Exception as e:
-        print(
-            f"[yellow]Error checking model availability: {redact(e)}. "
-            f"Retrying...[/yellow]"
-        )
-        raise
 
 
 def names_missing_model(error, model):
@@ -394,93 +357,22 @@ def probe_model_route(client, model, extra_body=None):
         if names_missing_model(e, model):
             raise ModelUnavailable(
                 f"This endpoint does not serve the model {model!r} " f"({redact(e)})."
-            ) from e
+            ) from None
         raise
     return None
 
 
-def _listing_hint(client):
-    """What the endpoint admits to serving, for an error message. Best effort."""
-    try:
-        return fetch_endpoint_models(client)
-    except Exception:
-        return None
-
-
-def describe_listing(api_models, limit=LISTING_HINT_LIMIT):
-    """A listing short enough to read under an error message."""
-    names = list(api_models or [])
-    if len(names) <= limit:
-        return f"{names}"
-    return f"{names[:limit]} and {len(names) - limit} more"
-
-
 def verify_model_routes(client, model_list, extra_body=None, probe=None):
-    """Which of `model_list` this endpoint actually serves, in the order given.
-
-    One route probe per model. A model that answers is usable; a model the
-    endpoint has no route for is dropped and named; anything else that goes
-    wrong is not evidence about the model, so the model is kept and the run
-    finds out from the real request, where transport failures belong.
-
-    Returns success plus the split, in the order the caller asked for, so
-    rotation order stays the order the user typed.
-
-    `probe` replaces `probe_model_route` for a caller that has something to
-    settle on this request — `--no-thinking` negotiates its field here,
-    because this is the cheapest request the run makes.
-    """
+    """Wait for each requested route in order, stopping at its first refusal."""
     probe = probe or probe_model_route
-    model_list = list(model_list)
-    # silent when every model answers: only a refusal is news
-    available, unavailable = [], []
-    for model_name in model_list:
-        try:
-            probe(client, model_name, extra_body=extra_body)
-        except ModelUnavailable as e:
-            print(f"[red]{redact(e)}[/red]")
-            unavailable.append(model_name)
-            continue
-        except Exception as e:
-            print(
-                f"[yellow]ℹ could not confirm {model_name!r} ({redact(e)}); "
-                f"that is no answer about the model, so the run keeps it"
-                f"[/yellow]"
-            )
-        available.append(model_name)
-
-    # a listing is a hint under a refusal, never a gate in front of one
-    api_models = _listing_hint(client) if unavailable else None
-    if unavailable and api_models:
-        print(f"[yellow]This endpoint lists: {describe_listing(api_models)}[/yellow]")
-
-    if not available:
-        print(
-            f"[red]Error: this endpoint served none of the models "
-            f"{model_list}.[/red]"
-        )
-        print(
-            "[yellow]Check the model id, the API base, and your key's model "
-            "permissions.[/yellow]"
-        )
-        return {
-            "success": False,
-            "available_models": [],
-            "unavailable_models": model_list,
-            "api_models": api_models,
-        }
-
-    if unavailable:
-        print(
-            f"[yellow]Warning: {unavailable} not served by this endpoint, "
-            f"using {available}[/yellow]"
-        )
-
+    models = list(model_list)
+    for model in models:
+        request_attempts()(probe, client, model, extra_body=extra_body)
     return {
         "success": True,
-        "available_models": available,
-        "unavailable_models": unavailable,
-        "api_models": api_models,
+        "available_models": models,
+        "unavailable_models": [],
+        "api_models": None,
     }
 
 

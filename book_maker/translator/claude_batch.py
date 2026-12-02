@@ -45,6 +45,9 @@ from pathlib import Path
 
 from rich import print
 
+from ..redaction import public_address, redact
+from ..request_retry import refused_by_provider, request_attempts
+
 # Anthropic's limits are 100,000 requests or 256 MB per batch; well under
 # both, so one book is a handful of batches at most and a request body
 # never has to be measured against the edge.
@@ -52,10 +55,6 @@ MAX_REQUESTS_PER_BATCH = 10_000
 MAX_BYTES_PER_BATCH = 100 * 1024 * 1024
 
 POLL_SECONDS = 30
-# Waits after a failed poll, doubling, capped per wait and never in count.
-RETRY_MIN_SECONDS = 5
-RETRY_MAX_SECONDS = 300
-
 SUBMIT_UNKNOWN = (
     "The Message Batch submission recorded in {path} has no batch id: the "
     "create request was sent and its outcome is unknown, so it may have been "
@@ -202,6 +201,7 @@ class ClaudeBatchQueue:
         meter counts the original tokens at the batch rate.
         """
         self._refuse_unknown_submission()
+        client = client.with_options(max_retries=0)
         keys = [key for key in self.pending if not self._submitted(key)]
         for chunk in self._chunks(keys):
             self._submit(client, chunk)
@@ -222,30 +222,40 @@ class ClaudeBatchQueue:
     def _load(self):
         if self.state_path.is_file():
             state = json.loads(self.state_path.read_text(encoding="utf-8"))
-            if (state.get("endpoint"), state.get("model")) != (
-                self.endpoint,
-                self.model,
+            recorded = state.get("endpoint", "")
+            identity = state.get("endpoint_digest", request_key(recorded))
+            if (
+                identity != request_key(self.endpoint)
+                or state.get("model") != self.model
             ):
                 raise BatchFailed(
                     STATE_OTHER_ENDPOINT.format(
                         path=self.state_path,
-                        old=state.get("endpoint"),
+                        old=public_address(recorded),
                         old_model=state.get("model"),
-                        new=self.endpoint,
+                        new=public_address(self.endpoint),
                         new_model=self.model,
                     )
                 )
+            state.update(self._endpoint_fields())
             state.setdefault("batches", [])
             state.setdefault("results", {})
             state.setdefault("submitting", None)
             return state
         return {
-            "endpoint": self.endpoint,
+            **self._endpoint_fields(),
             "model": self.model,
             "batches": [],
             "submitting": None,
             "results": {},
         }
+
+    def _endpoint_fields(self):
+        address = public_address(self.endpoint)
+        fields = {"endpoint": address}
+        if address != self.endpoint:
+            fields["endpoint_digest"] = request_key(self.endpoint)
+        return fields
 
     def _save(self):
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -297,13 +307,13 @@ class ClaudeBatchQueue:
                 max_retries=0, timeout=600
             ).messages.batches.create(requests=requests)
         except APIStatusError as err:
-            if 400 <= err.status_code < 500 and err.status_code not in (408, 409, 429):
+            if refused_by_provider(err):
                 # Refused outright: nothing was created, nothing billed.
                 self.state["submitting"] = None
                 self._save()
                 raise BatchFailed(
-                    f"Anthropic refused the Message Batch ({err.status_code}): {err}"
-                ) from err
+                    f"Anthropic refused the Message Batch ({err.status_code}): {redact(err)}"
+                ) from None
             raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from err
         except Exception as err:
             raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from err
@@ -323,24 +333,15 @@ class ClaudeBatchQueue:
         )
 
     def _patiently(self, what, call):
-        """`call()`, retried on anything but a refusal of the credentials."""
-        from anthropic import APIStatusError
-
-        wait = RETRY_MIN_SECONDS
-        while True:
-            try:
-                return call()
-            except APIStatusError as err:
-                if err.status_code in (401, 403, 404):
-                    raise BatchFailed(f"{what}: {err}") from err
-                reason = f"HTTP {err.status_code}"
-            except (KeyboardInterrupt, SystemExit):
-                raise
-            except Exception as err:
-                reason = f"{type(err).__name__}: {err}"
-            print(f"[yellow]{what} failed ({reason}); retrying in {wait}s[/yellow]")
-            self.sleep(wait)
-            wait = min(wait * 2, RETRY_MAX_SECONDS)
+        """Polling and result reads can safely repeat; batch creation cannot."""
+        attempts = request_attempts()
+        attempts.sleep = self.sleep
+        try:
+            return attempts(call)
+        except Exception as error:
+            if refused_by_provider(error):
+                raise BatchFailed(f"{what}: {redact(error)}") from None
+            raise
 
     def _wait(self, client, batch):
         said = None
@@ -376,7 +377,11 @@ class ClaudeBatchQueue:
                 if note_usage is not None:
                     note_usage(result.message)
             elif result.type == "errored":
-                stored["error"] = result.error.model_dump(mode="json")
+                detail = result.error.model_dump(mode="json")
+                reason = detail.get("error") or {}
+                if "message" in reason:
+                    reason["message"] = redact(reason["message"])
+                stored["error"] = detail
             self.state["results"][entry.custom_id] = stored
             kind = (
                 result.type

@@ -465,13 +465,13 @@ class TestCompactResilience:
             is_compact = HANDOFF_MARKER in call["messages"][-1]["content"]
             if is_compact and state["left"] > 0:
                 state["left"] -= 1
-                raise RuntimeError("boom")
+                return _completion("")
             return real(**call)
 
         t.openai_client.chat.completions.create = Mock(side_effect=create)
         return t
 
-    def test_a_transient_failure_keeps_the_history(self, tmp_path):
+    def test_an_empty_report_keeps_the_history(self, tmp_path):
         t = self._failing(tmp_path, failures=1)
         for _ in range(3):
             t.get_translation(self.UNIT)
@@ -561,7 +561,7 @@ class TestCompactIsVisible:
             # Fail only the compact turn; the translation itself must succeed
             # or the run never reaches the compact at all.
             if HANDOFF_MARKER in call["messages"][-1]["content"]:
-                raise RuntimeError("boom")
+                return _completion("")
             return real(**call)
 
         t.openai_client.chat.completions.create = Mock(side_effect=create)

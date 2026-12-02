@@ -1501,44 +1501,18 @@ def test_a_route_refusal_is_not_re_probed_by_every_retry():
     assert create.call_count == 1
 
 
-def test_the_check_narrows_the_list_to_the_models_that_answer():
+def test_a_partially_available_model_list_is_not_silently_narrowed():
     create = Mock(
         side_effect=[
             _completion("PONG"),
             _api_error(NotFoundError, 404, "no such model"),
-            _completion("PONG"),
-            _completion('{"probe":"schema_ok"}'),
         ]
     )
     translator = _routed(create, models=["gpt-a", "ghost", "gpt-c"])
-
-    translator._probe_verdict()
-
-    assert translator._model_names == ["gpt-a", "gpt-c"]
-    # rotation keeps the order the user typed, minus what the endpoint refused
-    assert [next(translator.model_list) for _ in range(3)] == [
-        "gpt-a",
-        "gpt-c",
-        "gpt-a",
-    ]
-
-
-def test_a_refused_current_model_is_replaced_by_one_that_answers():
-    create = Mock(
-        side_effect=[
-            _api_error(NotFoundError, 404, "no such model"),
-            _completion("PONG"),
-            _completion('{"probe":"schema_ok"}'),
-        ]
-    )
-    translator = _routed(create, models=["ghost", "gpt-c"])
-    assert translator.model == "ghost"
-
-    translator._probe_verdict()
-
-    assert translator.model == "gpt-c"
-    # the capability probe asked about the survivor, not the refused model
-    assert create.call_args_list[-1].kwargs["model"] == "gpt-c"
+    with pytest.raises(ModelUnavailable, match="ghost"):
+        translator._probe_verdict()
+    assert create.call_count == 2
+    assert translator._model_names == ["gpt-a", "ghost", "gpt-c"]
 
 
 def test_a_model_the_endpoint_serves_but_does_not_list_is_kept():
@@ -1573,10 +1547,12 @@ def test_the_classification_path_checks_the_route_too():
         translator.structured_json("classify", {"schema": {}})
 
 
-def test_a_transport_failure_never_reads_as_a_missing_model(capsys):
+def test_a_transport_failure_never_reads_as_a_missing_model(capsys, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _: None)
     create = Mock(
         side_effect=[
             APIConnectionError(request=httpx.Request("POST", "https://x/v1")),
+            _completion("PONG"),
             _completion('{"probe":"schema_ok"}'),
         ]
     )

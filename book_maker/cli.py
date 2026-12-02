@@ -94,7 +94,7 @@ from book_maker.translator import (
 )
 from book_maker.redaction import redact
 from book_maker.translator.base_translator import Base, builtin_pair
-from book_maker.translator.capabilities import ModelUnavailable
+from book_maker.request_retry import refused_by_provider
 from book_maker.translator.claude_batch import BatchFailed
 from book_maker.utils import LANGUAGES, TO_LANGUAGE_CODE, parse_language_spec
 
@@ -470,9 +470,9 @@ def resolve_plan_mode(
         return "none", "this endpoint offers no JSON-schema verdict"
     try:
         verdict = probe()
-    except ModelUnavailable:
-        raise  # no model to fall back to; the message names it
     except Exception as e:
+        if refused_by_provider(e):
+            raise
         # A probe that *failed* is not an endpoint found bare: the trouble is
         # as likely to be the transport, which a conversation would hit too.
         # Tag mode still works; the failure surfaces at the first translation
@@ -2021,7 +2021,7 @@ def main(argv=None, *, markdown_loader_class=None):
             try:
                 e.translate_model.preflight()
             except Exception as err:
-                if not getattr(err, "user_facing", False):
+                if not (getattr(err, "user_facing", False) or refused_by_provider(err)):
                     raise
                 print(f"[bold red]{escape(redact(err))}[/bold red]")
                 sys.exit(1)
@@ -2073,7 +2073,7 @@ def main(argv=None, *, markdown_loader_class=None):
         except Exception as err:
             # a model the endpoint will not serve is refused here; the
             # message is the whole explanation
-            if not getattr(err, "user_facing", False):
+            if not (getattr(err, "user_facing", False) or refused_by_provider(err)):
                 raise
             print(f"[bold red]{escape(redact(err))}[/bold red]")
             sys.exit(1)

@@ -39,7 +39,7 @@ FATAL_ERROR_NAMES = frozenset(
 TRANSIENT_CLIENT_STATUSES = frozenset({408, 409, 429})
 
 
-class RequestRefused(Exception):
+class RequestRefused(RuntimeError):
     """A provider's definitive no, from a route with no SDK error classes.
 
     A bare HTTP client has one error for every status, and some SDKs one
@@ -51,13 +51,15 @@ class RequestRefused(Exception):
 
 
 def refused_by_provider(error):
-    """Whether `error` is a provider's definitive no, raised by its SDK.
-
-    The classes `FATAL_ERROR_NAMES` lists: a rejected key, a model that does
-    not exist, a request the endpoint will not take. Their message is the
-    endpoint's own reason, so a caller prints it without a traceback.
-    """
-    return isinstance(error, Exception) and type(error).__name__ in FATAL_ERROR_NAMES
+    """Prefer the wire status; use SDK class names only without one."""
+    status = getattr(error, "status_code", None)
+    if not isinstance(status, int):
+        status = getattr(getattr(error, "response", None), "status_code", None)
+    if isinstance(status, int):
+        return is_refusal(status)
+    return (
+        isinstance(error, RequestRefused) or type(error).__name__ in FATAL_ERROR_NAMES
+    )
 
 
 def is_refusal(status):
@@ -95,7 +97,7 @@ def _is_retryable(error):
     """Whether waiting could plausibly change the answer."""
     if not isinstance(error, Exception) or isinstance(error, FATAL_ERROR_TYPES):
         return False
-    return type(error).__name__ not in FATAL_ERROR_NAMES
+    return not refused_by_provider(error)
 
 
 def _say_retrying(retry_state):

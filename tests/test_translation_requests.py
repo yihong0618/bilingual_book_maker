@@ -214,3 +214,144 @@ def test_unauthorized_txt_run_does_not_send_the_next_line(tmp_path, monkeypatch)
         loader.make_bilingual_book()
     assert isinstance(caught.value.__cause__, AuthenticationError)
     assert len(sent) == 1 and not output.exists()
+
+
+@pytest.mark.parametrize("status", [401, 402, 413, 404])
+def test_startup_refusal_does_not_probe_a_second_model(tmp_path, monkeypatch, status):
+    from make_book import main
+
+    book = tmp_path / "book.epub"
+    _write_epub(book, [("chapter.xhtml", ["First.", "Second."])])
+    sent = []
+
+    def send(_client, request, **kwargs):
+        sent.append(request.url.path)
+        return httpx.Response(
+            status, request=request, json={"error": {"message": "refused"}}
+        )
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    monkeypatch.setattr("time.sleep", lambda _: pytest.fail("wait on refusal"))
+    with pytest.raises(SystemExit) as stopped:
+        main(
+            [
+                "--book_name",
+                str(book),
+                "--key",
+                "offline-key",
+                "--model_list",
+                "first,second",
+            ]
+        )
+    assert stopped.value.code == 1
+    assert len(sent) == 1 and sent[0].endswith("/chat/completions")
+    assert not (tmp_path / "book_bilingual.epub").exists()
+
+
+@pytest.mark.parametrize("fmt", ["openai", "anthropic"])
+def test_handoff_weather_and_refusal_never_buy_the_next_unit(
+    tmp_path, monkeypatch, fmt
+):
+    from make_book import main
+    from book_maker.session_context import handoff_prompt
+    from book_maker.translator.capabilities import ROUTE_PROBE_PROMPT
+    from test_claude_message_batches import message
+
+    book = tmp_path / "book.md"
+    book.write_text("First paragraph. " * 500 + "\n\nNext paragraph.\n")
+    handoffs = []
+    units = []
+    waits = []
+
+    def send(_client, request, **kwargs):
+        body = json.loads(request.content)
+        prompt = body["messages"][-1]["content"]
+        if handoff_prompt()[:40] in prompt:
+            handoffs.append(prompt)
+            status = 503 if len(handoffs) == 1 else 402
+            return httpx.Response(
+                status, request=request, json={"error": {"message": "refused"}}
+            )
+        if prompt == ROUTE_PROBE_PROMPT or "response_format" in body:
+            answer = reply("no schema")
+        else:
+            units.append(prompt)
+            answer = (
+                reply("Translated.")
+                if fmt == "openai"
+                else httpx.Response(
+                    200, json=message("Translated.").model_dump(mode="json")
+                )
+            )
+        answer.request = request
+        return answer
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    monkeypatch.setattr("time.sleep", waits.append)
+    with pytest.raises((Exception, SystemExit)):
+        main(
+            [
+                "--book_name",
+                str(book),
+                "--api_format",
+                fmt,
+                "--key",
+                "offline-key",
+                "--model",
+                "model",
+                "--batch_size",
+                "1",
+                "--use_context",
+                "session",
+                "--context-compact-at",
+                "1500",
+            ]
+        )
+    assert len(handoffs) == 2 and handoffs[0] == handoffs[1]
+    assert len(units) == 1 and "First paragraph." in units[0]
+    assert waits == [1]
+    assert not (tmp_path / "book_bilingual.md").exists()
+
+
+def test_claude_retries_the_live_unit_but_not_a_wrong_wire(
+    tmp_path, monkeypatch, capsys
+):
+    from make_book import main
+
+    book = tmp_path / "book.epub"
+    _write_epub(book, [("chapter.xhtml", ["First.", "Second."])])
+    sent = []
+    waits = []
+    key = "offline-secret-key"
+
+    def send(_client, request, **kwargs):
+        sent.append(request.content)
+        status = 503 if len(sent) < 4 else 405
+        return httpx.Response(
+            status, request=request, json={"error": {"message": f"no route for {key}"}}
+        )
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    monkeypatch.setattr("time.sleep", waits.append)
+    with pytest.raises(SystemExit) as stopped:
+        main(
+            [
+                "--book_name",
+                str(book),
+                "--api_format",
+                "anthropic",
+                "--api_base",
+                "https://gateway.test",
+                "--model",
+                "model",
+                "--key",
+                key,
+                "--translate-tags",
+                "p",
+            ]
+        )
+    assert stopped.value.code == 1
+    assert len(sent) == 4 and len(set(sent)) == 1 and waits == [1, 2, 4]
+    text = capsys.readouterr().out
+    assert "--api_format openai" in " ".join(text.split()) and key not in text
+    assert not (tmp_path / "book_bilingual.epub").exists()

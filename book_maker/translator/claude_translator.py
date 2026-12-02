@@ -25,12 +25,15 @@ from ..session_context import (
     handoff_prompt,
     seed_cap,
 )
-from ..redaction import remember
-from ..structured import RungRejected
+from ..redaction import public_address, redact, remember
 
 REPLY_TOKEN_CEILING = 8192
 BATCH_REPLY_TOKENS = 4096  # Part of the durable Message Batch request key.
 CUT_REPLY = "the reply was cut at {cap} tokens, after {output} output tokens"
+WRONG_WIRE = (
+    "{address} does not answer the anthropic shape at /v1/messages ({reason}). "
+    "If it is an OpenAI-compatible endpoint, pass --api_format openai."
+)
 REFUSED_REPLY = "The endpoint refused the request."
 UNFINISHED_REPLY = "The endpoint stopped without finishing the reply ({reason})."
 
@@ -48,35 +51,6 @@ def reply_budget(source):
 DEFAULT_CONTEXT_PARAGRAPH_LIMIT = config["translator"]["chatgptapi"][
     "context_paragraph_limit"
 ]
-
-# What an endpoint says when the history itself is what it refused. Matched on
-# the text as well as the status, because the gateways that serve this shape do
-# not all raise the SDK's own error types.
-_TOO_LONG = re.compile(
-    r"prompt is too long|context[ _-]?length|context window|"
-    r"too many tokens|maximum context|request too large",
-    re.IGNORECASE,
-)
-
-
-def _history_too_long(reason) -> bool:
-    """Whether a failed compact is plausibly this window's size, not the weather.
-
-    That distinction is what decides whether the failure is worth retrying. A
-    rate limit, a dropped connection or a 5xx clears on its own, and throwing
-    away a book's accumulated context over one is precisely what the retry
-    exists to prevent. A history that does not fit clears never, and it takes
-    the whole run with it: the retry only happens on the next paragraph, and
-    that paragraph's request carries this same history plus the paragraph, so
-    it is refused first and the retry is never reached. Anything else the
-    endpoint refuses outright is read the same way, because the next request
-    is this one with more in it.
-    """
-    status = getattr(reason, "status_code", None)
-    if isinstance(status, int) and not isinstance(status, bool):
-        # 408 and 429 are the two 4xx that mean "later", not "no".
-        return 400 <= status < 500 and status not in (408, 429)
-    return bool(_TOO_LONG.search(str(reason)))
 
 
 def _sdk_base_url(api_base):
@@ -247,7 +221,9 @@ class Claude(Base):
         base_url = _sdk_base_url(api_base)
         self.api_url = base_url or "https://api.anthropic.com"
         # One key, not the whole comma-separated list; rotate_key advances it.
-        self.client = Anthropic(base_url=base_url, api_key=next(self.keys), timeout=20)
+        self.client = Anthropic(
+            base_url=base_url, api_key=next(self.keys), timeout=20, max_retries=0
+        )
         self.model = "claude-haiku-4-5-20251001"  # default it for now
         self.language = language
         # `_uses_stock_prompt` is construction-time intent, because
@@ -357,7 +333,7 @@ class Claude(Base):
         while True:
             control = self._no_thinking_control(model)
             try:
-                return send(self._extra_body_with(control))
+                return request_attempts()(send, self._extra_body_with(control))
             except (BadRequestError, UnprocessableEntityError) as error:
                 if not control or not reasoning.ANTHROPIC_CONTROLS.rejected(
                     self.api_url, model, error, sent=control
@@ -409,11 +385,13 @@ class Claude(Base):
         official = host == "anthropic.com" or host.endswith(".anthropic.com")
         if official or status not in (404, 405):
             raise error
-        raise RuntimeError(
-            f"{self.api_url} does not answer the anthropic shape at "
-            f"/v1/messages ({error}). If it is an OpenAI-compatible endpoint, "
-            f"pass --api_format openai."
-        ) from error
+        address = public_address(self.api_url)
+        raise RequestRefused(
+            WRONG_WIRE.format(
+                address=address,
+                reason=redact(str(error).replace(self.api_url, address)),
+            )
+        ) from None
 
     def _user_content(self, text, template=None):
         """The user message for one unit.
@@ -565,23 +543,25 @@ class Claude(Base):
         # the seed whatever arrives, so the headroom costs some output tokens
         # on one request per window and cannot make the seed bigger.
         cap = SEED_MAX_TOKENS + REASONING_ALLOWANCE_TOKENS
-        try:
-            r = self._negotiating(
-                lambda extra_body: self.client.messages.create(
-                    max_tokens=cap,
-                    messages=messages,
-                    # The same system message every other request on this
-                    # route sends, `--source_lang` note included: the compact
-                    # turn used the raw attribute and so ran under different
-                    # standing instructions than the window it was condensing.
-                    system=self.standing_instructions(),
-                    temperature=self.temperature,
-                    model=self.model,
-                    extra_body=extra_body,
-                    **self._cache_kwargs(),
-                )
+        r = self._negotiating(
+            lambda extra_body: self.client.messages.create(
+                max_tokens=cap,
+                messages=messages,
+                # The same system message every other request on this
+                # route sends, `--source_lang` note included: the compact
+                # turn used the raw attribute and so ran under different
+                # standing instructions than the window it was condensing.
+                system=self.standing_instructions(),
+                temperature=self.temperature,
+                model=self.model,
+                extra_body=extra_body,
+                **self._cache_kwargs(),
             )
-            self._note_usage(r)
+        )
+        self._note_usage(r)
+        if getattr(r, "stop_reason", None) == "refusal":
+            raise RequestRefused(REFUSED_REPLY)
+        try:
             report_text = _text_blocks(r)
             if report_text and getattr(r, "stop_reason", None) == "max_tokens":
                 self._compact_failed(
@@ -624,17 +604,6 @@ class Claude(Base):
                 )
         self.session.reset(seed=report.seed_text(seed_cap(budget)))
 
-    def _compact_failed(self, reason, budget, force_give_up=False):
-        """The shared failure path, plus the one refusal only this route sees.
-
-        An endpoint saying the history itself is what it refused cannot be
-        retried at all: the retry is deferred to a paragraph whose request
-        carries that same history and is refused before it.
-        """
-        super()._compact_failed(
-            reason, budget, force_give_up=force_give_up or _history_too_long(reason)
-        )
-
     def _chat_completion(self, prompt, model=None):
         """One question, one answer — the channel plan classification needs.
 
@@ -656,7 +625,7 @@ class Claude(Base):
             )
         except (BadRequestError, UnprocessableEntityError) as e:
             self.warn_if_extras_refused(e)
-            raise RungRejected(e) from e
+            raise
         except APIStatusError as e:
             self._explain_wrong_shape(e)
 

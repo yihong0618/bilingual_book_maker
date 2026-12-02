@@ -249,13 +249,13 @@ class TestCompactResilience:
         def create(**call):
             if HANDOFF_MARKER in call["messages"][-1]["content"] and state["left"] > 0:
                 state["left"] -= 1
-                raise RuntimeError("boom")
+                return SimpleNamespace(content=[])
             return real(**call)
 
         t.client.messages.create = Mock(side_effect=create)
         return t
 
-    def test_a_transient_failure_keeps_the_history(self, tmp_path):
+    def test_an_empty_report_keeps_the_history(self, tmp_path):
         t = self._failing(tmp_path, failures=1)
         for _ in range(3):
             t.translate(self.UNIT)
@@ -533,7 +533,7 @@ class TestHandoffCutWhileThinking:
             f"after ? output tokens"
         ) in out
 
-    @pytest.mark.parametrize("stop_reason", ["end_turn", "refusal", None])
+    @pytest.mark.parametrize("stop_reason", ["end_turn", None])
     def test_an_empty_reply_for_any_other_reason_keeps_todays_words(
         self, tmp_path, capsys, stop_reason
     ):
@@ -611,40 +611,13 @@ class TestOversizedHistoryDoesNotWedge:
         t.client.messages.create = Mock(side_effect=create)
         return t
 
-    def test_a_refused_compact_starts_the_next_window(self, tmp_path):
+    def test_a_refused_compact_stops_without_erasing_the_window(self, tmp_path):
         t = self._endpoint(tmp_path, _Refused("prompt is too long"))
         t.translate(self.UNIT)
-        t.translate(self.UNIT)
-        assert t.session.messages() == []
-
-    def test_the_run_still_advances(self, tmp_path):
-        t = self._endpoint(tmp_path, _Refused("prompt is too long"))
-        assert [t.translate(self.UNIT) for _ in range(6)] == ["译文"] * 6
-
-    def test_the_message_alone_is_enough_to_recognise_it(self, tmp_path):
-        """A gateway need not raise the SDK's error type to be understood."""
-        boom = RuntimeError("prompt is too long: 210000 tokens > 200000 maximum")
-        t = self._endpoint(tmp_path, boom)
-        assert [t.translate(self.UNIT) for _ in range(6)] == ["译文"] * 6
-
-    def test_a_rate_limited_compact_still_keeps_its_history(self, tmp_path):
-        """The retry is for the weather, and a 429 is weather."""
-        t = _translator(
-            ["译文"] * 40,
-            context_compact_at=self.BUDGET,
-            handoff_path=tmp_path / "h.md",
-        )
-        real = t.client.messages.create
-
-        def create(**call):
-            if HANDOFF_MARKER in call["messages"][-1]["content"]:
-                raise _RateLimited("rate limited")
-            return real(**call)
-
-        t.client.messages.create = Mock(side_effect=create)
-        t.translate(self.UNIT)
-        t.translate(self.UNIT)
-        assert t.session.messages(), "a rate limit cost the accumulated context"
+        with pytest.raises(_Refused):
+            t.translate(self.UNIT)
+        assert t.session.messages()
+        assert t.client.messages.create.call_count == 3
 
 
 class TestCompactIsVisible:
