@@ -31,7 +31,7 @@ from .messages import (
     STAGE_COMPLETE,
     TITLE_HEADING_ADDED,
 )
-from .pdf_common import PAGE_MARKER, heading_for_top
+from .pdf_common import PAGE_MARKER, heading_for_top, pdf_heading_title
 from .pdf_furniture import repetition_summary
 from .preflight import inspect, parse_markdown
 
@@ -109,7 +109,7 @@ def import_markdown(
     bundle.set_stage(stage, "running")
 
     try:
-        working, notes = _normalized(raw, origin or source_file)
+        working, notes = _normalized(raw, origin or source_file, bundle)
         for line in notes:
             print(line)
         rewritten, copied = _relocate_assets(working, source_file.parent, bundle)
@@ -162,7 +162,7 @@ def import_markdown(
     return report
 
 
-def _normalized(raw, origin):
+def _normalized(raw, origin, bundle):
     """`(text to import, lines to print)`: Datalab's forms rewritten.
 
     The lines are the rewrite's summary, then what the operator should read
@@ -177,7 +177,7 @@ def _normalized(raw, origin):
     lines = result.lines()
     first = PAGE_MARKER.search(text)
     first_page = int(first.group(1)) if first else None
-    headed = heading_for_top(text, first_page, Path(origin).stem)
+    headed = heading_for_top(text, first_page, pdf_heading_title(bundle, origin))
     if headed is not None:
         text, heading = headed
         lines.append(

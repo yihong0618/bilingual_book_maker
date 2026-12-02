@@ -93,6 +93,7 @@ from .pdf_common import (
     dense_pages,
     first_selected_page,
     heading_for_top,
+    pdf_heading_title,
     strip_control_characters,
     text_layer_report,
 )
@@ -1233,7 +1234,7 @@ def extract_pdf(
         source.write_text(text, encoding="utf-8")
         silent = check_recognised_text(source, missing)
         first = first_selected_page(page_range)
-        headed = heading_for_top(text, first, pdf.stem)
+        headed = heading_for_top(text, first, pdf_heading_title(bundle, pdf))
         heading_note = None
         if headed is not None:
             text, heading_text = headed

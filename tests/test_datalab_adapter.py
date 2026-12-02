@@ -667,3 +667,35 @@ def test_extracted_repetition_is_reported_but_not_edited(
         assert not summaries and "Headings: H1" not in output
     assert bundle.raw_source.read_text().strip() == markdown.strip()
     assert bundle.source.read_text().strip() == markdown.strip()
+
+
+@pytest.mark.parametrize(
+    "suffix,title",
+    [(" (one.example, two.test)", "Novel"), (" (A Writer)", "Novel (A Writer)")],
+)
+def test_only_site_names_are_removed_from_a_new_pdf_title(
+    tmp_path, bundle, pandoc, suffix, title
+):
+    from pipeline_helpers import write_pdf
+
+    pdf = tmp_path / f"Novel{suffix}.pdf"
+    write_pdf(pdf)
+    result = completed(
+        "{0}------------------------------------------------\n\nProse.", images={}
+    )
+    session = FakeSession(post=[accepted()], get=[result])
+    extract(bundle, pdf, session, pandoc)
+    assert f"# {title}\n" in bundle.source.read_text()
+    assert bundle.read_manifest()["source"]["title"] == title
+    if title != pdf.stem:
+        # An old bundle already published the full stem as its title.
+        from book_maker.pipeline.bundle import sha256_text
+
+        before = bundle.source.read_text().replace(f"# {title}\n", f"# {pdf.stem}\n")
+        bundle.source.write_text(before)
+        bundle.update_manifest(
+            source={"title": pdf.stem, "working_sha256": sha256_text(before)}
+        )
+        session._get = [result]
+        extract(bundle, pdf, session, pandoc)
+        assert bundle.source.read_text() == before
