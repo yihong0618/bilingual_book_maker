@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 
 from .endpoints import JEV_PATH  # noqa: F401  (re-exported for callers)
 from .redaction import public_address
-from .request_retry import refused_by_provider
+from .request_retry import RequestRefused, is_refusal, refused_by_provider
 
 # --------------------------------------------------------------------------
 # The question and the answer
@@ -551,9 +551,6 @@ JEV_TIMEOUT = 120
 # the errors stay non-fatal (owner ruling 260907: patient waits, capped per
 # wait, never in attempts). A `retry-after` header is honoured up to it.
 JEV_WAIT_CAP = 120
-# Statuses that are the request's own fault: asking again sends the same
-# thing and gets the same answer.
-JEV_FATAL_STATUSES = frozenset({400, 401, 403, 404, 405, 413, 422})
 
 
 def parse_min_confidence(raw):
@@ -590,7 +587,7 @@ def jev_min_confidence(flag=None):
         raise SystemExit(f"{JEV_MIN_CONFIDENCE_ENV} {err}")
 
 
-class JevFatal(Exception):
+class JevFatal(RequestRefused):
     """TypeSafe refused the request itself (a key, a malformed question)."""
 
 
@@ -805,7 +802,7 @@ class JevBackend:
                 status = response.status_code
                 if status == 200:
                     return response.json()
-                detail = redact((getattr(response, "text", "") or "")[:300])
+                detail = redact(getattr(response, "text", "") or "")[:300]
                 if 300 <= status < 400:
                     where = (getattr(response, "headers", None) or {}).get(
                         "location", "no location"
@@ -815,7 +812,7 @@ class JevBackend:
                         "redirects are not followed, so name the final address "
                         "with --classify-base-url"
                     )
-                if status in JEV_FATAL_STATUSES:
+                if is_refusal(status):
                     raise JevFatal(f"jev answered {status}: {detail}")
                 why = f"HTTP {status}: {detail}"
                 retry_after = _retry_after(getattr(response, "headers", None))

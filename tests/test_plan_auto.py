@@ -700,3 +700,36 @@ def test_refused_classifier_never_falls_back_to_translation(
     if "--provider" in flags:
         assert sent[0].port == 8081
     assert not src.with_name(src.stem + "_bilingual.epub").exists()
+
+
+def test_payment_refusal_from_jev_stops_the_book(tmp_path, monkeypatch):
+    import requests
+    from make_book import main
+
+    src = tmp_path / BOOK.name
+    shutil.copy(BOOK, src)
+    requests_seen = []
+
+    def post(url, **kwargs):
+        requests_seen.append(url)
+        response = requests.Response()
+        response.status_code = 402
+        response._content = b"payment required"
+        return response
+
+    monkeypatch.setattr(requests, "post", post)
+    with pytest.raises(SystemExit) as stopped:
+        main(
+            [
+                "--book_name",
+                str(src),
+                "--model",
+                "google",
+                "--classify-model",
+                "jev",
+                "--classify-key",
+                "offline",
+            ]
+        )
+    assert stopped.value.code == 1 and len(requests_seen) == 1
+    assert not src.with_name(src.stem + "_bilingual.epub").exists()
