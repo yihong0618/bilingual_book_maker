@@ -86,24 +86,8 @@ class TXTBookLoader(BaseBookLoader):
         if self.resume and resume_available(self.bin_path, self.txt_name):
             with read_progress(self.bin_path) as state:
                 saved = state["paragraph_batches"]
-                binding = dict(state["text_settings"])
-                if "line_groups" not in binding:
-                    # The old loader split at every special line. Its prefix
-                    # still aligns if no saved request crossed such a line.
-                    from itertools import islice
-
-                    requested = (
-                        text for special, text in self._source_groups() if not special
-                    )
-                    if any(
-                        self._is_special_text(line)
-                        for batch in islice(requested, len(saved))
-                        for line in batch.split("\n")
-                    ):
-                        raise ValueError
-                    binding["line_groups"] = True
                 if (
-                    binding != self._binding
+                    state["text_settings"] != self._binding
                     or not isinstance(saved, list)
                     or len(saved)
                     > sum(not special for special, _ in self._source_groups())
