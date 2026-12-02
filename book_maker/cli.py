@@ -1512,10 +1512,14 @@ def main(argv=None, *, markdown_loader_class=None):
 
         from book_maker.loader.plan import build_plan, is_fixed_layout
 
-        from book_maker.loader.epub_loader import check_file_filters_against
+        from book_maker.loader.epub_loader import (
+            check_file_filters_against,
+            remove_prior_credit,
+        )
 
         require_unprotected_epub(options.book_name)
         book = _epub.read_epub(options.book_name)
+        remove_prior_credit(book)
         # a typo in a filter is answerable here too, before a plan that
         # would silently not honor it is written
         check_file_filters_against(

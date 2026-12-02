@@ -217,6 +217,21 @@ class ChapterTranslationPlan:
     jobs: list[TranslationJob]
 
 
+def remove_prior_credit(book):
+    """Remove the previous run's words before a partition can cache them."""
+    try:
+        strip_prior_credit(book)
+    except Exception as e:
+        # A book whose documents cannot be read at all is about to fail
+        # louder than this, but a stale credit line is a wrong claim
+        # about who translated the file, so it is said out loud.
+        print(
+            "[bold yellow]Warning: an earlier translation credit could "
+            f"not be removed ({type(e).__name__}: {escape(str(e))}); this "
+            "book may end up naming two translators.[/bold yellow]"
+        )
+
+
 def check_file_filters_against(book, only_filelist, exclude_filelist):
     """Every name in --only_filelist / --exclude_filelist must be in `book`.
 
@@ -556,24 +571,7 @@ class EPUBBookLoader(BaseBookLoader):
         """`book_path` is the file `book` was read from, when that is not
         the source (--retranslate rebuilds a previous output)."""
         new_book = epub.EpubBook()
-        # The one place every route passes through with the *source* in
-        # hand, and the only moment a previous run's credit line can be
-        # removed: after this the documents go to the planner, and a line
-        # left in is translated like any other paragraph and can no longer
-        # be told from the book's own text. Unconditional — what a previous
-        # run said about itself is this tool's to remove whatever
-        # --no_disclosure says about what this run will say.
-        try:
-            strip_prior_credit(book)
-        except Exception as e:
-            # A book whose documents cannot be read at all is about to fail
-            # louder than this, but a stale credit line is a wrong claim
-            # about who translated the file, so it is said out loud.
-            print(
-                "[bold yellow]Warning: an earlier translation credit could "
-                f"not be removed ({type(e).__name__}: {escape(str(e))}); this "
-                "book may end up naming two translators.[/bold yellow]"
-            )
+        remove_prior_credit(book)
         # ebooklib always writes <spine toc="ncx">, so a book without an NCX
         # item leaves that reference dangling (epubcheck OPF-049). Adding the
         # item — uid "ncx", which is what the attribute names — both resolves
@@ -4026,11 +4024,11 @@ class EPUBBookLoader(BaseBookLoader):
         # mode (or falls back out of it) is owed the same line.
         self._narrate_session_compact_budget()
 
+        new_book = self._make_new_book(self.origin_book)
         if self._plan_mode:
             self._enter_plan_mode()
 
         self.batch_init_then_wait()
-        new_book = self._make_new_book(self.origin_book)
         trans_taglist = self.translate_tags.split(",")
         # A book being run through the tool a second time already carries a
         # closing page from an older build. It is dropped, not translated

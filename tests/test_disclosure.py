@@ -1159,3 +1159,38 @@ def test_one_badly_shaped_value_does_not_cost_its_whole_namespace(capsys):
     said = _said(capsys)
     assert "1 metadata entry could not be copied" in said
     assert "subject" in said
+
+
+def test_plan_mode_does_not_restore_or_translate_an_earlier_credit(
+    tmp_path, monkeypatch
+):
+    from make_book import main
+    from book_maker.translator import FORMAT_DICT
+
+    earlier = tmp_path / "earlier.epub"
+    epub.write_epub(str(earlier), _rebuild(_source(guide=TITLE_PAGE_GUIDE)))
+    [(title_page, old_credit)] = _credits_in_zip(earlier)
+    translated = []
+
+    class RecordingModel(ModelB):
+        def translate(self, text):
+            translated.append(text)
+            return super().translate(text)
+
+    monkeypatch.setitem(FORMAT_DICT, "google", RecordingModel)
+    main(
+        [
+            "--book_name",
+            str(earlier),
+            "--api_format",
+            "google",
+            "--plan-classify",
+            "all",
+        ]
+    )
+    output = tmp_path / "earlier_bilingual.epub"
+    [(page, credit)] = _credits_in_zip(output)
+    assert page == title_page and credit != old_credit
+    assert translated and all(old_credit not in text for text in translated)
+    with zipfile.ZipFile(output) as archive:
+        assert old_credit.encode() not in archive.read(page)
