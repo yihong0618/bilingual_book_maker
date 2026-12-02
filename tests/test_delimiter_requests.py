@@ -75,9 +75,8 @@ def test_overlapping_delimiter_requests(tmp_path, monkeypatch, surface, fail_sec
         loader.parallel_workers = 2
         batches = [MarkdownBatch(group) for group in GROUPS]
         if fail_second:
-            with pytest.raises(Exception) as raised:
+            with pytest.raises(AuthenticationError):
                 loader._translate_batches(batches, True)
-            assert isinstance(raised.value.__cause__, AuthenticationError)
         else:
             assert loader._translate_batches(batches, True) == [
                 ["Done."] * n for n in (2, 3)
