@@ -524,3 +524,72 @@ def test_interrupt_exits_with_a_provider_call_still_in_flight(tmp_path):
     )
     assert result.returncode == 130, result.stderr
     assert not book.with_name("book_bilingual.md").exists()
+
+
+@pytest.mark.parametrize("fmt", ["openai", "anthropic"])
+@pytest.mark.parametrize("extension", ["epub", "md", "txt"])
+def test_session_handoff_bounds_history_on_each_route(
+    tmp_path, monkeypatch, fmt, extension
+):
+    from make_book import main
+    from book_maker.session_context import handoff_prompt
+    from book_maker.translator.capabilities import ROUTE_PROBE_PROMPT
+    from test_claude_message_batches import message
+
+    path = tmp_path / f"book.{extension}"
+    paragraphs = [f"Paragraph {i}. " + "An ordinary sentence. " * 40 for i in range(18)]
+    if extension == "epub":
+        _write_epub(path, [("chapter.xhtml", paragraphs)])
+        flags = ["--accumulated_num", "50", "--translate-tags", "p"]
+    else:
+        path.write_text(("\n\n" if extension == "md" else "\n").join(paragraphs))
+        flags = ["--batch_size", "1"]
+    histories = []
+    handoffs = []
+
+    def send(_client, request, **kwargs):
+        body = json.loads(request.content)
+        messages = body["messages"]
+        prompt = messages[-1]["content"]
+        if handoff_prompt()[:40] in prompt:
+            handoffs.append(len(messages))
+            answer = "Continue the same voice."
+        elif prompt == ROUTE_PROBE_PROMPT or "response_format" in body:
+            answer = "no schema"
+        else:
+            histories.append(len(messages))
+            answer = "Translated."
+        result = (
+            reply(answer)
+            if fmt == "openai"
+            else httpx.Response(200, json=message(answer).model_dump(mode="json"))
+        )
+        result.request = request
+        return result
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    main(
+        [
+            "--book_name",
+            str(path),
+            "--api_format",
+            fmt,
+            "--model",
+            "model",
+            "--key",
+            "offline-key",
+            "--use_context",
+            "session",
+            "--context-compact-at",
+            "1500",
+            *flags,
+        ]
+    )
+    assert len(histories) == 18
+    if extension == "txt":
+        # The compatibility row explicitly sets session context aside on TXT.
+        assert not handoffs and len(set(histories)) == 1
+    else:
+        assert len(handoffs) == 2
+        assert max(histories + handoffs) <= 18
+    assert path.with_stem("book_bilingual").exists()

@@ -80,6 +80,7 @@ from ..session_context import (
     WindowText,
     compact_budget_for,
     handoff_prompt,
+    finish_pending_handoffs,
     seed_cap,
 )
 
@@ -1479,6 +1480,7 @@ class ChatGPTAPI(Base):
         self.session.reset(seed=report.seed_text(seed_cap(budget)))
 
     def _single_reply(self, text, *, batch=None):
+        finish_pending_handoffs()
         # Once an answered schema request has sent this unit down to plain
         # text, a transient failure on that rung must not buy the schema again.
         messages = None
@@ -1549,6 +1551,7 @@ class ChatGPTAPI(Base):
         Priority: 1. id-echo JSON (strict, shape or json) -> 2. Delimiter-based
         Returns a list of translated texts.
         """
+        finish_pending_handoffs()
         # Use structured outputs if available (probed once per model)
         if self._structured_enabled():
             return self._do_structured_batch_translate(text_list)

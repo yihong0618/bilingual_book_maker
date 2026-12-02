@@ -24,6 +24,7 @@ from ..session_context import (
     compact_budget_for,
     estimate_tokens,
     handoff_prompt,
+    finish_pending_handoffs,
     seed_cap,
 )
 from ..redaction import public_address, redact, remember
@@ -777,6 +778,7 @@ class Claude(Base):
                 print(CUT_GROWING.format(detail=detail, cap=cap))
 
     def translate(self, text, *, batch=None):
+        finish_pending_handoffs()
         self.rotate_key()
 
         if batch is None:
