@@ -1,7 +1,7 @@
 import itertools
 import re
 import threading
-from ..request_retry import checked_requests
+from ..request_retry import HANDOFF_REFUSALS, HANDOFF_WINDOW_REJECTED, checked_requests
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -625,9 +625,14 @@ class Base(ABC):
         try:
             self._compact_session()
         except Exception as error:
-            if getattr(error, "status_code", None) in (401, 402, 403, 404):
+            status = getattr(error, "status_code", None)
+            if status in HANDOFF_REFUSALS:
                 raise
-            self._compact_failed(error, self._session_budget())
+            self._compact_failed(
+                error,
+                self._session_budget(),
+                force_give_up=status in HANDOFF_WINDOW_REJECTED,
+            )
 
     def restore_session_handoff(self, path=None):
         """Open this run's first window on what the interrupted one handed off.

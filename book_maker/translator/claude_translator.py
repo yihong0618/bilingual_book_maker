@@ -547,16 +547,6 @@ class Claude(Base):
             return compact_budget_for(self.model)
         return self.context_compact_at
 
-    def _compact_failed(self, reason, budget, force_give_up=False):
-        # A window rejected for its request shape or size cannot fit on the
-        # next paragraph either. Start a fresh one, as before.
-        super()._compact_failed(
-            reason,
-            budget,
-            force_give_up=force_give_up
-            or getattr(reason, "status_code", None) in (400, 413, 422),
-        )
-
     def _compact_session(self):
         """Ask for a handoff report, then start the next window seeded with it.
 

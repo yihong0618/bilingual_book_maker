@@ -151,6 +151,13 @@ FATAL_ERROR_NAMES = frozenset(
 TRANSIENT_CLIENT_STATUSES = frozenset({408, 409, 429})
 
 
+# A rejected optional handoff is not a rejected translation. Only these
+# account/model statuses stop the book; a size or shape complaint means the
+# existing window cannot be sent again.
+HANDOFF_REFUSALS = frozenset({401, 402, 403, 404})
+HANDOFF_WINDOW_REJECTED = frozenset({400, 413, 422})
+
+
 class RequestRefused(RuntimeError):
     """A provider's definitive no, from a route with no SDK error classes.
 

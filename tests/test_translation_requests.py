@@ -267,6 +267,7 @@ def test_handoff_weather_and_refusal_never_buy_the_next_unit(
     book = tmp_path / "book.md"
     book.write_text("First paragraph. " * 500 + "\n\nNext paragraph.\n")
     handoffs = []
+    history_lengths = []
     units = []
     waits = []
 
@@ -294,6 +295,7 @@ def test_handoff_weather_and_refusal_never_buy_the_next_unit(
         if prompt == ROUTE_PROBE_PROMPT or "response_format" in body:
             answer = reply("no schema")
         else:
+            history_lengths.append(len(body["messages"]))
             units.append(prompt)
             answer = (
                 reply("Translated.")
@@ -341,7 +343,8 @@ def test_handoff_weather_and_refusal_never_buy_the_next_unit(
             "the model declined the handoff report" in out
             and "the run stops here" not in out
         )
-    if fmt == "anthropic" and status in (400, 413, 422):
+    if status in (400, 413, 422):
+        assert history_lengths[1] == history_lengths[0]
         assert "starting the next context window without a summary" in out
 
 
