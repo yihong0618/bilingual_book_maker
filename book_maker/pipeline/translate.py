@@ -216,7 +216,7 @@ def check_options(bbm_options):
     minute of Java and OCR to be told something that was true of the command
     line they typed.
     """
-    from book_maker.cli import (
+    from book_maker.compat import (
         PARALLEL_SESSION_REFUSAL,
         compat_stops,
         parallel_session_conflict,
@@ -321,12 +321,12 @@ def prompt_variable_identity(environ=None):
     name and a hash of its value -- the empty string hashes too -- and never
     the value: a prompt is the operator's text, not the manifest's.
 
-    The variables are the CLI's own list (`cli.PROMPT_ENV_VARS`), not a
+    The variables are the CLI's own list (`prompt_file.PROMPT_ENV_VARS`), not a
     second one. They are read only by the openai family and Gemini, and are
     written down whatever the route: on another route a set variable costs a
     translation the run did not need, never reuses one it should not.
     """
-    from book_maker.cli import PROMPT_ENV_VARS
+    from book_maker.prompt_options import PROMPT_ENV_VARS
 
     environ = os.environ if environ is None else environ
     return [
