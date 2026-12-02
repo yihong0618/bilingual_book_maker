@@ -1,6 +1,6 @@
 # Installing the PDF extra
 
-If you want to turn a PDF into a bilingual EPUB (`--to-epub`), install the PDF extra from a clone of the repository:
+If you want to turn a PDF into a bilingual EPUB (`--to-epub`), install the PDF extra from a clone of the repository (or from PyPI: [Installing without a clone](#installing-without-a-clone)):
 
 ```bash
 pip install ".[pdf]"
@@ -10,7 +10,7 @@ pip install ".[pdf]"
 
 ## 1. Get the code
 
-The route is not in the published package yet, so you install from a clone.
+These steps install from a clone. Without one, see [Installing without a clone](#installing-without-a-clone).
 
 ```bash
 git clone https://github.com/yihong0618/bilingual_book_maker.git
@@ -151,16 +151,15 @@ python -c "import torch; print(torch.__version__, torch.version.cuda)"
 
 `--device cuda` tells these two failures apart, because they have different fixes: a CPU-only build is a reinstall; a machine without a card is not.
 
-## Installing without a clone: not yet
+## Installing without a clone
 
-`pip install "bbook_maker[pdf]"` does **not** install the route, and it does not fail either. pip treats an unknown extra as a warning, installs the last release without docling, and exits 0:
+The PDF extra is also on PyPI:
 
-```text
-WARNING: bbook-maker 1.2.1 does not provide the extra 'pdf'
-Successfully installed bbook-maker-1.2.1
+```bash
+pip install "bbook_maker[pdf]"
 ```
 
-The next PDF run refuses with the missing-extra message. Until a release carries the route, clone the repository (step 1) and install `".[pdf]"` from it.
+Add the same PyTorch index as in step 3 for your system. Pandoc (step 2) is still needed, and the command is `bbook_maker` instead of `python make_book.py`.
 
 ## Keeping the CPU build
 
@@ -213,9 +212,9 @@ The two platforms are opposites, which is the trap: on Linux the default is CUDA
 
 These are the lines the tool prints, and what to do.
 
-- **`reading a PDF needs the pdf extra, which is not installed.`** Step 3 was not done. If you ran `pip install "bbook_maker[pdf]"` and it said it succeeded, that is the trap described above.
+- **`Reading a PDF needs the pdf extra, which is not installed. …`** Step 3 was not done. Without a clone, run `pip install "bbook_maker[pdf]"`.
 - **`Pandoc is required for --to-epub. Install it and make sure pandoc is on PATH.`** Do step 2.
-- **`… is too old for EPUB export; Pandoc 3.1.12 or newer is required`** Your Pandoc came from apt. Install the release from pandoc.org (step 2) and put it first on PATH; the message names the harness `tools/pdf_to_book.py --pandoc PATH` as the other way.
+- **`… is too old for EPUB export; Pandoc 3.1.12 or newer is required`** Your Pandoc came from apt. Install the release from pandoc.org (step 2) and put it first on PATH; the message names the other way: `--pandoc PATH` before the subcommand of `python -m book_maker.pipeline`.
 - **`--device cuda was asked for, but the installed PyTorch is a CPU-only build.`** Reinstall the extra with the CUDA build: the plain line on Linux, the `cu126` index on Windows (step 3).
 - **`--device cuda was asked for, but this machine has no cuda accelerator available.`** The build has CUDA; the machine or driver cannot provide it. Run `nvidia-smi`: no output means no driver; a CUDA version lower than your channel means the driver is too old. Otherwise use `--device cpu`.
 - **On Windows, `torch.version.cuda` is `None` although the machine has a card.** The plain line was used. Reinstall naming the `cu126` index (step 3).

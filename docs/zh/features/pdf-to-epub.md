@@ -15,13 +15,13 @@ python make_book.py --book_name paper.pdf --to-epub --use_context session
 
 `--to-epub` 用 [docling](https://github.com/docling-project/docling) 的版面模型和表格模型把 PDF 读成 Markdown，用 Markdown 加载器翻译这份 Markdown，再由 Pandoc 生成可重排的双语 EPUB。每一段后面紧跟它的译文，目录按标题生成：每个条目是标题加它的译文，例如 `Chapter 1 / 第1章`。标题层级从页面本身读出：先看编号（`1.`、`1.1`、`I.`、`A.`），再看字号和字重。插图保留为图片，每个行间公式都从页面上裁成图片，放回原来的位置。没有文字层的页面（即扫描件）只有在传入 `--pdf-ocr` 时才交给 OCR 模型读取；扫描件自带的文字层有误时，可以用 `--ocr-replace-layer` 替换掉。如果用 `--img-model` 指定一个视觉模型，它会在写出 Markdown 之前逐页查看，纠正 docling 给各个区域定的角色（比如其实是作者行的标题、被读成脚注的代码清单）。
 
-所有文件都放在 PDF 旁边的工作目录 `<name>_book/` 里：`source.md`（提取结果）、`images/`、`book_bilingual.md`（译文）和一份清单。成书会复制到外面，名为 `<name>_bilingual.epub`。重跑同一条命令会复用已有的提取结果和已完成的翻译，所以你可以中途停下，读 `source.md`，改一个标题，再接着跑，不必付两次钱。PDF 是对页面的描述，而不是文档：它只记录字形放在什么位置，对段落和标题一无所知，所以任何提取器都只能把结构猜回来。标题差了一级、表格变成了正文，这是格式本身的局限，在 `source.md` 里花一分钟就能改好。
+所有文件都放在 PDF 旁边的工作目录 `<name>_book/` 里：`source.md`（提取结果）、`assets/`、`book_bilingual.md`（译文）和一份清单。成书会复制到外面，名为 `<name>_bilingual.epub`。重跑同一条命令会复用已有的提取结果和已完成的翻译，所以你可以中途停下，读 `source.md`，改一个标题，再接着跑，不必付两次钱。换了模型、key 或地址，或者内置提示词变了，已完成的翻译同样会复用，而且不需要 key；想重新翻译，就删掉 `book_bilingual.md`。PDF 是对页面的描述，而不是文档：它只记录字形放在什么位置，对段落和标题一无所知，所以任何提取器都只能把结构猜回来。标题差了一级、表格变成了正文，这是格式本身的局限，在 `source.md` 里花一分钟就能改好。
 
 `source.md` 用一条注释 `<!-- page N -->` 标出每一页的开头。N 是该页在 PDF 文件中的序号，从 1 开始数，也就是 `--pages` 用的页码，而不是页面上印的页码。空白页同样保留标记，所以编号不会错位。极少数情况下，docling 会返回不属于任何页面的条目。这些条目只写一次，放在 `source.md` 末尾的 `<!-- unplaced -->` 下面，运行时会说明有多少条。它们在阅读顺序中的位置已经丢失：翻译之前，把它们移到该在的位置，或者删掉。
 
 ## 准备工作
 
-1. 在仓库的克隆里安装 PDF 扩展：`pip install ".[pdf]"`（没有 NVIDIA 显卡的 Linux 和装有 NVIDIA 显卡的 Windows 还要加上 PyTorch 自己的索引，见[安装 PDF 扩展](../installation-pdf.md)）。此外，PATH 上需要有 Pandoc **3.1.12 或更新版本**。不需要 Java。
+1. 安装 PDF 扩展：在仓库的克隆里运行 `pip install ".[pdf]"`，或者从 PyPI 运行 `pip install "bbook_maker[pdf]"`（没有 NVIDIA 显卡的 Linux 和装有 NVIDIA 显卡的 Windows 还要加上 PyTorch 自己的索引，见[安装 PDF 扩展](../installation-pdf.md)）。此外，PATH 上需要有 Pandoc **3.1.12 或更新版本**。不需要 Java。
 2. 模型（约 500 MB）在第一次运行时下载。
 3. 在跑更长的内容之前先读前两页；在为整份翻译付费之前，至少读一遍 `source.md` 里的标题。它们会成为目录。
 
@@ -44,7 +44,7 @@ python make_book.py --book_name paper.pdf --to-epub --use_context session
 | `--img-key KEY` | `--img-base-url` 所用的 key。默认在本次运行自己的端点上使用本次运行的 key。 |
 | `--no-zh-punctuation` | 目标语言为中文时：保留模型输出的标点。默认情况下，译文中紧邻中文的 ASCII 标点 `, : ; ! ? ( )` 会写成全角，运行会说明改了多少个。没有这样处理过的已完成的书：见[手工修补译文](#手工修补译文)。 |
 
-Markdown 加载器的所有参数都照常可用：`--use_context session`（推荐）、`--glossary`、`--parallel-workers`（不能与会话同用）、`--no-thinking`、`--test`。完整列表见 [PDF 参数与纯文本路线](../formats/pdf.md)。翻译阶段会拒绝的参数组合，例如在 codex 路线上用 `--no-thinking`，在提取开始之前就会被拒绝，所以不会先花钱。`--classify-model` 在这条路线上暂时不起作用，运行时会给出警告。
+Markdown 加载器的所有参数都照常可用：`--use_context session`（推荐）、`--glossary`、`--parallel-workers`（不能与会话同用）、`--no-thinking`、`--test`。完整列表见 [PDF 参数与纯文本路线](../formats/pdf.md)。这条路线不接受 `--resume` 和 `--single_translate`：重跑就会自动续跑，而这本书总是双语的。翻译阶段会拒绝的参数组合，例如在 codex 路线上用 `--no-thinking`，在提取开始之前就会被拒绝，所以不会先花钱。`--classify-model` 在这条路线上暂时不起作用，运行时会给出警告。
 
 ## 用视觉模型纠正区域角色
 
@@ -76,10 +76,10 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 
 如果某一段译文有误，在 `<name>_book/book_bilingual.md` 里改正，然后做两步：
 
-1. 在仓库目录下运行 `python tools/pdf_to_book.py export path/to/<name>_book`。它会根据你的修改重新生成 `<name>_book/book_bilingual.epub`；不会重新提取或翻译，也不需要 key。
+1. 运行 `python -m book_maker.pipeline export path/to/<name>_book`。它会根据你的修改重新生成 `<name>_book/book_bilingual.epub`；不会重新提取或翻译，也不需要 key。
 2. 用 `<name>_book/book_bilingual.epub` 覆盖 PDF 旁边的 `<name>_bilingual.epub`。导出只在工作目录里写文件，所以在你复制之前，PDF 旁边那本书里还是旧的文字。
 
-没有写成全角标点的中文译文（由旧版本翻译的，或者加了 `--no-zh-punctuation`），用 `python tools/pdf_to_book.py punctuation path/to/<name>_book` 代替手工修改；`--dry-run` 只统计要改的标点，什么都不改。只有译文会改动，不会重新翻译，原来的文件会保留一份，即 `<name>_book/.work/book_bilingual.before-punctuation.md`（只在第一次写）。然后做同样的两步。
+没有写成全角标点的中文译文（由旧版本翻译的，或者加了 `--no-zh-punctuation`），用 `python -m book_maker.pipeline punctuation path/to/<name>_book` 代替手工修改；`--dry-run` 只统计要改的标点，什么都不改。只有译文会改动，不会重新翻译，原来的文件会保留一份，即 `<name>_book/.work/book_bilingual.before-punctuation.md`（只在第一次写）。然后做同样的两步。
 
 ## 推荐命令
 
@@ -96,8 +96,8 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 ### 提取之前
 
 - **`Pandoc is required for --to-epub. Install it and make sure pandoc is on PATH.`** 从 [pandoc.org](https://pandoc.org/installing.html) 安装 Pandoc 3.1.12 或更新版本。
-- **`pandoc 3.1.3 is too old for EPUB export; Pandoc 3.1.12 or newer is required …`** 你的 Pandoc 来自 apt（Ubuntu 24.04 自带 3.1.3，Debian 13 自带 3.1.11）。安装官方发布版，并把它放在 PATH 的最前面；这行信息还提到了另一种办法：分步脚本 `tools/pdf_to_book.py --pandoc PATH`。
-- **`reading a PDF needs the pdf extra, which is not installed.`** 在克隆的仓库里运行 `pip install ".[pdf]"`（[安装 PDF 扩展](../installation-pdf.md)的第 3 步）。不是 `pip install "bbook_maker[pdf]"`。
+- **`pandoc 3.1.3 is too old for EPUB export; Pandoc 3.1.12 or newer is required …`** 你的 Pandoc 来自 apt（Ubuntu 24.04 自带 3.1.3，Debian 13 自带 3.1.11）。安装官方发布版，并把它放在 PATH 的最前面；这行信息还提到了另一种办法：在 `python -m book_maker.pipeline` 的子命令之前加上 `--pandoc PATH`。
+- **`Reading a PDF needs the pdf extra, which is not installed. …`** 在克隆的仓库里运行 `pip install ".[pdf]"`；从 PyPI 安装则运行 `pip install "bbook_maker[pdf]"`（[安装 PDF 扩展](../installation-pdf.md)的第 3 步）。
 - **`--device cuda was asked for, but the installed PyTorch is a CPU-only build.`** 按 CUDA 的方式重新安装。**`… but this machine has no cuda accelerator available.`** 改用 `--device cpu` 或 `--device auto`。
 - **`--parallel-workers is not supported with --use_context session …`** 二者选其一。
 - **`--no-thinking has no request to travel in on the codex route: …`** 在 codex 上去掉 `--no-thinking`。
@@ -107,6 +107,8 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 - **`--pdf-parser datalab sends the PDF to Datalab Convert, which needs a key: …`** 设置 `DATALAB_API_KEY`，或者去掉 `--pdf-parser datalab`，在本机读取 PDF。
 - **`--pdf-parser datalab does not run docling, and these options only configure docling: …`** 去掉它列出的参数。
 - **`… apply only to PDF input.`** 对 Markdown 文件用了 PDF 参数；去掉它。
+- **`The page selection is out of order. List pages from first to last.`** `--pages 5,1`；写成 `--pages 1,5`。这次什么都没有读取。
+- **`Error: translate failed: No API key for the openai endpoint. Pass --key, or set one of: …`** 这次运行要读取 PDF，而翻译没有 key。这次什么都没有读取；给出 key 后重跑。
 
 ### 提取期间
 
@@ -138,13 +140,18 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 - **`Unsupported Markdown structure: control character U+0000 at line N. …`** `source.md` 里仍有控制字符（包是在上面那行信息出现之前提取的，或者是手工编辑带进来的）。删掉它再重跑；此时还什么都没有翻译。
 - **`Unsupported Markdown structure: raw tex '\s' at block 29 … Normalize the source before translation.`** 提取器不会转义正文中的 Markdown，所以一句含有 `\s`、`[u](y)` 或 `<k>` 的话会被当成原始 TeX、链接或 HTML。在 `source.md` 里把它转义后重跑；提取不会重做。
 - **`Reusing the extraction made with docling … on …; this run would use docling … on …. Delete the bundle directory to extract again.`** 提示信息。这份提取结果来自另一个设备或另一个 docling 版本。
+- **`The extraction may hold text that is not the book's: … Read source.md before translating; nothing was removed.`** 页眉、在分页处重复出现的短行、在分页处重复的标题，或者一页里反复出现的同一行。什么都没有改动：到 `source.md` 里看看这行信息列出的例子，在为翻译付费之前，删掉不属于这本书的内容。
+- **`… is outside the book's folder, so it was not copied; the reference stays as text.`** 交给 `--to-epub` 的 Markdown 文件引用了它所在目录之外的一张图片。这张图片不会进入书里；它的引用保留为文字。
 
 ### 翻译与导出
 
-- **`Translation reused: … (same source and settings; delete it to translate again).`** 提示信息。删除 `book_bilingual.md` 即可重新翻译。
+- **`This book is already translated (by …); the finished translation is reused. Delete book_bilingual.md in the bundle to translate it again.`** 提示信息。括号里是翻译了已保存部分的模型。换一个模型、key 或地址不会重新翻译这本书，内置提示词更新了也不会（这时这行信息的结尾是 `It was translated under an earlier built-in prompt.`）。删除 `book_bilingual.md` 即可重新翻译。
 - **`Error: translate failed: Source or translation settings changed; start a new translation bundle.`** 你在翻译到一半之后改了语言或 `source.md`。用原来的设置重跑，或者把这个包移开，从头开始。
-- **`Error: … Bilingual Markdown was edited; rebuild the EPUB from it with: python tools/pdf_to_book.py export <name>_book, then copy <name>_book/book_bilingual.epub over <name>_bilingual.epub.`** 你手工编辑了 `book_bilingual.md`。这是允许的，但运行不会覆盖它。按这行信息说的做两步（信息里带有完整路径）：导出会根据你的修改在工作目录里重新生成成书，复制则把它放到 PDF 旁边；见[手工修补译文](#手工修补译文)。如果想重新翻译，删除 `book_bilingual.md`。
-- **`Error: export failed: The translation is complete and saved, but the EPUB cannot be built from it: missing link target '…' at line N of <name>_book/book_bilingual.md. Edit that line, then rebuild with: python tools/pdf_to_book.py export <name>_book, then copy <name>_book/book_bilingual.epub over <name>_bilingual.epub.`** 某段译文写出了 EPUB 生成器会当作 Markdown 结构来读的内容：这里 `[PEAA] (…)` 回来时成了 `[PEAA](…)`，即指向一个不存在的文件的链接。每个问题一句；找不到行号时，给出的是检查自己的位置（`block N under heading "…"`）。不会重新翻译：改好 `book_bilingual.md` 的那一行，再按这行信息做两步；见[手工修补译文](#手工修补译文)。
+- **`Error: translate failed: The saved translation in … was started under an earlier built-in prompt and cannot be continued under the current one. …`** 这次中断的翻译出自本工具的旧版本，它的内置提示词与现在不同。用那个版本把它翻完，或者删掉这行信息点名的文件，重新翻译这本书。中断时还什么都没保存的包会直接重新翻译，不会出现这行信息。
+- **`Error: translate failed: The saved translation needs …. Put the missing files back to resume the run.`** 翻译时用到的包内文件（一张图片）被删掉了。把它放回去再重跑。
+- **`Error: translate failed: The endpoint refused the request: …`** key 被拒、账户没有余额、端点不提供这个模型。运行立刻停止，已保存的部分会保留；排除原因后重跑即可继续。
+- **`Error: … Bilingual Markdown was edited; rebuild the EPUB from it with: python -m book_maker.pipeline export <name>_book, then copy <name>_book/book_bilingual.epub over <name>_bilingual.epub.`** 你手工编辑了 `book_bilingual.md`。这是允许的，但运行不会覆盖它。按这行信息说的做两步（信息里带有完整路径）：导出会根据你的修改在工作目录里重新生成成书，复制则把它放到 PDF 旁边；见[手工修补译文](#手工修补译文)。如果想重新翻译，删除 `book_bilingual.md`。
+- **`Error: export failed: The translation is complete and saved, but the EPUB cannot be built from it: missing link target '…' at line N of <name>_book/book_bilingual.md. Edit that line, then rebuild with: python -m book_maker.pipeline export <name>_book, then copy <name>_book/book_bilingual.epub over <name>_bilingual.epub.`** 某段译文写出了 EPUB 生成器会当作 Markdown 结构来读的内容：这里 `[PEAA] (…)` 回来时成了 `[PEAA](…)`，即指向一个不存在的文件的链接。每个问题一句；找不到行号时，给出的是检查自己的位置（`block N under heading "…"`）。不会重新翻译：改好 `book_bilingual.md` 的那一行，再按这行信息做两步；见[手工修补译文](#手工修补译文)。
 - **`EPUB navigation is invalid: …`** 这些标题构不成可用的目录。在 `source.md` 里修正标题层级（一个 `#` 文档标题，然后是 `##`、`###`）后重跑。
 - **`Interrupted. Rerun the same command to resume.`** 按了 Ctrl+C。重跑即可；已完成的阶段不会重复。
 

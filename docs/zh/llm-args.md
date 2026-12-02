@@ -189,7 +189,8 @@ bbook_maker \
 - 超时、连接中断、429 或 5xx 会不限次数地重试。等待从 1 秒开始，逐次翻倍，涨到 5 分钟后不再增加。
 - 每次重试打印一行，长时间等待也不会像是卡住了：
   `retrying after RateLimitError (…) — attempt 4, waiting 8s`
-- 等待也不会消除的错误会立刻停止运行：key 被拒、权限错误、端点拒绝的请求、不存在的模型。
+- 等待也不会消除的错误会立刻停止运行：key 被拒、权限错误、端点拒绝的请求、不存在的模型。所有路线都会停下，包括 anthropic 格式及其 `--batch-api` 批次；运行只打印一次，不带 traceback：`The endpoint refused the request: …`。
+- 在 anthropic 格式上，在 token 上限处被截断的回复不会被采用。单独一段会用更大的上限重新请求，每次打印一行（`the reply was cut at … tokens, after … output tokens; asking again with a reply cap of ….`）。你在 `--extra_body` 里设置的 `max_tokens` 会原样发送，它就是上限。
 - Ctrl+C 总能停止运行，即使正在长时间等待。进度会保存，用 `--resume` 重新运行即可。
 
 如果同一行重试信息持续很久，说明服务商宕机了或正在对你限流。它恢复后，运行会自己继续。
@@ -234,7 +235,7 @@ bbook_maker \
 | `--model_list IDS` | 轮流使用的多个模型，用来分摊限流。与 `--use_context session` 一起使用会被拒绝。 |
 | `--interval SECONDS` | 请求之间的间隔。只有 gemini 格式使用。 |
 | `-p`、`--proxy URL` | 本次运行的 HTTP 代理，例如 `http://127.0.0.1:7890`。 |
-| `--batch`、`--batch-use` | OpenAI 的 Batch API：先提交任务，之后再用结果生成书。不适用于 EPUB。 |
+| `--batch`、`--batch-use` | OpenAI 的 Batch API：先提交任务，之后再用结果生成书。目前在所有类型的书上都会被拒绝。 |
 
 常见的 `--extra_body` 和 `--extra_headers` 取值：
 

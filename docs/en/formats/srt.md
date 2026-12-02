@@ -11,7 +11,7 @@ Subtitles are translated block by block. Each block keeps its number and its tim
 ## What you get
 
 - `<name>_bilingual.srt` beside the input. Each block keeps its number and timeline, with the original text followed by the translation. With `--single_translate`, the translation only.
-- On Ctrl+C or an error: `<name>_bilingual_temp.srt` and a checkpoint. Rerun with `--resume`.
+- On Ctrl+C or an error: `<name>_bilingual_temp.srt` and a checkpoint. Rerun with `--resume`. The checkpoint belongs to this file, `--accumulated_num`, language and prompt: progress saved for another one is refused, and another model or key may finish it.
 
 ## Recommended command
 
@@ -73,5 +73,5 @@ These work the same on every format.
 - `--no_disclosure`, `--translation-metadata`: the output carries no credit line and no metadata file; the run warns.
 - `--retranslate`: EPUB only; refused.
 - `--quiet`: EPUB only; the run warns.
-- `--batch`, `--batch-use`: the SRT loader does not implement the Batch API.
+- `--batch`, `--batch-use`: the SRT loader does not implement the Batch API; refused.
 - `--to-epub`, `--pdf-ocr`, `--ocr-replace-layer`, `--device`, `--ocr-lang`, `--pages`, `--no-formula-images`, `--pdf_layout`, `--img-model`, `--img-base-url`, `--img-key`: PDF only. `--to-epub` on this format stops the run; the others warn or do nothing (the three image flags: the run warns that only the PDF route has an image step).

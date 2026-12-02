@@ -244,7 +244,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
   优先级：项目级 `./bbm_providers.json` 覆盖全局 `~/.bbm/providers.json`。
 
-  `--model` 指定该 provider 下的模型；不写就用 `default_models` 的第一个。
+  `--model` 指定该 provider 下的模型；不写就用 `default_models` 的第一个；列了多个时，运行会在它们之间轮换，从第一个开始。
 
   ```shell
   python3 make_book.py --provider siliconflow --key sk-xxx --book_name test_books/animal_farm.epub --use_context session
@@ -467,7 +467,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
   把 PDF 变成带目录的双语 EPUB，见 [PDF 转双语 EPUB](#pdf-转-双语-epub)。
 
-- `--no-zh-punctuation`：保留模型输出的标点。默认情况下，目标语言为中文时，译文中紧邻中文的 ASCII 标点 `, : ; ! ? ( )` 会写成全角。已完成的书：先运行 `python tools/pdf_to_book.py punctuation <bundle>`，再运行 `export`。
+- `--no-zh-punctuation`：保留模型输出的标点。默认情况下，目标语言为中文时，译文中紧邻中文的 ASCII 标点 `, : ; ! ? ( )` 会写成全角。已完成的书：先运行 `python -m book_maker.pipeline punctuation <bundle>`，再运行 `export`。
 
 - `--sentence_mode`:
 
@@ -658,7 +658,7 @@ python3 make_book.py --book_name my_book.epub --key ${key} --plan-classify agent
 
 ### PDF 转 **双语** EPUB
 
-`--to-epub` 把 PDF 变成可重排、带目录的双语 EPUB：每段后面紧跟译文，图和行间公式保留为图片。需要从代码库安装 PDF 依赖，以及 [Pandoc](https://pandoc.org/installing.html) 3.1.12 或更新版本，见[安装 PDF 依赖](https://github.com/yihong0618/bilingual_book_maker/wiki/安装-PDF-扩展)。
+`--to-epub` 把 PDF 变成可重排、带目录的双语 EPUB：每段后面紧跟译文，图和行间公式保留为图片。需要从代码库（或从 PyPI：`pip install "bbook_maker[pdf]"`）安装 PDF 依赖，以及 [Pandoc](https://pandoc.org/installing.html) 3.1.12 或更新版本，见[安装 PDF 依赖](https://github.com/yihong0618/bilingual_book_maker/wiki/安装-PDF-扩展)。
 
 ```shell
 pip install ".[pdf]"

@@ -134,7 +134,7 @@ python make_book.py \
 
 ## 按系统
 
-这条路线不需要 GPU。设备只影响速度，从不影响文字。从仓库的克隆安装；[安装 PDF 扩展](../installation-pdf.md)逐行解释了每一条命令。
+这条路线不需要 GPU。设备只影响速度，从不影响文字。从仓库的克隆安装，或者从 PyPI 安装，把 `".[pdf]"` 换成 `"bbook_maker[pdf]"`；[安装 PDF 扩展](../installation-pdf.md)逐行解释了每一条命令。
 
 === "macOS（Apple 芯片）"
 

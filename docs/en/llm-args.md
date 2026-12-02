@@ -189,7 +189,8 @@ Many people run this tool against providers that are slow or rate-limited, where
 - A timeout, a dropped connection, a 429 or a 5xx is retried with no attempt limit. The wait starts at 1 second, doubles, and stops growing at 5 minutes.
 - Every retry prints one line, so a long wait does not look like a hang:
   `retrying after RateLimitError (…) — attempt 4, waiting 8s`
-- An error that will not clear by waiting stops the run at once: a rejected key, a permission error, a request the endpoint refuses, a model that does not exist.
+- An error that will not clear by waiting stops the run at once: a rejected key, a permission error, a request the endpoint refuses, a model that does not exist. It stops every route, the anthropic format and its `--batch-api` batches included, and the run prints it once, without a traceback: `The endpoint refused the request: …`.
+- On the anthropic format, a reply cut at its token cap is not used. A single paragraph is asked again with a larger cap, one line each time (`the reply was cut at … tokens, after … output tokens; asking again with a reply cap of ….`). A `max_tokens` you set in `--extra_body` is sent as written and is the cap.
 - Ctrl+C always stops the run, even during a long wait. The progress is saved; rerun with `--resume`.
 
 If you see the same retry line for a long time, the provider is down or rate-limiting you. The run will continue by itself when it comes back.
@@ -234,7 +235,7 @@ If plan classification keeps failing on your model, `--plan-classify all` skips 
 | `--model_list IDS` | Several models to rotate across, to spread rate limits. Refused with `--use_context session`. |
 | `--interval SECONDS` | Pause between requests. Only the gemini format uses it. |
 | `-p`, `--proxy URL` | An HTTP proxy for the run, for example `http://127.0.0.1:7890`. |
-| `--batch`, `--batch-use` | OpenAI's Batch API: submit a job, then build the book from it later. Not on EPUB. |
+| `--batch`, `--batch-use` | OpenAI's Batch API: submit a job, then build the book from it later. Refused on every book type at present. |
 
 Common `--extra_body` and `--extra_headers` values:
 

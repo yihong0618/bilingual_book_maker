@@ -10,11 +10,11 @@ pip install -U bbook_maker
 
 这样你就有了 `bbook_maker` 命令。它能翻译 EPUB、TXT、Markdown 和 SRT 文件，也能用旧的纯文本路线处理 PDF。
 
-发布的包暂时还不带 PDF 转 EPUB 路线。如果需要它，请从仓库源码安装（见下文），再加上 [PDF 扩展](installation-pdf.md)。
+要用 PDF 转 EPUB 路线，就加上 [PDF 扩展](installation-pdf.md)：`pip install -U "bbook_maker[pdf]"`。
 
 ## 从仓库源码安装
 
-想用最新代码或 PDF 转 EPUB 路线，就从源码安装。
+想用最新代码，就从源码安装。
 
 ```bash
 git clone https://github.com/yihong0618/bilingual_book_maker.git
@@ -32,7 +32,7 @@ pip install -r requirements.txt
 
 ## PDF 扩展
 
-如果要把 PDF 转成双语 EPUB（`--to-epub`），请在同一份源码里加装 PDF 扩展。它会带来 docling 和 PyTorch；模型（约 500 MB）在首次运行时下载，另外还需要 Pandoc 3.1.12 或更新版本。
+如果要把 PDF 转成双语 EPUB（`--to-epub`），请在同一份源码里（或从 PyPI）加装 PDF 扩展。它会带来 docling 和 PyTorch；模型（约 500 MB）在首次运行时下载，另外还需要 Pandoc 3.1.12 或更新版本。
 
 ```bash
 pip install ".[pdf]"
@@ -40,7 +40,7 @@ pip install ".[pdf]"
 
 这个扩展会复用你已经装好的 PyTorch，而不是另外下载一个锁定版本。上面这行命令适用于 Apple 芯片、带 NVIDIA GPU 的 Linux，以及不带 NVIDIA GPU 的 Windows。不带 NVIDIA GPU 的 Linux 要加上 PyTorch 的 CPU 索引，否则会下载约 3 GB 用不上的 CUDA；带 NVIDIA GPU 的 Windows 要加上 PyTorch 的 CUDA 索引。[安装 PDF 扩展](installation-pdf.md)列出了每种情况的命令。
 
-不要运行 `pip install "bbook_maker[pdf]"`。发布的包还不带这条路线：pip 只会给出警告，然后安装不含它的发布版。
+从 PyPI 安装时，同一个扩展是 `pip install "bbook_maker[pdf]"`，按你的系统加上同样的索引。
 
 ## Docker
 

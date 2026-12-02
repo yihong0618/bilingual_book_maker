@@ -18,7 +18,7 @@ A plain-text file is translated line group by line group. There is no structure 
 ## What you get
 
 - `<name>_bilingual.txt` beside the input: each group of original lines followed by its translation. With `--single_translate`, the translation only.
-- On Ctrl+C or an error: `<name>_bilingual_temp.txt` and a checkpoint. Rerun with `--resume`.
+- On Ctrl+C or an error: `<name>_bilingual_temp.txt` and a checkpoint. Rerun with `--resume`. The checkpoint belongs to this file, `--batch_size`, language and prompt: progress saved for another one is refused, and another model or key may finish it.
 
 ## Recommended command
 
@@ -82,5 +82,5 @@ These work the same on every format.
 - `--no_disclosure`, `--translation-metadata`: the output carries no credit line and no metadata file; the run warns.
 - `--retranslate`: EPUB only; refused.
 - `--quiet`: EPUB only; the run warns.
-- `--batch`, `--batch-use`: the TXT loader does not implement the Batch API.
+- `--batch`, `--batch-use`: the TXT loader does not implement the Batch API; refused.
 - `--to-epub`, `--pdf-ocr`, `--ocr-replace-layer`, `--device`, `--ocr-lang`, `--pages`, `--no-formula-images`, `--pdf_layout`, `--img-model`, `--img-base-url`, `--img-key`: PDF only. `--to-epub` on this format stops the run; the others warn or do nothing (the three image flags: the run warns that only the PDF route has an image step).

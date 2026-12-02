@@ -10,11 +10,11 @@ pip install -U bbook_maker
 
 This gives you the `bbook_maker` command. It translates EPUB, TXT, Markdown and SRT files, and PDFs on the older text route.
 
-The published package does not carry the PDF-to-EPUB route yet. If you want that, install from a checkout (below) and add the [PDF extra](installation-pdf.md).
+For the PDF-to-EPUB route, add the [PDF extra](installation-pdf.md): `pip install -U "bbook_maker[pdf]"`.
 
 ## From a checkout
 
-Use a checkout if you want the newest code or the PDF-to-EPUB route.
+Use a checkout if you want the newest code.
 
 ```bash
 git clone https://github.com/yihong0618/bilingual_book_maker.git
@@ -32,7 +32,7 @@ pip install -r requirements.txt
 
 ## The PDF extra
 
-If you want to turn PDFs into bilingual EPUBs (`--to-epub`), add the PDF extra from the same checkout. It brings docling and PyTorch; the models (about 500 MB) download on the first run, and you also need Pandoc 3.1.12 or newer.
+If you want to turn PDFs into bilingual EPUBs (`--to-epub`), add the PDF extra from the same checkout, or from PyPI. It brings docling and PyTorch; the models (about 500 MB) download on the first run, and you also need Pandoc 3.1.12 or newer.
 
 ```bash
 pip install ".[pdf]"
@@ -40,7 +40,7 @@ pip install ".[pdf]"
 
 The extra reuses a PyTorch you already have instead of downloading a pinned one. That line is right on Apple silicon, on Linux with an NVIDIA GPU, and on Windows without one. Linux without an NVIDIA GPU adds PyTorch's CPU index, or it downloads about 3 GB of CUDA it cannot use; Windows with an NVIDIA GPU adds PyTorch's CUDA index. [Installing the PDF extra](installation-pdf.md) has the line for every case.
 
-Do not run `pip install "bbook_maker[pdf]"`. The published package does not carry the route yet: pip only warns and installs the release without it.
+From PyPI the same extra is `pip install "bbook_maker[pdf]"`, with the same index for your system.
 
 ## Docker
 

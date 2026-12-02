@@ -72,16 +72,18 @@ endpoint on localhost needs no key.
 ## Named endpoints: `--provider`
 
 An endpoint used more than once can be written down instead of retyped.
-`bbm_providers.json` in the working directory is read first, then
-`~/.bbm/providers.json`; a project entry wins on a shared name.
+`~/.bbm/providers.json` is read first, then `bbm_providers.json` in the
+working directory; a project entry wins on a shared name.
 
 ```json
 {
-  "nvidia": {
-    "api_style": "openai",
-    "base_url": "https://integrate.api.nvidia.com/v1",
-    "default_models": ["moonshotai/kimi-k2-thinking"],
-    "env_key": "NVIDIA_API_KEY"
+  "providers": {
+    "nvidia": {
+      "api_style": "openai",
+      "base_url": "https://integrate.api.nvidia.com/v1",
+      "default_models": ["moonshotai/kimi-k2-thinking"],
+      "env_key": "NVIDIA_API_KEY"
+    }
   }
 }
 ```
@@ -108,7 +110,7 @@ elsewhere. `default_models` supplies `--model` when it
 holds one id and `--model_list` when it holds several, and `env_key` names
 the variable to read the key from; no secret goes in the file. Anything
 passed explicitly wins, so `--provider nvidia --model <id>` keeps that
-model. An unknown name is an error naming both files.
+model. An unknown name is an error naming the files that were read.
 
 ## OrcaRouter
 

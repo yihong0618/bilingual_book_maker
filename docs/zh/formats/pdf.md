@@ -22,7 +22,7 @@ PDF 可以走两条路线。除非你只想要纯文本，否则选第一条。
 
 ### 你会得到什么
 
-- PDF 旁边的 `<name>_book/`：`source.md`、`images/`、`book_bilingual.md`、一份清单，以及 `.work/`。
+- PDF 旁边的 `<name>_book/`：`source.md`、`assets/`、`book_bilingual.md`、一份清单，以及 `.work/`。
 - PDF 旁边的 `<name>_bilingual.epub`，是成书的一份副本。
 - `source.md` 中，每一页开头都有一条 `<!-- page N -->` 注释，编号与 PDF 文件中的一致（从 1 开始，与 `--pages` 的计数相同），空白页也包括在内。docling 没有给出页码的条目（很少见）放在最后，位于 `<!-- unplaced -->` 下面；运行时会说明有多少条。
 - 使用 `--pages 12-30` 时：`<name>_pages-12-30_book/` 和 `<name>_pages-12-30_bilingual.epub`，所以某一章永远不会覆盖整本书。
@@ -68,8 +68,6 @@ PDF 可以走两条路线。除非你只想要纯文本，否则选第一条。
 | `-p`, `--proxy URL` | 本次运行使用的 HTTP 代理。 |
 | `--test` | 只翻译开头的若干段。 |
 | `--test_num N` | 配合 `--test`：翻译多少段（默认 10）。 |
-| `--resume` | 从检查点继续一次中断的运行。 |
-| `--single_translate` | 只写出译文，不带原文。 |
 | `--batch_size N` | 每个请求包含的正文块数（默认 10）。 |
 | `--use_context [window\|session]` | 携带前文。推荐 `session`：PDF 会被提取成许多短小的文本块。 |
 | `--context_paragraph_limit N` | 窗口模式：重发多少对原文与译文。 |
@@ -89,7 +87,8 @@ PDF 可以走两条路线。除非你只想要纯文本，否则选第一条。
 - `--accumulated_num`、`--max-batch-units` 以及计划模式参数（`--plan-classify`、`--plan-dry-run`、`--plan-min-coverage`）：计划模式只用于 EPUB；Markdown 加载器用 `--batch_size` 分组。
 - `--classify-model`、`--classify-base-url`、`--classify-key`：这条路线上暂时没有任何东西做分类。运行时会警告该参数被忽略。
 - `--translate-tags`、`--exclude-translate-tags`、`--allow_navigable_strings`、`--only_filelist`、`--exclude_filelist`、`--block_size`、`--sentence_mode`、`--translation_style`、`--translation_color`、`--retranslate`：仅用于 EPUB 输入。
-- `--batch`、`--batch-use`：这条路线没有实现。
+- `--batch`、`--batch-use`：这条路线没有实现；在提取之前就会被拒绝。
+- `--resume`、`--single_translate`：在提取之前就会被拒绝。重跑同一条命令就会自动续跑，而这本书总是双语的。
 
 ## 纯文本路线（不加 `--to-epub`）
 
@@ -119,10 +118,13 @@ bbook_maker \
 |---|---|
 | `--batch_size N` | 每个请求包含的行数（默认 10）。 |
 | `--pdf_layout none\|top-bottom\|side-by-side\|all` | 另外按这种版式写出一个双语 PDF（需要 `reportlab`）。 |
+| `--resume` | 从检查点继续一次中断的运行。检查点属于这个 PDF、`--batch_size`、语言和提示词：为另一组设置保存的进度会被拒绝，换一个模型或 key 则可以接着翻完。 |
+| `--single_translate` | 只写出译文，不带原文。 |
 
 ### 不适用于纯文本路线的参数
 
 - `--parallel-workers`：运行保持串行。运行时会给出警告。
+- `--batch`、`--batch-use`：纯文本路线没有实现 Batch API；会被拒绝。
 - `--pdf-ocr`、`--ocr-replace-layer`、`--device`、`--ocr-lang`、`--pages`、`--no-formula-images`：仅用于 `--to-epub`。运行时会给出警告，并读取整个文件。
 - `--img-model`、`--img-base-url`、`--img-key`：图像这一步属于 `--to-epub`。运行时会给出警告。
 - `--classify-model` 及其两个配套参数：这里没有任何东西做分类。运行时会给出警告。
