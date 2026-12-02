@@ -255,6 +255,27 @@ class TestLogin:
 
 
 class TestThreadAndTurn:
+    @pytest.mark.parametrize(
+        "phases,answer",
+        [
+            (["commentary", "final_answer", "commentary"], "1"),
+            ([None], "0"),
+            (["commentary"], None),
+            ([None, None], None),
+        ],
+    )
+    def test_only_the_final_answer_translates_the_paragraph(self, phases, answer):
+        items = [
+            dict(type="agentMessage", phase=phase, text=str(i))
+            for i, phase in enumerate(phases)
+        ]
+        turn = dict(status="completed", items=items)
+        if answer is None:
+            with pytest.raises(CodexTurnFailed):
+                CodexAppServer._turn_text(turn)
+        else:
+            assert CodexAppServer._turn_text(turn) == answer
+
     def test_start_thread_returns_the_id(self):
         server = _server()
         server.start()
