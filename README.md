@@ -591,7 +591,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 - `--no-thinking`:
 
   Ask a reasoning model not to think before answering; on a paragraph of
-  prose it buys nothing and costs tokens and time.
+  prose it buys nothing and costs tokens and time. A small model may answer a very short text, such as a title, with a remark instead of a translation when it cannot think.
 
   ```shell
   python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --no-thinking

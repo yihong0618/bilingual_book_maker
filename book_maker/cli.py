@@ -606,6 +606,17 @@ def deprecation_notices(options, given):
     return notices
 
 
+NO_THINKING_HELP = (
+    "Ask the model not to reason before answering (thinking buys "
+    "nothing on a paragraph and costs tokens and time). On "
+    "OpenAI-format endpoints the request field is negotiated from the "
+    "endpoint's own rejections; on the anthropic format it is thinking: "
+    "disabled; the codex route does not take it."
+    " A small model may answer a very short text, such as a title, with a remark "
+    "instead of a translation when it cannot think."
+)
+
+
 def build_parser():
     translate_format_list = list(FORMAT_DICT.keys())
     # No prefix abbreviation: `--model` must not resolve to `--model_list`.
@@ -1284,11 +1295,7 @@ off. Minimum 1.
         "--no-thinking",
         dest="no_thinking",
         action="store_true",
-        help="Ask the model not to reason before answering (thinking buys "
-        "nothing on a paragraph and costs tokens and time). On "
-        "OpenAI-format endpoints the request field is negotiated from the "
-        "endpoint's own rejections; on the anthropic format it is thinking: "
-        "disabled; the codex route does not take it.",
+        help=NO_THINKING_HELP,
     )
     parser.add_argument(
         "--extra_headers",

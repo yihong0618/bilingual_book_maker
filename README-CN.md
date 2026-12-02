@@ -511,7 +511,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--no-thinking`:
 
-  让推理模型回答前不要先思考：翻译一段散文，思考带不来质量，只多花 token 和时间。
+  让推理模型回答前不要先思考：翻译一段散文，思考带不来质量，只多花 token 和时间。小模型无法思考时，可能会对标题这样的极短文本给出评论，而不是译文。
 
   ```shell
   python3 make_book.py --book_name book.epub --no-thinking
