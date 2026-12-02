@@ -3,6 +3,7 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import urlparse
 
+import httpx
 from rich import print
 from anthropic import (
     Anthropic,
@@ -30,6 +31,7 @@ from ..redaction import public_address, redact, remember
 REPLY_TOKEN_CEILING = 8192
 # Slow gateways may produce only four output tokens per second, including thinking.
 SECONDS_PER_REPLY_TOKEN = 0.25
+TRANSPORT_TIMEOUT_SECONDS = 20
 CAP_REJECTED = "The endpoint rejected a reply cap of {cap}; using its last accepted cap of {accepted} for {model} for this run."
 INITIAL_REPLY_FLOOR = 4096
 BATCH_REPLY_TOKENS = (
@@ -49,7 +51,10 @@ REFUSED_REPLY = (
 
 
 def reply_timeout(cap):
-    return max(20, cap * SECONDS_PER_REPLY_TOKEN)
+    return httpx.Timeout(
+        TRANSPORT_TIMEOUT_SECONDS,
+        read=max(TRANSPORT_TIMEOUT_SECONDS, cap * SECONDS_PER_REPLY_TOKEN),
+    )
 
 
 def thinking_floor(extra_body):
@@ -249,7 +254,10 @@ class Claude(Base):
         self.api_url = base_url or "https://api.anthropic.com"
         # One key, not the whole comma-separated list; rotate_key advances it.
         self.client = Anthropic(
-            base_url=base_url, api_key=next(self.keys), timeout=20, max_retries=0
+            base_url=base_url,
+            api_key=next(self.keys),
+            timeout=TRANSPORT_TIMEOUT_SECONDS,
+            max_retries=0,
         )
         self.model = "claude-haiku-4-5-20251001"  # default it for now
         self.language = language
@@ -573,6 +581,7 @@ class Claude(Base):
         r = self._negotiating(
             lambda extra_body: self.client.messages.create(
                 max_tokens=cap,
+                timeout=reply_timeout(cap),
                 messages=messages,
                 # The same system message every other request on this
                 # route sends, `--source_lang` note included: the compact

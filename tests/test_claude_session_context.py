@@ -467,6 +467,10 @@ class TestHandoffCutWhileThinking:
 
         (handoff,) = self._calls(t, handoff=True)
         assert handoff["max_tokens"] == SEED_MAX_TOKENS + REASONING_ALLOWANCE_TOKENS
+        for call in [handoff, *self._calls(t, handoff=False)]:
+            timeout = call["timeout"]
+            assert timeout.connect == timeout.write == timeout.pool == 20
+            assert timeout.read == call["max_tokens"] * 0.25
 
     def test_translation_requests_budget_for_source_and_thinking(self, tmp_path):
         t = self._answering(tmp_path, lambda call: _message("Summary."))
