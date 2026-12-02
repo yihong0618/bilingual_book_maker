@@ -175,7 +175,7 @@ def _parser_defaults():
     return _DEFAULTS
 
 
-def parse_bbm_options(bbm_options):
+def parse_bbm_options(bbm_options, *, require_key=False):
     """The trailing options as the real CLI parses them.
 
     Everything this module needs to know -- which language, which endpoint,
@@ -191,13 +191,22 @@ def parse_bbm_options(bbm_options):
     try:
         with contextlib.redirect_stderr(buffer):
             legacy = translate_legacy_argv(list(bbm_options))
-            return parse_args(legacy.argv)
+            options = parse_args(legacy.argv)
     except SystemExit:
         detail = buffer.getvalue().strip().splitlines()
         raise PipelineError(
             detail[-1] if detail else "the translation options did not parse",
             stage=STAGE,
         )
+
+    if require_key:
+        from book_maker.endpoints import resolve_run_endpoint
+
+        try:
+            resolve_run_endpoint(options).bind_run_key(options.key, legacy.env_keys)
+        except SystemExit as err:
+            raise PipelineError(str(err), stage=STAGE) from err
+    return options
 
 
 def check_options(bbm_options):

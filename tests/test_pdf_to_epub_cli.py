@@ -44,7 +44,9 @@ def stages(recorder, *, export=True, fail=None):
         formula_images=True,
         progress=True,
         structure=None,
+        before_extract=None,
     ):
+        bundle.create()
         recorder.append(("extract", device, ocr, progress, pages, ocr_lang))
         if structure is not None:
             recorder.append(("structure", structure.model, structure.rev))
@@ -882,6 +884,7 @@ class TestOcrReplaceLayer:
         handed = []
 
         def prepare_stage(bundle, source, **kwargs):
+            bundle.create()
             handed.append(kwargs.get("ocr_replace_layer", False))
             bundle.source.write_text("# Title\n\nProse.\n", encoding="utf-8")
 

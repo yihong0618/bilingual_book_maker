@@ -36,6 +36,7 @@ from pipeline_helpers import FakeTranslator, register_fake_format, write_pdf
         ),
         ("--ocr-replace-layer", "so it needs --pdf-ocr"),
         ("--pages 2,1", "List pages from first to last."),
+        ("--api_format openai", "No API key for the openai endpoint."),
         ("--batch", "Drop the flag to translate live."),
         ("--plan-classify model", "requires an epub book"),
         ("--api_format anthropic", "--model is required"),
@@ -49,6 +50,10 @@ from pipeline_helpers import FakeTranslator, register_fake_format, write_pdf
 def test_impossible_translation_does_not_extract_or_submit(
     tmp_path, monkeypatch, capsys, flags, sentence, command
 ):
+    from book_maker.endpoints import FORMAT_ENV_KEYS
+
+    for name in FORMAT_ENV_KEYS["openai"]:
+        monkeypatch.delenv(name, raising=False)
     pdf = tmp_path / "book.pdf"
     write_pdf(pdf)
     extract = Mock(side_effect=AssertionError("unexpected extraction"))
@@ -91,7 +96,7 @@ def test_impossible_translation_does_not_extract_or_submit(
     assert list(tmp_path.iterdir()) == [pdf]
 
 
-@pytest.mark.parametrize("suffix", ["md", "txt", "srt"])
+@pytest.mark.parametrize("suffix", ["md", "txt", "srt", "pdf"])
 @pytest.mark.parametrize("flag", ["--batch", "--batch-use"])
 def test_plain_book_does_not_turn_a_batch_into_live_requests(
     tmp_path, monkeypatch, capsys, suffix, flag

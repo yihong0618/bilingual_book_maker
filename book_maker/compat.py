@@ -364,7 +364,7 @@ COMPAT_RULES = (
     CompatRule(
         "plain-book-batch",
         "stop",
-        lambda f: f.book_type in ("txt", "srt", "md", "markdown")
+        lambda f: f.book_type in ("txt", "srt", "pdf", "md", "markdown")
         and (f.options.batch_flag or f.options.batch_use_flag),
         lambda f: PLAIN_BOOK_BATCH.format(kind=f.book_type),
     ),

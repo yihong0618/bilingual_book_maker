@@ -49,7 +49,7 @@ from .stages import (
     prepare,
     source_kind,
 )
-from .translate import check_options, translate_bundle
+from .translate import check_options, parse_bbm_options, translate_bundle
 from ..zh_punctuation import COMMA, PARENTHESIS, chinese_target
 
 # Inside .work/: book_bilingual.md as it was before the first punctuation
@@ -430,6 +430,7 @@ def main(argv=None):
                 ocr_replace_layer=options.ocr_replace_layer,
                 ocr_engine=options.ocr_engine,
                 parser=options.pdf_parser,
+                before_extract=lambda: parse_bbm_options(bbm_options, require_key=True),
                 **structure,
             )
             render_figures(bundle, options.input, options.figure_policy)

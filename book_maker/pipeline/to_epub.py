@@ -247,13 +247,7 @@ def pdf_to_epub(
 
         structure = image_request(image, translation)
 
-    # Created here only when there is no directory yet (the stages are
-    # handed a bundle). An existing one is left to the stage, which creates
-    # what it needs after refusing to replace an edited source.md, so a
-    # refusal leaves that directory as it was.
     bundle = Bundle(bundle_path(pdf, pages))
-    if not bundle.root.exists():
-        bundle.create()
     print(TO_EPUB_BUNDLE.format(path=bundle.root))
     prepare_stage(
         bundle,
@@ -266,6 +260,7 @@ def pdf_to_epub(
         formula_images=formula_images,
         progress=not quiet,
         structure=structure,
+        before_extract=lambda: parse_bbm_options(options, require_key=True),
         # Handed on only when asked for, as the stage's seams take it.
         **({"parser": parser} if parser != PDF_PARSER else {}),
         **({"ocr_replace_layer": True} if ocr_replace_layer else {}),

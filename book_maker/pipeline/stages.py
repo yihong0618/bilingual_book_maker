@@ -312,6 +312,7 @@ def prepare(
     ocr_replace_layer=False,
     ocr_engine="auto",
     parser=PDF_PARSER,
+    before_extract=None,
 ):
     """Import or extract, chosen by the input's suffix and `parser`.
 
@@ -371,6 +372,8 @@ def prepare(
         print(line)
     if kind == "markdown":
         return import_markdown(bundle, input_path, pandoc=pandoc, reason=reason)
+    if before_extract is not None:
+        before_extract()
     if parser == DATALAB_PARSER:
         from .datalab import extract_pdf as datalab_extract
 
