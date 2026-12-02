@@ -1815,3 +1815,56 @@ def test_front_matter_cover_is_an_owned_image(
             if "cover-image" in item.get("properties", "").split()
         )
         assert archive.read("EPUB/" + item.attrib["href"]) == replacement
+
+
+@pytest.mark.parametrize("relative_import", [False, True])
+def test_old_import_exports_its_metadata_cover_without_translating_again(
+    tmp_path, pandoc, fake_format, monkeypatch, relative_import
+):
+    from make_book import main
+
+    book = write_fixture(
+        tmp_path / "src",
+        "---\ncover-image: cover.png\n---\n\n# One\n\nSome prose.\n",
+    )
+    bundle = Bundle(book.parent / "book_book")
+    monkeypatch.chdir(book.parent)
+    origin = book.name if relative_import else str(book)
+    assert harness.main(["import", origin, "--output", str(bundle.root)]) == 0
+    # Earlier imports recorded the source but not its metadata-only cover.
+    manifest = bundle.read_manifest()
+    source = manifest["source"]
+    del source["cover_image"]
+    assert not source["assets"]
+    bundle.write_manifest(manifest)
+    assert harness.main(["translate", str(bundle.root), "--", *OPTIONS]) == 0
+    translated = bundle.bilingual_markdown.read_bytes()
+    requests = sum(len(instance.translated) for instance in FakeTranslator.instances)
+    assert requests > 0
+
+    if not relative_import:
+        monkeypatch.chdir(tmp_path)
+    cover = book.parent / "cover.png"
+    cover.write_bytes(PNG)
+    main(["--book_name", str(book), "--to-epub", *OPTIONS])
+    assert bundle.bilingual_markdown.read_bytes() == translated
+    assert bundle.read_manifest()["source"] == source
+    assert (
+        sum(len(instance.translated) for instance in FakeTranslator.instances)
+        == requests
+    )
+    published = bundle.epub.read_bytes()
+    assert book.with_name("book_bilingual.epub").read_bytes() == published
+    with zipfile.ZipFile(bundle.epub) as archive:
+        assert "EPUB/text/cover.xhtml" in archive.namelist()
+        assert [
+            archive.read(n) for n in archive.namelist() if n.startswith("EPUB/media/")
+        ] == [PNG]
+
+    # Ownership follows the resolved file, not the cover name in the book.
+    outside = tmp_path / "other-cover.png"
+    cover.rename(outside)
+    cover.symlink_to(outside)
+    monkeypatch.chdir(book.parent)
+    assert harness.main(["export", str(bundle.root)]) == 1
+    assert bundle.epub.read_bytes() == published

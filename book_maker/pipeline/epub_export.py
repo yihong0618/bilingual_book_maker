@@ -15,10 +15,11 @@ import xml.etree.ElementTree as ElementTree
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from book_maker.files import replacement_for, sha256_file, sha256_stream
+from book_maker.files import replacement_for, sha256_file, sha256_stream, sha256_text
 from .epub_bilingual_nav import relabel_navigation
 from .epub_nav import validate_navigation
 from .errors import PipelineError
+from .importer import _local_source
 from .messages import (
     BILINGUAL_EPUB_SAVED,
     EXPORT_COMMAND,
@@ -151,12 +152,19 @@ def _build_epub(bundle, executable, title, language, author):
         if author:
             argv += ["--metadata", f"author={author}"]
 
-        cover = (manifest.get("source") or {}).get("cover_image")
+        legacy = None
+        metadata = manifest.get("source") or {}
+        cover = metadata.get("cover_image")
         if cover and cover["target"] == report.cover_image:
             # The EPUB writer opens a metadata cover relative to its working
             # directory, not its resource path. Use the imported copy.
             argv += ["--epub-cover-image", str(bundle.root / cover["asset"])]
+        elif report.cover_image and "cover_image" not in metadata:
+            legacy = _legacy_cover(bundle, metadata, report.cover_image, executable)
         owned = _owned_hashes(bundle, manifest)
+        if legacy is not None:
+            owned.add(sha256_file(legacy))
+            argv += ["--epub-cover-image", str(legacy)]
         result = run_tool(argv)
         warnings = [
             line
@@ -241,6 +249,30 @@ WRITER_MEMBERS = frozenset(
 )
 WRITER_DOCUMENT = re.compile(r"EPUB/text/[^/]+\.xhtml")
 WRITER_STYLESHEET = "EPUB/styles/stylesheet1.css"
+
+
+def _legacy_cover(bundle, source, target, pandoc):
+    """Only the cover named by the original Markdown, under its recorded folder."""
+    if source.get("kind") != "markdown" or not source.get("imported_from"):
+        return None
+    origin = Path(source["imported_from"])
+    directory = origin.parent.resolve()
+    cover = _local_source(target, directory)
+    if not (cover and cover.is_relative_to(directory) and cover.is_file()):
+        return None
+    # A relative origin identifies the directory only if the original book
+    # is there. For an absolute origin the preserved import is sufficient.
+    original = bundle.raw_source if origin.is_absolute() else origin
+    if not original.is_file():
+        return None
+    raw = original.read_text(encoding="utf-8")
+    if sha256_text(raw) != source.get("raw_sha256"):
+        return None
+    return (
+        cover
+        if inspect(raw, root=directory, pandoc=pandoc).cover_image == target
+        else None
+    )
 
 
 def _owned_hashes(bundle, manifest):
