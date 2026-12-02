@@ -24,6 +24,7 @@ from .messages import (
     BILINGUAL_UNSUPPORTED,
     BILINGUAL_UNSUPPORTED_EXPORT,
 )
+from .reading_edition import translation_end
 from .preflight import (
     MARKDOWN_FORMAT,
     find_pandoc,
@@ -409,11 +410,13 @@ def _pandoc_input(bundle, text):
     prefix = [line.strip() for line in lines[:heading] if line.strip()]
     if not prefix or not _all_front_matter(prefix):
         return bundle.bilingual_markdown
-    moved = (
-        [lines[heading], ""]
-        + [item for line in prefix for item in (line, "")]
-        + lines[heading + 1 :]
-    )
+    after = heading + 1
+    following = next((i for i in range(after, len(lines)) if lines[i].strip()), None)
+    if following is not None:
+        closing = translation_end(lines, following)
+        if closing is not None:
+            after = closing + 1
+    moved = lines[heading:after] + [""] + lines[:heading] + [""] + lines[after:]
     staged = bundle.work_file("export.md")
     staged.parent.mkdir(parents=True, exist_ok=True)
     staged.write_text("\n".join(moved) + "\n", encoding="utf-8")

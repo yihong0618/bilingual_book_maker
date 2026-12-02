@@ -614,11 +614,12 @@ def full_width_translations(text):
     edits outside the translations and the credit line stay as they are.
     A block is recognized by its opening line (`TRANSLATION_OPENING`)
     outside a code block, and ends at its fence alone on a line
-    (`_closing_line`). An opening line without that closing fence is left
+    (`translation_end`). An opening line without that closing fence is left
     alone, and so is what follows it. Returns a `Normalized` with the
     counts of every block together.
     """
     lines = markdown_lines(text)
+    contents = [line[2] for line in lines]
     pieces = []
     counts = Counter()
     kept = 0  # where the text not yet copied begins
@@ -632,8 +633,7 @@ def full_width_translations(text):
         elif code_fence_opening(content):
             fence = code_fence_opening(content)
         else:
-            opening = TRANSLATION_OPENING.match(content)
-            closing = opening and _closing_line(lines, index, opening.group(1))
+            closing = translation_end(contents, index)
             if closing:
                 start, end = lines[index][1], lines[closing][0]
                 normalized = full_width(text[start:end])
@@ -646,15 +646,19 @@ def full_width_translations(text):
     return Normalized("".join(pieces), counts)
 
 
-def _closing_line(lines, opening, fence):
+def translation_end(lines, opening):
     """The index of the line that closes the block opened at `opening`, or None.
 
     In a block `_fence` wrote, every colon run inside is shorter than the
     fence, so the first line with a run as long is the closing one -- or,
     when it is anything but the fence alone, the block is not ours.
     """
+    match = TRANSLATION_OPENING.match(lines[opening])
+    if not match:
+        return None
+    fence = match.group(1)
     for later in range(opening + 1, len(lines)):
-        content = lines[later][2]
+        content = lines[later]
         run = re.match(r"^\s*(:{3,})", content)
         if run and len(run.group(1)) >= len(fence):
             return later if content.rstrip() == fence else None

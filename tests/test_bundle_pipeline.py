@@ -509,7 +509,7 @@ def test_front_matter_above_the_first_heading_does_not_break_the_nav(
     before = bundle.bilingual_markdown.read_text(encoding="utf-8")
     assert before.index("NVIDIA") < before.index("# Title")
 
-    export_epub(bundle, pandoc=pandoc)
+    assert load_harness().main(["export", str(bundle.root)]) == 0
 
     assert bundle.bilingual_markdown.read_text(encoding="utf-8") == before
     with zipfile.ZipFile(bundle.epub) as archive:
@@ -521,6 +521,7 @@ def test_front_matter_above_the_first_heading_does_not_break_the_nav(
         )
     toc = re.search(r'<nav[^>]*epub:type="toc".*?</nav>', nav, re.S).group(0)
     assert toc.count("<a href=") == 1
+    assert "Title" in toc and "译：Title" in toc
     assert "NVIDIA" in body and "译：NVIDIA" in body
 
 
