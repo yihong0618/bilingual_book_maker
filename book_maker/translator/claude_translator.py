@@ -690,7 +690,9 @@ class Claude(Base):
         override_cap = type(explicit_cap) is int and explicit_cap > 0
         ceilings = self.__dict__.setdefault("_reply_ceilings", {})
         derived = reply_budget(source, self.extra_body)
-        ceiling = ceilings.get(model, max(REPLY_TOKEN_CEILING, derived))
+        ceiling = ceilings.get(
+            model, REPLY_TOKEN_CEILING + thinking_budget(self.extra_body)
+        )
         cap = explicit_cap if override_cap else min(ceiling, derived)
         fallback_cap = (
             INITIAL_REPLY_FLOOR

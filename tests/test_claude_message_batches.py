@@ -630,8 +630,9 @@ def test_derived_cap_exceeds_an_explicit_thinking_budget(tmp_path, fake, batched
     assert requests and all(r["max_tokens"] == 9000 + 4096 for r in requests)
 
 
+@pytest.mark.parametrize("thinking", [0, 2000])
 def test_grown_cap_survives_a_transient_error_and_learns_the_gateway_limit(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, thinking
 ):
     from anthropic import APIStatusError
     from book_maker.translator import claude_translator as route
@@ -661,11 +662,23 @@ def test_grown_cap_survives_a_transient_error_and_learns_the_gateway_limit(
     loader = make_loader(tmp_path, fake, text="First.\n\nSecond.")
     loader.batch_size = 1
     loader.translate_model.batch_queue = None
+    if thinking:
+        loader.translate_model.extra_body = {
+            "thinking": {"type": "enabled", "budget_tokens": thinking}
+        }
     loader.make_bilingual_book()
-    assert [p["max_tokens"] for p in fake.live] == [4096, 8192, 8192, 4096, 4096, 4096]
+    floor, grown = 4096 + thinking, 8192 + thinking
+    assert [p["max_tokens"] for p in fake.live] == [
+        floor,
+        grown,
+        grown,
+        floor,
+        floor,
+        floor,
+    ]
     assert all(p["timeout"] == route.reply_timeout(p["max_tokens"]) for p in fake.live)
     assert waits == [1, 1]
-    assert "using 4096 instead" in capsys.readouterr().out
+    assert f"using {floor} instead" in capsys.readouterr().out
     assert "partial" not in output(tmp_path)
 
 
