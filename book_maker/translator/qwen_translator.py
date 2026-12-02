@@ -8,6 +8,15 @@ from .base_translator import Base, NO_PROMPT_SECTIONS
 QWEN_MODELS = ("qwen-mt-turbo", "qwen-mt-plus")
 
 
+UNKNOWN_MODEL = "unknown qwen model '{model}'; expected one of {choices}"
+
+
+def qwen_model_error(model):
+    if model not in QWEN_MODELS:
+        return UNKNOWN_MODEL.format(model=model, choices=", ".join(QWEN_MODELS))
+    return None
+
+
 class QwenTranslator(Base):
     """
     Qwen-MT translator using Alibaba Cloud's DashScope API
@@ -293,11 +302,9 @@ class QwenTranslator(Base):
         # set_qwen_model substitutes qwen-mt-turbo for anything it does not
         # recognize. Silently translating a whole book on a model the user did
         # not ask for — and billing it — is not a recovery.
-        if models[0] not in QWEN_MODELS:
-            raise ValueError(
-                f"unknown qwen model '{models[0]}'; expected one of "
-                f"{', '.join(QWEN_MODELS)}"
-            )
+        error = qwen_model_error(models[0])
+        if error:
+            raise ValueError(error)
         self.set_qwen_model(models[0])
 
     def set_qwen_model(self, model_name):

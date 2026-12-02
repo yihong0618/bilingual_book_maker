@@ -22,7 +22,7 @@ from book_maker.compat import (
     compat_stops,
     dry_run_plan_divergence,
     normalize_options,
-    parallel_session_conflict,
+    read_glossary,
     pdf_route_stops,
     prompt_has_system,
     resolve_classify_mode,
@@ -31,7 +31,6 @@ from book_maker.compat import (
     session_run_expected,
     source_evidence,
 )
-from book_maker.glossary import Glossary
 from book_maker.loader import BOOK_LOADER_DICT
 from book_maker.legacy_cli import translate_legacy_argv
 from book_maker.loader.classify import can_session_classify
@@ -1626,70 +1625,6 @@ def main(argv=None, *, markdown_loader_class=None):
     route, translate_model = run.named_route, run.translator_class
     assert translate_model is not None, f"unsupported api format: {api_format}"
 
-    # Refusals the endpoint alone decides, before a key is read, a book is
-    # parsed or the codex sidecar is started.
-
-    # Batch translation is OpenAI's Batch API. The codex format has no such
-    # thing, and reached it anyway: `AttributeError: batch_init` partway into
-    # a run that had already spent plan quota.
-    if (options.batch_flag or options.batch_use_flag) and not getattr(
-        translate_model, "SUPPORTS_BATCH_API", False
-    ):
-        print(
-            f"[bold red]Error: --batch / --batch-use are the OpenAI Batch "
-            f"API, which the {api_format} format does not have. Drop the "
-            f"flag, or translate through an OpenAI-shaped endpoint.[/bold red]"
-        )
-        exit(1)
-
-    # A format that does not implement session mode used to accept the flag
-    # and translate as though it had never been passed — the run cost more
-    # attention than a window run and bought nothing.
-    if options.context_mode == "session" and not getattr(
-        translate_model, "SUPPORTS_SESSION_CONTEXT", False
-    ):
-        print(
-            f"[bold red]Error: --use_context session is not implemented for "
-            f"the {api_format} format; it would be accepted and ignored. Use "
-            f"bare --use_context for a re-sent window of paragraph "
-            f"pairs.[/bold red]"
-        )
-        exit(1)
-
-    # One codex thread is the route's whole context; workers would interleave
-    # chapters into it.
-    if options.parallel_workers > 1 and api_format == "codex":
-        print(
-            "[bold red]Error: --parallel-workers is not supported on the codex "
-            "format: one thread is the context, and workers would interleave "
-            "chapters into it. Drop --parallel-workers.[/bold red]"
-        )
-        exit(1)
-
-    # Session mode is one growing history. Workers cannot share it, and one
-    # each is window mode at session prices.
-    if parallel_session_conflict(options):
-        print(f"[bold red]Error: {PARALLEL_SESSION_REFUSAL}[/bold red]")
-        exit(1)
-
-    # Parallel workers each get a clone carrying their own chapter context.
-    # A format that keeps no re-sendable window has nothing to clone, and the
-    # run died reading a context attribute it never set — after the chapters
-    # were already dispatched.
-    if (
-        options.parallel_workers > 1
-        and options.context_mode is not None
-        and not getattr(translate_model, "SUPPORTS_PARALLEL_CONTEXT", False)
-    ):
-        print(
-            f"[bold red]Error: --parallel-workers is not supported with "
-            f"--use_context on the {api_format} format, which keeps no "
-            f"per-chapter context for a worker to carry. Drop "
-            f"--parallel-workers, or drop --use_context for this "
-            f"run.[/bold red]"
-        )
-        exit(1)
-
     book_type = get_book_type(options.book_name)
     support_type_list = list(BOOK_LOADER_DICT.keys())
     if book_type not in support_type_list:
@@ -1767,12 +1702,8 @@ def main(argv=None, *, markdown_loader_class=None):
     # Read before the book is opened: a glossary that will not parse is the
     # operator's typo, and finding it after the first paid request would mean
     # translating with pins they did not get.
-    glossary = Glossary()
+    glossary = read_glossary(options)
     if options.glossary_path:
-        try:
-            glossary = Glossary.from_file(options.glossary_path)
-        except (OSError, ValueError) as err:
-            raise SystemExit(f"Could not read {options.glossary_flag}: {err}")
         print(f"[green]Glossary: {len(glossary)} pinned terms loaded[/green]")
 
     # Compaction flags act on a session history, or on the codex thread,
@@ -1944,17 +1875,6 @@ def main(argv=None, *, markdown_loader_class=None):
         e.sentence_mode = True
     if options.allow_navigable_strings:
         e.allow_navigable_strings = True
-    # Plan mode is epub-only, and 'agent' in particular promises to stop
-    # before spending anything; silently translating a txt/md book instead
-    # would be the exact opposite of what was asked.
-    if classify_mode != "none" and book_type != "epub":
-        print(
-            f"[bold red]Error:[/bold red] --plan-classify {classify_mode} "
-            f"requires an epub book (plan mode is epub-only); got a "
-            f"{book_type} book"
-        )
-        exit(1)
-
     if options.translate_tags:
         e.translate_tags = options.translate_tags
     # Any classification choice is a choice to have a plan, and the plan
@@ -2036,12 +1956,6 @@ def main(argv=None, *, markdown_loader_class=None):
     if options.retranslate:
         e.retranslate = options.retranslate
     if api_format in LLM_FORMATS:
-        if not model_names and api_format not in MODEL_OPTIONAL_FORMATS:
-            raise SystemExit(
-                f"--model is required for the {api_format} format. Pass the "
-                f"model id the endpoint uses, e.g. --model "
-                f"{MODEL_EXAMPLES.get(api_format, 'gpt-5-mini')}"
-            )
         # Only the gemini route paces itself between requests; --interval
         # is described as ignored everywhere else, so it is not offered
         # to a translator that would silently drop it.
@@ -2063,14 +1977,6 @@ def main(argv=None, *, markdown_loader_class=None):
                     raise
                 print(f"[bold red]{escape(redact(err))}[/bold red]")
                 exit(1)
-    elif model_names:
-        # These formats translate through a fixed engine and take no model, so
-        # honoring the flag is impossible; saying so beats ignoring it.
-        print(
-            f"[bold red]Error: the {api_format} format has no model to "
-            f"choose, so --model is not supported by it.[/bold red]"
-        )
-        exit(1)
     if options.batch_flag:
         e.batch_flag = options.batch_flag
     if options.batch_use_flag:

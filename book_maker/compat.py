@@ -9,12 +9,17 @@ from rich import print
 
 from book_maker.endpoints import (
     IMG_BASE_WITHOUT_MODEL,
+    MODEL_OPTIONAL_FORMATS,
+    MODEL_EXAMPLES,
+    request_extras,
     CLASSIFY_BASE_WITHOUT_MODEL,
     SOURCE_CLI,
     SOURCE_PROVIDER,
     JEV_FORMAT,
     resolve_run_endpoint,
 )
+from book_maker.glossary import Glossary
+from book_maker.translator.qwen_translator import qwen_model_error
 from book_maker.loader.classify import can_session_classify
 from book_maker.loader.plan import GENERAL_GROUP_MAX_UNITS
 from book_maker.pipeline.pdf_figures import FIGURE_POLICY_DEFAULT
@@ -283,8 +288,112 @@ def _glossary_flag(f):
     return getattr(f.options, "glossary_flag", "--glossary")
 
 
+PARALLEL_SESSION_REFUSAL = (
+    "--parallel-workers is not supported with --use_context session: one "
+    "history is the context, and a worker cannot share it. Use bare "
+    "--use_context to keep the workers, or drop --parallel-workers to keep "
+    "the session."
+)
+WORKERS_CODEX = (
+    "--parallel-workers is not supported on the codex format: one thread is "
+    "the context, and workers would interleave chapters into it. Drop --parallel-workers."
+)
+WORKERS_WINDOW = (
+    "--parallel-workers is not supported with --use_context on the {fmt} format, "
+    "which keeps no per-chapter context for a worker to carry. Drop "
+    "--parallel-workers, or drop --use_context for this run."
+)
+SESSION_UNSUPPORTED = (
+    "--use_context session is not implemented for the {fmt} format; it would "
+    "be accepted and ignored. Use bare --use_context for a re-sent window of paragraph pairs."
+)
+BATCH_UNSUPPORTED = (
+    "--batch / --batch-use are the OpenAI Batch API, which the {fmt} format "
+    "does not have. Drop the flag, or translate through an OpenAI-shaped endpoint."
+)
+PLAN_REQUIRES_EPUB = "--plan-classify {mode} requires an epub book (plan mode is epub-only); got a {kind} book"
+MODEL_REQUIRED = "--model is required for the {fmt} format. Pass the model id the endpoint uses, e.g. --model {example}"
+MODEL_UNSUPPORTED = (
+    "the {fmt} format has no model to choose, so --model is not supported by it."
+)
+
+
+def read_glossary(options):
+    if not options.glossary_path:
+        return Glossary()
+    try:
+        return Glossary.from_file(options.glossary_path)
+    except (OSError, ValueError) as err:
+        raise SystemExit(f"Could not read {options.glossary_flag}: {err}") from err
+
+
 COMPAT_RULES = (
     # ---------------------------------------------------------------- stops
+    CompatRule(
+        "workers-session",
+        "stop",
+        lambda f: f.options.parallel_workers > 1
+        and f.options.context_mode == "session",
+        lambda f: PARALLEL_SESSION_REFUSAL,
+    ),
+    CompatRule(
+        "workers-thread",
+        "stop",
+        lambda f: f.options.parallel_workers > 1 and f.api_format == "codex",
+        lambda f: WORKERS_CODEX,
+    ),
+    CompatRule(
+        "workers-window",
+        "stop",
+        lambda f: f.options.parallel_workers > 1
+        and f.options.context_mode == "window"
+        and not getattr(f.translate_model, "SUPPORTS_PARALLEL_CONTEXT", False),
+        lambda f: WORKERS_WINDOW.format(fmt=f.api_format),
+    ),
+    CompatRule(
+        "session-format",
+        "stop",
+        lambda f: f.options.context_mode == "session"
+        and not getattr(f.translate_model, "SUPPORTS_SESSION_CONTEXT", False),
+        lambda f: SESSION_UNSUPPORTED.format(fmt=f.api_format),
+    ),
+    CompatRule(
+        "batch-format",
+        "stop",
+        lambda f: (f.options.batch_flag or f.options.batch_use_flag)
+        and not getattr(f.translate_model, "SUPPORTS_BATCH_API", False),
+        lambda f: BATCH_UNSUPPORTED.format(fmt=f.api_format),
+    ),
+    CompatRule(
+        "plan-book",
+        "stop",
+        lambda f: f.classify_mode != "none" and f.book_type != "epub",
+        lambda f: PLAN_REQUIRES_EPUB.format(mode=f.classify_mode, kind=f.book_type),
+    ),
+    CompatRule(
+        "model-required",
+        "stop",
+        lambda f: not f.model_names
+        and f.api_format in LLM_FORMATS
+        and f.api_format not in MODEL_OPTIONAL_FORMATS,
+        lambda f: MODEL_REQUIRED.format(
+            fmt=f.api_format, example=MODEL_EXAMPLES.get(f.api_format, "gpt-5-mini")
+        ),
+    ),
+    CompatRule(
+        "fixed-engine",
+        "stop",
+        lambda f: bool(f.model_names) and f.api_format not in LLM_FORMATS,
+        lambda f: MODEL_UNSUPPORTED.format(fmt=f.api_format),
+    ),
+    CompatRule(
+        "qwen-model",
+        "stop",
+        lambda f: f.api_format == "qwen"
+        and f.model_names
+        and qwen_model_error(f.model_names[0]),
+        lambda f: qwen_model_error(f.model_names[0]),
+    ),
     CompatRule(
         "A1",
         "stop",
@@ -1230,7 +1339,7 @@ def check_compatibility(facts, rules=COMPAT_RULES):
 # Stop rows about the PDF route's own flags. They read the options alone,
 # and `translation_argv` strips those flags from the inner run, so the
 # route asks these itself (`run_to_epub`), before anything is extracted.
-PDF_ROUTE_STOP_ROWS = ("A16",)
+PDF_ROUTE_STOP_ROWS = ("A14", "A15", "A16")
 
 
 def pdf_route_stops(options):
@@ -1269,29 +1378,20 @@ def compat_stops(options, book_type):
         classify_mode=classify_mode,
         plan_auto=plan_auto,
     )
-    return [
+    stops = [
         rule.say(facts)
         for rule in COMPAT_RULES
         if rule.level == "stop" and rule.when(facts)
     ]
-
-
-# Said in one place because two runs have to say it: `main` refuses the pair
-# below, and the `--to-epub` harness refuses it *before* it pays for a PDF
-# extraction, which is the only way an operator hears it in time. The
-# condition is the parsed options and nothing else -- no endpoint, no
-# translator -- so both callers can ask it at the moment they can act on it.
-PARALLEL_SESSION_REFUSAL = (
-    "--parallel-workers is not supported with --use_context session: one "
-    "history is the context, and a worker cannot share it. Use bare "
-    "--use_context to keep the workers, or drop --parallel-workers to keep "
-    "the session."
-)
-
-
-def parallel_session_conflict(options):
-    """Whether this command line asks for workers and one session history."""
-    return (
-        getattr(options, "parallel_workers", 1) > 1
-        and getattr(options, "context_mode", None) == "session"
-    )
+    if stops:
+        return stops
+    if facts.prompt_error is not None:
+        return [str(facts.prompt_error)]
+    try:
+        if getattr(choice.translator_class, "SUPPORTS_REQUEST_EXTRAS", False):
+            request_extras(copy)
+        if copy.glossary_path:
+            read_glossary(copy)
+    except SystemExit as err:
+        return [str(err)]
+    return []

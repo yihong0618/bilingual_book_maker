@@ -32,7 +32,7 @@ from book_maker.cli import (
     resolve_plan_mode,
     run_facts,
 )
-from book_maker.translator import FORMAT_DICT
+from book_maker.translator import FORMAT_DICT, LLM_FORMATS
 
 REPO = Path(__file__).resolve().parent.parent
 BOOK = REPO / "test_books" / "animal_farm.epub"
@@ -89,15 +89,18 @@ def facts(argv, **resolved):
     """A resolved run, built exactly the way `main` builds one."""
     options = parse_args(list(argv))
     given = normalize_options(options)
-    classify_mode, plan_auto = resolve_classify_mode(options)
+    book_type = resolved.pop("book_type", "epub")
+    classify_mode, plan_auto = resolve_classify_mode(options, book_type)
     api_format = resolved.pop("api_format", "openai")
     return run_facts(
         options,
         given,
-        book_type=resolved.pop("book_type", "epub"),
+        book_type=book_type,
         api_format=api_format,
         translate_model=resolved.pop("translate_model", FORMAT_DICT[api_format]),
-        model_names=resolved.pop("model_names", ["a-model"]),
+        model_names=resolved.pop(
+            "model_names", ["a-model"] if api_format in LLM_FORMATS else []
+        ),
         classify_mode=classify_mode,
         plan_auto=plan_auto,
         **resolved,

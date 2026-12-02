@@ -407,7 +407,7 @@ def test_session_and_workers_are_refused_before_the_pdf_is_extracted(
             prepare_stage=prepare_stage,
         )
 
-    assert err.value.detail == PARALLEL_SESSION_REFUSAL
+    assert PARALLEL_SESSION_REFUSAL in err.value.detail
     assert not to_epub.bundle_path(pdf).exists()
 
 

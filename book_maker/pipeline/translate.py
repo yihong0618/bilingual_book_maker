@@ -216,24 +216,12 @@ def check_options(bbm_options):
     minute of Java and OCR to be told something that was true of the command
     line they typed.
     """
-    from book_maker.compat import (
-        PARALLEL_SESSION_REFUSAL,
-        compat_stops,
-        parallel_session_conflict,
-    )
+    from book_maker.compat import compat_stops
 
     options = parse_bbm_options(bbm_options)
     for field, (flag, why) in FORBIDDEN_OPTIONS.items():
         if getattr(options, field, None):
             raise PipelineError(f"{flag} cannot be passed through: {why}", stage=STAGE)
-    if parallel_session_conflict(options):
-        raise PipelineError(PARALLEL_SESSION_REFUSAL, stage=STAGE)
-    if getattr(options, "plan_classify", None) == "agent":
-        raise PipelineError(
-            "--plan-classify agent cannot be passed through: it stops before "
-            "translating and hands off a plan",
-            stage=STAGE,
-        )
     # The compatibility table's stop rows, for the Markdown book the inner
     # run translates (packet F, after the port's Codex review: the route
     # diverts before `check_compatibility`, so a stop there came after the

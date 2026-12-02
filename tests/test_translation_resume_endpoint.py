@@ -102,6 +102,7 @@ def formats(monkeypatch):
     monkeypatch.setattr(
         cli, "LLM_FORMATS", cli.LLM_FORMATS + ("faketest", "fakeother", "fakethird")
     )
+    monkeypatch.setattr("book_maker.compat.LLM_FORMATS", cli.LLM_FORMATS)
 
 
 def prepared(tmp_path, pandoc):
