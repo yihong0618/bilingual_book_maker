@@ -36,6 +36,7 @@ from .messages import (
     PANDOC_MIN_VERSION,
     PANDOC_REQUIRED,
     PANDOC_TOO_OLD,
+    HTML_RESOURCE_KIND,
     PRESERVED_WITHOUT_TRANSLATION,
     UNSUPPORTED_STRUCTURE,
 )
@@ -322,7 +323,7 @@ class _Walker:
                 fragment.close()
                 if fragment.unsupported:
                     self.rejected_html.add(id(node))
-                    self.problem("HTML image")
+                    self.problem(HTML_RESOURCE_KIND)
             else:
                 self.inspect_html(content)
 
@@ -764,7 +765,7 @@ def _raw_kind(fmt, raw):
     snippet = (raw or "").strip().splitlines()[:1]
     head = snippet[0][:40] if snippet else ""
     if HTML_IMAGE.search(head):
-        return "HTML image"
+        return HTML_RESOURCE_KIND
     if re.match(r"^\s*</?table\b", head, re.I):
         return "malformed HTML table"
     return f"raw {fmt} {head!r}" if head else f"raw {fmt}"

@@ -1626,7 +1626,8 @@ def test_raw_table_assets_stay_inside_the_bundle(
     )
     bundle = Bundle(tmp_path / "bundle")
     argv = ["run", str(source), "--output", str(bundle.root), "--", *OPTIONS]
-    assert harness.main(argv) == 1 and "HTML image" in capsys.readouterr().out
+    assert harness.main(argv) == 1
+    assert "HTML image at line 3" in capsys.readouterr().out
     assert not FakeTranslator.instances and not bundle.epub.exists()
     source.write_text("# Book\n\nOrdinary content.")
     assert harness.main(argv) == 0

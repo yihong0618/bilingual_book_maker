@@ -10,6 +10,7 @@ BILINGUAL_MARKDOWN_SAVED = "Bilingual Markdown saved: {path}"
 BILINGUAL_EPUB_SAVED = "Bilingual EPUB saved: {path}"
 STAGE_FAILED = "{stage} failed: {detail}"
 PRESERVED_WITHOUT_TRANSLATION = "Preserved without translation: {kind} ({count})."
+HTML_RESOURCE_KIND = "HTML image"
 UNSUPPORTED_STRUCTURE = (
     "Unsupported Markdown structure: {kind} at {location}. "
     "Normalize the source before translation."

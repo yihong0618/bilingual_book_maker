@@ -22,6 +22,7 @@ from .bundle import contained_path, sha256_file, sha256_text
 from .datalab_markdown import is_datalab, normalize
 from .errors import PipelineError
 from .messages import (
+    HTML_RESOURCE_KIND,
     DATALAB_FIGURE_DESCRIPTIONS,
     EXTRACTION_REPETITION,
     OUTSIDE_ASSET,
@@ -122,7 +123,8 @@ def import_markdown(
         # the tool's own text, and a rerun may replace it.
         bundle.update_manifest(source={"working_sha256": sha256_text(rewritten)})
         report = inspect(rewritten, root=bundle.root, pandoc=pandoc)
-        place_problems(rewritten, report, root=bundle.root, pandoc=pandoc)
+        if any(problem.kind == HTML_RESOURCE_KIND for problem in report.problems):
+            place_problems(rewritten, report, root=bundle.root, pandoc=pandoc)
         report.raise_if_problems(stage)
     except PipelineError:
         # The manifest is the only record a later stage reads; a refusal
