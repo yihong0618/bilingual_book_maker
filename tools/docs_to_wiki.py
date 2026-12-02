@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -311,6 +312,33 @@ def sidebar(nav: list, names: dict[str, str], depth: int = 0) -> list[str]:
     return lines
 
 
+WIKI_DESTINATION_REQUIRED = (
+    "{path} is not an empty directory or a wiki checkout. "
+    "Choose an empty folder or the root of a cloned wiki."
+)
+
+
+def wiki_destination(path: Path) -> bool:
+    if path == ROOT or path.is_relative_to(DOCS):
+        return False
+    if not any(path.iterdir()):
+        return True
+    if not (path / ".git").exists():
+        return False
+    try:
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-C", str(path), *args], text=True, stderr=subprocess.DEVNULL
+            ).strip()
+
+        return Path(git("rev-parse", "--show-toplevel")).resolve() == path and git(
+            "remote", "get-url", "origin"
+        ).rstrip("/").endswith((".wiki", ".wiki.git"))
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
@@ -325,6 +353,8 @@ def main(argv: list[str]) -> int:
     if len(names) != len(pages):
         raise SystemExit("a docs page is listed twice in the nav")
     check_names(names)
+    if not wiki_destination(wiki):
+        raise SystemExit(WIKI_DESTINATION_REQUIRED.format(path=wiki))
 
     # Drop pages of an earlier generation so a renamed page leaves no orphan.
     for old in wiki.glob("*.md"):

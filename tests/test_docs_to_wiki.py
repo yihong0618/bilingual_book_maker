@@ -1,6 +1,7 @@
 """The docs -> GitHub Wiki converter (tools/docs_to_wiki.py)."""
 
 import importlib.util
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -235,3 +236,35 @@ def test_an_empty_name_is_refused():
     # PIN owner 260929: one wiki, language as the top level of docs/ (docs/260929-docs-WIKI_ZH_LANGUAGE_TOP_LEVEL.md)
     with pytest.raises(SystemExit, match="empty title"):
         w.check_names({"zh/x.md": " "})
+
+
+def test_a_nonwiki_destination_keeps_all_its_files(tmp_path, monkeypatch):
+    wiki = _mini_repo(tmp_path, monkeypatch, _TWO_LANGUAGE_NAV)
+    (wiki / "notes.md").write_text("not generated")
+    subprocess.run(["git", "init", "--quiet", str(wiki)], check=True)
+    subprocess.run(
+        ["git", "-C", str(wiki), "remote", "add", "origin", "ordinary.git"], check=True
+    )
+    for path in (w.ROOT, w.DOCS, wiki):
+
+        def contents():
+            return {
+                file: file.read_bytes() for file in path.rglob("*") if file.is_file()
+            }
+
+        before = contents()
+        with pytest.raises(SystemExit, match="Choose an empty folder"):
+            w.main(["docs_to_wiki.py", str(path)])
+        assert contents() == before
+
+
+def test_a_cloned_wiki_can_replace_old_pages(tmp_path):
+    remote = tmp_path / "book.wiki.git"
+    wiki = tmp_path / "destination"
+    subprocess.run(["git", "init", "--bare", "--quiet", str(remote)], check=True)
+    subprocess.run(["git", "clone", "--quiet", str(remote), str(wiki)], check=True)
+    old = wiki / "Old.md"
+    old.write_text("removed page")
+    assert w.main(["docs_to_wiki.py", str(wiki)]) == 0
+    assert not old.exists()
+    assert (wiki / "Home.md").is_file()
