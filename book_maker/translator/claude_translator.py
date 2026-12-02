@@ -1,4 +1,5 @@
 import re
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -488,7 +489,7 @@ class Claude(Base):
             return {}
         return {"cache_control": {"type": "ephemeral"}}
 
-    def _note_usage(self, message, model=None):
+    def _note_usage(self, message, model=None, *, rate=1):
         """Add what the endpoint billed for this request to the meter.
 
         Anthropic's `input_tokens` leaves the cached part out, so the prompt
@@ -506,6 +507,7 @@ class Claude(Base):
                 getattr(usage, "output_tokens", 0),
                 read,
                 model=model or self.model,
+                rate=rate,
             )
         except Exception:
             # a readout, not a gate: a usage record shaped strangely by a
@@ -655,7 +657,9 @@ class Claude(Base):
 
     def run_batch(self):
         """Submit what the collection pass recorded and wait for it."""
-        self.batch_queue.run(self.batch_client, note_usage=self._note_usage)
+        self.batch_queue.run(
+            self.batch_client, note_usage=partial(self._note_usage, rate=0.5)
+        )
 
     def _create(self, **params):
         """`messages.create`, or the batch's stored reply for the same request.

@@ -228,7 +228,7 @@ class UsageMeter:
         self.unpriced = set()
         self._lock = threading.Lock()
 
-    def note(self, prompt=0, completion=0, cached=0, model=None):
+    def note(self, prompt=0, completion=0, cached=0, model=None, *, rate=1):
         prompt, completion, cached = _count(prompt), _count(completion), _count(cached)
         with self._lock:
             self.prompt += prompt
@@ -240,7 +240,7 @@ class UsageMeter:
                 if cost is None:
                     self.unpriced.add(model or "(unnamed model)")
                 else:
-                    self.spent += cost
+                    self.spent += cost * rate
 
     def _priced(self):
         return self.prices is not None and not self.unpriced

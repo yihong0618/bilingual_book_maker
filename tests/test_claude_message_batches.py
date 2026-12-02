@@ -21,7 +21,7 @@ from anthropic.types import Message
 from book_maker.cli import attach_message_batches, message_batch_state_path
 from book_maker.loader.md_loader import MarkdownBookLoader
 from book_maker.translator import reasoning
-from book_maker.translator.base_translator import BATCH_DELIMITER
+from book_maker.translator.base_translator import BATCH_DELIMITER, PriceTable
 from book_maker.translator.claude_batch import (
     PARALLEL_SET_ASIDE,
     BatchFailed,
@@ -336,9 +336,14 @@ def test_a_refused_create_is_final_and_leaves_no_marker(tmp_path, fake):
 
 def test_usage_is_counted_once_when_the_batch_is_read(tmp_path, fake):
     loader = make_loader(tmp_path, fake)
+    meter = loader.translate_model.usage
+    meter.prices = PriceTable({loader.translate_model.model: {"input": 1, "output": 2}})
     loader.make_bilingual_book()
-    first = loader.translate_model.usage.summary()
-    assert first
+    count = sum(len(batch) for batch in fake.created)
+    assert (meter.prompt, meter.completion) == (10 * count, 5 * count)
+    assert meter.spent == pytest.approx(count * 20 / 2_000_000)
+    loader.translate_model._note_usage(message("live"))
+    assert meter.spent == pytest.approx((count * 10 + 20) / 1_000_000)
 
     again = make_loader(tmp_path, FakeAnthropic())
     again.make_bilingual_book()

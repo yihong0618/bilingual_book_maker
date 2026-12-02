@@ -195,8 +195,7 @@ class ClaudeBatchQueue:
         """Submit what was collected, wait for every batch, store results.
 
         `note_usage(message)` is called once per stored reply, so the run's
-        token count includes what the batch billed (at half the price the
-        meter assumes).
+        meter counts the original tokens at the batch rate.
         """
         self._refuse_unknown_submission()
         keys = [key for key in self.pending if not self._submitted(key)]
