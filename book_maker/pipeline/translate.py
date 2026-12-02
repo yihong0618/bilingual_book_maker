@@ -52,6 +52,7 @@ from .messages import (
     TRANSLATION_REUSED,
     UNSPECIFIED_MODEL,
     FINISHED_EARLIER_PROMPT_REUSED,
+    EARLIER_PROMPT_UNFINISHED,
 )
 from .preflight import inspect
 from .reading_edition import reading_edition_loader_class, saved_credit
@@ -714,7 +715,11 @@ def _resume_decision(bundle, manifest, stages, fingerprint, change):
         )
     if not state.is_file():
         return False
-    if finished or not change or change.earlier_prompt:
+    if change and change.earlier_prompt:
+        raise PipelineError(
+            EARLIER_PROMPT_UNFINISHED.format(path=shlex.quote(str(state))), stage=STAGE
+        )
+    if finished or not change:
         raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
     return True
 

@@ -14,6 +14,11 @@ UNSUPPORTED_STRUCTURE = (
     "Unsupported Markdown structure: {kind} at {location}. "
     "Normalize the source before translation."
 )
+EARLIER_PROMPT_UNFINISHED = (
+    "The saved translation in {path} was started under an earlier built-in prompt and cannot be continued "
+    "under the current one. Finish it with the version of bilingual_book_maker that started it, or delete "
+    "{path} to translate the book again."
+)
 SETTINGS_CHANGED = (
     "Source or translation settings changed; start a new translation bundle."
 )

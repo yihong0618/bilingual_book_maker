@@ -35,6 +35,7 @@ from book_maker.pipeline.errors import PipelineError  # noqa: E402
 from book_maker.pipeline.importer import import_markdown  # noqa: E402
 from book_maker.pipeline.messages import (  # noqa: E402
     MESSAGE_BATCHES_PENDING,
+    EARLIER_PROMPT_UNFINISHED,
     SETTINGS_CHANGED,
 )
 from book_maker.pipeline.translate import translate_bundle  # noqa: E402
@@ -611,7 +612,15 @@ def test_earlier_prompt_work_is_preserved_without_a_key(
     assert fake.live == old_calls and manifest_text(bundle) == before
     assert bundle.work_file(TRANSLATE_STATE).read_bytes() == state
     if interrupted:
-        assert SETTINGS_CHANGED in out and not bundle.bilingual_markdown.exists()
+        import shlex
+
+        assert (
+            EARLIER_PROMPT_UNFINISHED.format(
+                path=shlex.quote(str(bundle.work_file(TRANSLATE_STATE)))
+            )
+            in out
+        )
+        assert not bundle.bilingual_markdown.exists()
         return
 
     assert FINISHED_EARLIER_PROMPT_REUSED.format(models="model-a") in out
