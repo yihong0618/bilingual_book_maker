@@ -687,3 +687,24 @@ def test_first_derived_cap_can_fall_back_to_the_historical_limit(tmp_path):
     caps = [call["max_tokens"] for call in fake.live]
     assert len(caps) == 2 and caps[0] > 4096 and caps[1] == 4096
     assert "complete" in output(tmp_path)
+
+
+def test_persistent_rejection_at_the_last_accepted_cap_stops(tmp_path):
+    from anthropic import APIStatusError
+
+    def answer(params):
+        if len(fake.live) == 1:
+            return message("partial", stop_reason="max_tokens")
+        assert len(fake.live) <= 3, "another request after the fallback was refused"
+        response = httpx.Response(
+            400, request=httpx.Request("POST", "https://gateway.invalid")
+        )
+        raise APIStatusError("bad request", response=response, body=None)
+
+    fake = FakeAnthropic(answer)
+    loader = make_loader(tmp_path, fake, text="Only paragraph.")
+    loader.translate_model.batch_queue = None
+    with pytest.raises(APIStatusError):
+        loader.make_bilingual_book()
+    assert [p["max_tokens"] for p in fake.live] == [4096, 8192, 4096]
+    assert not (tmp_path / "book_bilingual.md").exists()
