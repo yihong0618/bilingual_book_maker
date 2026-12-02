@@ -6,6 +6,7 @@ import re
 import sys
 from pathlib import Path
 
+from book_maker.request_retry import request_attempts
 from book_maker.utils import prompt_config_to_kwargs
 
 from .base_loader import BaseBookLoader
@@ -23,6 +24,10 @@ DEFAULT_PROMPT_CONFIG = {
         "subtitle number and timeline and newlines unchanged: \n{text}"
     ),
 }
+
+
+MISALIGNED_CUE = "The reply did not match subtitle {number}."
+RETRY_CUES_SEPARATELY = "retry it one by one:  {first} - {last}"
 
 
 class SRTBookLoader(BaseBookLoader):
@@ -107,9 +112,6 @@ class SRTBookLoader(BaseBookLoader):
     def _get_block_except_text(self, block):
         return f"{block['number']}\n{block['time']}"
 
-    def _concat_blocks(self, sliced_text: str, text: str):
-        return f"{sliced_text}\n\n{text}" if sliced_text else text
-
     def _emit_block(self, position, text):
         """Append one output block: the source block's head, then `text`.
 
@@ -126,70 +128,60 @@ class SRTBookLoader(BaseBookLoader):
     def _get_block_translate(self, block):
         return f"{block['number']}\n{block['text']}"
 
-    def _get_block_from(self, text):
-        text = text.strip()
-        if not text:
-            return {}
-
-        block = text.splitlines()
-        if len(block) < 2:
-            return {"number": block[0], "text": ""}
-
-        return {"number": block[0], "text": "\n".join(block[1:])}
-
-    def _get_blocks_from(self, translate: str):
-        if not translate:
-            return []
-
-        blocks = []
-        blocks_text = translate.strip().split("\n\n")
-        for text in blocks_text:
-            blocks.append(self._get_block_from(text))
-
-        return blocks
-
-    def _check_blocks(self, translate_blocks, origin_blocks):
-        """
-        Check if the translated blocks match the original text, with only a simple check of the beginning numbers.
-        """
-        if len(translate_blocks) != len(origin_blocks):
-            return False
-
-        for t in zip(translate_blocks, origin_blocks):
-            i = 0
-            try:
-                i = int(t[0].get("number", 0))
-            except ValueError:
-                m = re.search(r"\s*\d+", t[0].get("number"))
-                if m:
-                    i = int(m.group())
-
-            j = int(t[1].get("number", -1))
-            if i != j:
-                print(f"check failed: {i}!={j}")
-                return False
-
-        return True
-
-    def _get_sliced_list(self):
-        sliced_list = []
-        sliced_text = ""
-        begin_index = 0
-        for i, block in enumerate(self.blocks):
-            text = self._get_block_translate(block)
+    @staticmethod
+    def _aligned_reply(reply, cues):
+        parts = re.split(r"\n\s*\n", (reply or "").strip())
+        if len(parts) != len(cues):
+            return None
+        texts = []
+        for part, cue in zip(parts, cues):
+            lines = part.strip().splitlines()
+            if len(lines) >= 2 and lines[0].strip().isdigit():
+                if lines.pop(0).strip() != cue["number"]:
+                    return None
+                if lines and "-->" in lines[0]:
+                    lines.pop(0)
+            elif len(cues) != 1:
+                return None
+            text = "\n".join(lines).strip()
             if not text:
-                continue
+                return None
+            texts.append(text)
+        return texts
 
-            if len(sliced_text + text) < self.accumulated_num:
-                sliced_text = self._concat_blocks(sliced_text, text)
-            else:
-                if sliced_text:
-                    sliced_list.append((begin_index, i, sliced_text))
-                sliced_text = text
-                begin_index = i
+    def _translate_cues(self, cues):
+        if len(cues) > 1:
+            source = "\n\n".join(self._get_block_translate(cue) for cue in cues)
+            aligned = self._aligned_reply(self.translate_model.translate(source), cues)
+            if aligned is not None:
+                yield from aligned
+                return
+            print(
+                RETRY_CUES_SEPARATELY.format(
+                    first=cues[0]["number"], last=cues[-1]["number"]
+                )
+            )
+        for cue in cues:
+            for attempt in request_attempts():
+                reply = self.translate_model.translate(self._get_block_translate(cue))
+                with attempt:
+                    aligned = self._aligned_reply(reply, [cue])
+                    if aligned is None:
+                        raise ValueError(MISALIGNED_CUE.format(number=cue["number"]))
+                if aligned is not None:
+                    yield aligned[0]
+                    break
 
-        sliced_list.append((begin_index, len(self.blocks), sliced_text))
-        return sliced_list
+    def _cue_groups(self):
+        begin = size = 0
+        for index, cue in enumerate(self.blocks):
+            length = len(self._get_block_translate(cue))
+            if size and size + length >= self.accumulated_num:
+                yield begin, index
+                begin, size = index, 0
+            size += (2 if size else 0) + length
+        if size:
+            yield begin, len(self.blocks)
 
     def make_bilingual_book(self):
         if self.accumulated_num > 512:
@@ -202,65 +194,14 @@ class SRTBookLoader(BaseBookLoader):
         except Exception as e:
             raise Exception("can not load file") from e
 
-        index = 0
-        p_to_save_len = len(self.p_to_save)
-
         try:
-            sliced_list = self._get_sliced_list()
-
-            for sliced in sliced_list:
-                begin, end, text = sliced
-
-                if not self.resume or index + (end - begin) > p_to_save_len:
-                    if index < p_to_save_len:
-                        self.p_to_save = self.p_to_save[:index]
-
-                    try:
-                        temp = self.translate_model.translate(text)
-                    except Exception as e:
-                        print(e)
-                        raise Exception("Something is wrong when translate") from e
-
-                    translated_blocks = self._get_blocks_from(temp)
-
-                    if self.accumulated_num > 1:
-                        if not self._check_blocks(
-                            translated_blocks, self.blocks[begin:end]
-                        ):
-                            translated_blocks = []
-                            # try to translate one by one, so don't accumulate too much
-                            print(
-                                f"retry it one by one:  {self.blocks[begin]['number']} - {self.blocks[end - 1]['number']}"
-                            )
-                            for block in self.blocks[begin:end]:
-                                try:
-                                    temp = self.translate_model.translate(
-                                        self._get_block_translate(block)
-                                    )
-                                except Exception as e:
-                                    print(e)
-                                    raise Exception(
-                                        "Something is wrong when translate"
-                                    ) from e
-                                translated_blocks.append(self._get_block_from(temp))
-
-                            if not self._check_blocks(
-                                translated_blocks, self.blocks[begin:end]
-                            ):
-                                raise Exception(
-                                    "retry failed, adjust the srt manually."
-                                )
-
-                    for i, block in enumerate(translated_blocks):
-                        text = block.get("text", "")
-                        self.p_to_save.append(text)
-                        self._emit_block(begin + i, text)
-                else:
-                    for i, _block in enumerate(self.blocks[begin:end]):
-                        self._emit_block(begin + i, self.p_to_save[begin + i])
-
-                index += end - begin
-                if self.is_test and index > self.test_num:
+            for begin, end in self._cue_groups():
+                missing = max(begin, len(self.p_to_save))
+                for text in self._translate_cues(self.blocks[missing:end]):
+                    self.p_to_save.append(text)
+                for index in range(begin, end):
+                    self._emit_block(index, self.p_to_save[index])
+                if self.is_test and end > self.test_num:
                     break
 
             out_path = (
@@ -275,7 +216,7 @@ class SRTBookLoader(BaseBookLoader):
             print("you can resume it next time")
             self._save_progress()
             self._save_temp_book()
-            sys.exit(0)
+            sys.exit(130 if isinstance(e, KeyboardInterrupt) else 1)
 
     def _save_temp_book(self):
         for i, block in enumerate(self.blocks):

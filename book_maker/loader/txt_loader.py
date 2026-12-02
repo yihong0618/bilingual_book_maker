@@ -80,7 +80,7 @@ class TXTBookLoader(BaseBookLoader):
             print("you can resume it next time")
             self._save_progress()
             self._save_temp_book()
-            sys.exit(0)
+            sys.exit(130)
         except Exception as e:
             print(e)
             print("you can resume it next time")

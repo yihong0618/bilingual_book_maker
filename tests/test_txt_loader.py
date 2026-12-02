@@ -53,7 +53,7 @@ def test_txt_resume_uses_saved_batches_without_duplication(tmp_path):
     loader.batch_size = 1
     with pytest.raises(SystemExit) as exc:
         loader.make_bilingual_book()
-    assert exc.value.code == 0
+    assert exc.value.code == 130
 
     resumed = make_loader(book, EchoModel, resume=True)
     resumed.batch_size = 1

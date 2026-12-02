@@ -107,3 +107,49 @@ class TestParsing:
         assert loader._get_block_text(block) == (
             "1\n00:00:01,000 --> 00:00:02,000\nHello there."
         )
+
+
+@pytest.mark.parametrize(
+    "failure,status", [(KeyboardInterrupt(), 130), (ValueError("refused"), 1)]
+)
+def test_srt_partial_resume_keeps_one_line_cue(srt_file, monkeypatch, failure, status):
+    from make_book import main
+    from pipeline_helpers import FakeTranslator, register_fake_format
+
+    class Subtitles(FakeTranslator):
+        replies = iter(
+            [
+                "2\nWrong order\n\n1\nAlso wrong",
+                "Translated one.",
+                failure,
+                "2\nTranslated two.",
+            ]
+        )
+
+        def translate(self, text):
+            self.translated.append(text)
+            reply = next(self.replies)
+            if isinstance(reply, BaseException):
+                raise reply
+            return reply
+
+    fmt = register_fake_format(monkeypatch, cls=Subtitles)
+    argv = [
+        "--book_name",
+        str(srt_file),
+        "--api_format",
+        fmt,
+        "--accumulated_num",
+        "100",
+    ]
+    with pytest.raises(SystemExit) as stopped:
+        main(argv)
+    assert stopped.value.code == status
+    partial = srt_file.with_name("subs_bilingual_temp.srt").read_text()
+    assert "Hello there.\nTranslated one." in partial and "Wrong order" not in partial
+    assert len(Subtitles.instances[0].translated) == 3
+    main([*argv, "--resume"])
+    assert Subtitles.instances[-1].translated == ["2\nGeneral Kenobi."]
+    assert srt_file.with_name("subs_bilingual.srt").read_text() == SRT.strip().replace(
+        "there.", "there.\nTranslated one."
+    ).replace("Kenobi.", "Kenobi.\nTranslated two.")
