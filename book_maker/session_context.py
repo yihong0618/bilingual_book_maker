@@ -41,15 +41,25 @@ from rich import print
 
 from book_maker.glossary import Glossary
 
-# Several requests can contribute to one saved unit. Only the path without
-# checkpoints may run a due handoff before sending its next request.
+
+# Until the loader first calls after_checkpoint(), run a due handoff before
+# the next translation request. From that first call on, wait for checkpoints.
+@dataclass
+class _RunHandoffs:
+    pending: list
+    checkpoint_seen: bool = False
+
+    def finish_pending(self):
+        while self.pending:
+            self.pending.pop(0)()
+
+
 _handoffs = ContextVar("checkpoint_handoffs", default=None)
-_between_requests = ContextVar("handoffs_between_requests", default=False)
 
 
 @contextmanager
 def checkpoint_handoffs():
-    token = _handoffs.set([])
+    token = _handoffs.set(_RunHandoffs([]))
     try:
         yield
     finally:
@@ -57,35 +67,31 @@ def checkpoint_handoffs():
 
 
 def schedule_handoff(compact):
-    pending = _handoffs.get()
-    if pending is None:
+    run = _handoffs.get()
+    if run is None:
         compact()
-    elif compact not in pending:
-        pending.append(compact)
+    elif compact not in run.pending:
+        run.pending.append(compact)
 
 
 def handoff_due():
-    return bool(_handoffs.get())
+    run = _handoffs.get()
+    return bool(run and run.pending)
 
 
 def after_checkpoint():
-    pending = _handoffs.get()
-    while pending:
-        pending.pop(0)()
-
-
-@contextmanager
-def uncheckpointed_translations():
-    token = _between_requests.set(True)
-    try:
-        yield
-    finally:
-        _between_requests.reset(token)
+    run = _handoffs.get()
+    if run is not None:
+        run.checkpoint_seen = True
+        run.finish_pending()
 
 
 def before_translation_request():
-    if _between_requests.get():
-        after_checkpoint()
+    # No loader opts in. Once it has reported a checkpoint, even if no handoff
+    # was due there, do not compact between requests for the next saved unit.
+    run = _handoffs.get()
+    if run is not None and not run.checkpoint_seen:
+        run.finish_pending()
 
 
 # Estimated, never billed. A chars-based estimate is what the budget table was

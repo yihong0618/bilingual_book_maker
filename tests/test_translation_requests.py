@@ -536,23 +536,42 @@ def test_interrupt_exits_with_a_provider_call_still_in_flight(tmp_path):
 
 
 @pytest.mark.parametrize("fmt", ["openai", "anthropic"])
-@pytest.mark.parametrize("extension", ["epub", "md", "txt"])
+@pytest.mark.parametrize("route", ["accumulated", "sentence", "md", "txt", "stand-in"])
 def test_session_handoff_bounds_history_on_each_route(
-    tmp_path, monkeypatch, fmt, extension
+    tmp_path, monkeypatch, fmt, route
 ):
     from make_book import main
     from book_maker.session_context import handoff_prompt
+    from book_maker.translator.base_translator import BATCH_DELIMITER
     from book_maker.translator.capabilities import ROUTE_PROBE_PROMPT
     from test_claude_message_batches import message
 
+    extension = {"sentence": "epub", "accumulated": "epub", "stand-in": "md"}.get(
+        route, route
+    )
     path = tmp_path / f"book.{extension}"
     paragraphs = [f"Paragraph {i}. " + "An ordinary sentence. " * 40 for i in range(18)]
     if extension == "epub":
+        flags = ["--translate-tags", "p"]
+        if route == "sentence":
+            sentences = " ".join(
+                f"Sentence number {i} is here to fill the window with text."
+                for i in range(12)
+            )
+            paragraphs = [f"Paragraph {i}. {sentences}" for i in range(18)]
+            flags += ["--sentence_mode"]
+        else:
+            flags += ["--accumulated_num", "50"]
         _write_epub(path, [("chapter.xhtml", paragraphs)])
-        flags = ["--accumulated_num", "50", "--translate-tags", "p"]
     else:
         path.write_text(("\n\n" if extension == "md" else "\n").join(paragraphs))
         flags = ["--batch_size", "1"]
+
+    class NoCheckpointLoader(MarkdownBookLoader):
+        def make_bilingual_book(self):
+            for paragraph in paragraphs:
+                self.translate_model.translate(paragraph)
+
     histories = []
     handoffs = []
 
@@ -567,7 +586,10 @@ def test_session_handoff_bounds_history_on_each_route(
             answer = "no schema"
         else:
             histories.append(len(messages))
-            answer = "Translated."
+            segments = (
+                max(1, prompt.count(BATCH_DELIMITER)) if route == "sentence" else 1
+            )
+            answer = BATCH_DELIMITER.join(["Translated."] * segments)
         result = (
             reply(answer)
             if fmt == "openai"
@@ -592,16 +614,21 @@ def test_session_handoff_bounds_history_on_each_route(
             "--context-compact-at",
             "1500",
             *flags,
-        ]
+        ],
+        markdown_loader_class=NoCheckpointLoader if route == "stand-in" else None,
     )
     assert len(histories) == 18
     if extension == "txt":
         # The compatibility row explicitly sets session context aside on TXT.
         assert not handoffs and len(set(histories)) == 1
+    elif route == "sentence":
+        assert len(handoffs) == 3
+        assert max(histories) <= (11 if fmt == "openai" else 10)
     else:
         assert len(handoffs) == 2
         assert max(histories + handoffs) <= 18
-    assert path.with_stem("book_bilingual").exists()
+    if route != "stand-in":
+        assert path.with_stem("book_bilingual").exists()
 
 
 def test_sentence_refusal_stops_before_paragraph_fallback(

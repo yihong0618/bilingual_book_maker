@@ -28,11 +28,7 @@ from rich.markup import escape
 from tqdm import tqdm
 
 from book_maker import translation_metadata as tmeta
-from book_maker.session_context import (
-    after_checkpoint,
-    handoff_due,
-    uncheckpointed_translations,
-)
+from book_maker.session_context import after_checkpoint, handoff_due
 from book_maker.files import replacement_for
 from book_maker.redaction import redact
 from book_maker.request_retry import (
@@ -2965,7 +2961,6 @@ class EPUBBookLoader(BaseBookLoader):
         after_checkpoint()
         return index, processed_count
 
-    @uncheckpointed_translations()
     def translate_paragraphs_acc(self, p_list, send_num):
         count = 0
         wait_p_list = []
