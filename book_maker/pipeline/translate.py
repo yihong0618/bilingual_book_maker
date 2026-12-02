@@ -569,14 +569,14 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         bundle.set_stage(STAGE, "failed")
         raise PipelineError(str(err), stage=STAGE) from err
     except SystemExit as err:
-        # Zero included: the loader's interrupt path exits zero after
-        # saving progress, and that is not a finished book.
+        # A successful exit is not proof the finished book was saved.
         if not completion.is_file():
             bundle.set_stage(STAGE, "failed", exit_code=err.code)
             raise PipelineError(
                 f"the translation run stopped before finishing (exit {err.code}); "
                 f"rerun translate to resume",
                 stage=STAGE,
+                exit_code=130 if err.code == 130 else 1,
             )
     except PipelineError:
         bundle.set_stage(STAGE, "failed")

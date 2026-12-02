@@ -473,7 +473,7 @@ def main(argv=None):
         print(
             messages.STAGE_FAILED.format(stage=err.stage or command, detail=err.detail)
         )
-        return 1
+        return err.exit_code
     except KeyboardInterrupt:
         print(messages.STAGE_FAILED.format(stage=command, detail="interrupted"))
         return 130

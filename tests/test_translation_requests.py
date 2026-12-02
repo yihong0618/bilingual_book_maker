@@ -355,3 +355,114 @@ def test_claude_retries_the_live_unit_but_not_a_wrong_wire(
     text = capsys.readouterr().out
     assert "--api_format openai" in " ".join(text.split()) and key not in text
     assert not (tmp_path / "book_bilingual.epub").exists()
+
+
+@pytest.mark.parametrize("route", ["md", "sections", "bundle", "epub"])
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_parallel_run_wakes_a_waiting_sibling(
+    tmp_path, monkeypatch, caplog, capsys, route, interrupt
+):
+    import os
+    import signal
+    import threading
+    from make_book import main
+    from book_maker.translator.capabilities import ROUTE_PROBE_PROMPT
+    from book_maker.pipeline.bundle import Bundle, TRANSLATE_STATE
+    from book_maker.pipeline.to_epub import bundle_path
+    from pipeline_helpers import pandoc_or_skip
+
+    words = ["Done.", "Wait.", "Stop.", "Last."]
+    sent = []
+    waiting = threading.Event()
+
+    class NoticeWait:
+        def filter(self, record):
+            if "retrying after" in record.getMessage():
+                waiting.set()
+            return True
+
+    notice = NoticeWait()
+    caplog.handler.addFilter(notice)
+
+    def send(_client, request, **kwargs):
+        data = json.loads(request.content)
+        content = data["messages"][-1]["content"]
+        if content == ROUTE_PROBE_PROMPT or "response_format" in data:
+            answer = reply("not structured")
+        else:
+            word = next(w for w in words if w in content.split("Text:")[-1])
+            sent.append(word)
+            if word == "Wait.":
+                answer = httpx.Response(503, json={"error": {"message": "weather"}})
+            elif word == "Stop.":
+                assert waiting.wait(3)
+                if interrupt:
+                    os.kill(os.getpid(), signal.SIGINT)
+                    answer = httpx.Response(503, json={"error": {"message": "weather"}})
+                else:
+                    answer = httpx.Response(
+                        402, json={"error": {"message": "refused [red] offline-secret"}}
+                    )
+            elif word == "Last.":
+                pytest.fail("queued request after stop")
+            else:
+                answer = reply("Accepted.")
+        answer.request = request
+        return answer
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    book = tmp_path / ("book.epub" if route == "epub" else "book.md")
+    extra = []
+    if route == "epub":
+        _write_epub(book, [(f"{i}.xhtml", [word]) for i, word in enumerate(words)])
+        extra = ["--translate-tags", "p"]
+    else:
+        book.write_text("\n\n".join(words))
+        if route == "bundle":
+            pandoc_or_skip()
+            extra = ["--to-epub"]
+        elif route == "sections":
+            extra = ["--use_context", "window"]
+    with pytest.raises((SystemExit, Exception)) as stopped:
+        main(
+            [
+                "--book_name",
+                str(book),
+                "--key",
+                "offline-secret",
+                "--model",
+                "test-model",
+                "--api_format",
+                "openai",
+                "--parallel-workers",
+                "2",
+                "--batch_size",
+                "1",
+                *extra,
+            ]
+        )
+    caplog.handler.removeFilter(notice)
+    if interrupt or route in ("epub", "bundle"):
+        assert stopped.value.code == (130 if interrupt else 1)
+    assert sorted(sent) == sorted(words[:3])
+    if route == "epub":
+        import pickle
+
+        state = pickle.loads((tmp_path / ".book.temp.bin").read_bytes())
+        assert "Accepted." in str(state)
+        if not interrupt:
+            text = capsys.readouterr().out
+            assert "offline-secret" not in text and text.count("refused [red]") == 1
+    else:
+        state = (
+            Bundle(bundle_path(book)).work_file(TRANSLATE_STATE)
+            if route == "bundle"
+            else tmp_path / ".book.temp.bin"
+        )
+        assert json.loads(state.read_text())["results"] == [
+            ["Accepted."],
+            None,
+            None,
+            None,
+        ]
+    assert not book.with_stem("book_bilingual").exists()

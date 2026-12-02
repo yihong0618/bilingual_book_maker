@@ -228,7 +228,7 @@ def test_markdown_resume_uses_saved_batches_without_duplication(tmp_path):
     loader.batch_size = 1
     with pytest.raises(SystemExit) as exc:
         loader.make_bilingual_book()
-    assert exc.value.code == 0
+    assert exc.value.code == 130
     assert len(InterruptingModel.instances[-1].calls) == 2
 
     resume_loader = make_loader(book, EchoModel, resume=True)
@@ -274,7 +274,7 @@ def test_markdown_resume_state_preserves_multiline_translations(tmp_path):
             KeyboardInterrupt
         )
         loader.make_bilingual_book()
-    assert exc.value.code == 0
+    assert exc.value.code == 130
 
     resumed = make_loader(book, EchoModel, resume=True)
     resumed.batch_size = 1
@@ -661,7 +661,7 @@ def test_markdown_context_section_interrupt_persists_partial_section(tmp_path):
     loader.batch_size = 1
     with pytest.raises(SystemExit) as exc:
         loader.make_bilingual_book()
-    assert exc.value.code == 0
+    assert exc.value.code == 130
 
     # Batches completed before the interrupt within the same section are
     # persisted, not just whole finished sections.

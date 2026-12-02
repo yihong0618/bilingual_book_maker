@@ -5,7 +5,6 @@ import re
 import sys
 import tempfile
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +14,13 @@ from rich import print
 from rich.markup import escape
 from tqdm import tqdm
 
+from book_maker.request_retry import (
+    RequestRefused,
+    check_running,
+    refused_by_provider,
+    run_parallel,
+)
+from book_maker.redaction import redact
 from book_maker.session_context import handoff_path
 from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
 from book_maker.translator.contributions import capture_models
@@ -387,10 +393,12 @@ class MarkdownBookLoader(BaseBookLoader):
         except KeyboardInterrupt:
             print("Interrupted. Saving progress so you can resume later.")
             self._save_temp_book()
-            sys.exit(0)
+            sys.exit(130)
         except Exception as e:
-            print(f"Error: {e}")
+            print(f"Error: {escape(redact(e))}")
             self._save_temp_book()
+            if refused_by_provider(e) and redact(e) != str(e):
+                raise RequestRefused(redact(e)) from None
             raise
 
     def _render_bilingual_result(self, translate_missing):
@@ -518,6 +526,7 @@ class MarkdownBookLoader(BaseBookLoader):
 
         def translate_entry(index, batch, translator=None):
             nonlocal unsaved, last_save
+            check_running()
             model = translator if translator is not None else self.translate_model
             with capture_models(self._track_models) as names:
                 translated = self._translate_batch(
@@ -552,13 +561,7 @@ class MarkdownBookLoader(BaseBookLoader):
                 for index, batch in pending:
                     translate_entry(index, batch)
             else:
-                with ThreadPoolExecutor(max_workers=workers) as executor:
-                    futures = [
-                        executor.submit(translate_entry, index, batch)
-                        for index, batch in pending
-                    ]
-                    for future in as_completed(futures):
-                        future.result()
+                run_parallel(lambda entry: translate_entry(*entry), pending, workers)
         finally:
             pbar.close()
 
@@ -623,13 +626,11 @@ class MarkdownBookLoader(BaseBookLoader):
         # immediately (minimizes makespan); results are index-addressed, so
         # submission order never affects output order.
         ordered = sorted(sections, key=self._section_chars, reverse=True)
-        with ThreadPoolExecutor(max_workers=effective_workers) as executor:
-            futures = [
-                executor.submit(self._translate_section, section, translate_entry)
-                for section in ordered
-            ]
-            for future in as_completed(futures):
-                future.result()
+        run_parallel(
+            lambda section: self._translate_section(section, translate_entry),
+            ordered,
+            effective_workers,
+        )
 
     def _group_sections(self, pending):
         """Partition pending (index, batch) items into contiguous sections
@@ -790,28 +791,22 @@ class MarkdownBookLoader(BaseBookLoader):
             protected_items.append(protected_text)
             replacement_items.append(replacements)
 
-        try:
-            translated_items = self._with_breadcrumb_context(
-                breadcrumb,
-                lambda: self._translate_list(protected_items, translator),
-                translator,
+        translated_items = self._with_breadcrumb_context(
+            breadcrumb,
+            lambda: self._translate_list(protected_items, translator),
+            translator,
+        )
+        if len(translated_items) != len(batch_texts):
+            raise ValueError(
+                f"Expected {len(batch_texts)} translations, got {len(translated_items)}"
             )
-            if len(translated_items) != len(batch_texts):
-                raise ValueError(
-                    f"Expected {len(batch_texts)} translations, got {len(translated_items)}"
-                )
-            return [
-                self._restore_inline_markdown(translated_text, replacements)
-                for translated_text, replacements in zip(
-                    translated_items,
-                    replacement_items,
-                )
-            ]
-        except KeyboardInterrupt:
-            raise
-        except Exception as e:
-            print(f"Translation failed: {e}")
-            raise Exception("Something is wrong when translating") from e
+        return [
+            self._restore_inline_markdown(translated_text, replacements)
+            for translated_text, replacements in zip(
+                translated_items,
+                replacement_items,
+            )
+        ]
 
     def _translate_list(self, texts, translator=None):
         translator = translator if translator is not None else self.translate_model

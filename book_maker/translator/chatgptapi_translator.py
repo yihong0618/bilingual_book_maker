@@ -24,6 +24,7 @@ from rich.markup import escape
 from .contributions import accept_wire_model, wire_model
 from ..request_retry import (
     RequestRefused,
+    check_running,
     patient_retry,
     refused_by_provider,
     request_attempts,
@@ -629,6 +630,7 @@ class ChatGPTAPI(Base):
         # Not wrapped in `_negotiating`: this probe answers a rejection with a
         # verdict string rather than an exception, and the route probe above
         # has already settled the spelling by the time it runs.
+        check_running()
         return probe_structured_output(
             self.openai_client, model, extra_body=self.request_extra_body(model)
         )
@@ -960,11 +962,13 @@ class ChatGPTAPI(Base):
         unrelated 400, a refused schema, a rate limit — leaves the loop
         untouched and propagates, which is the whole safety property.
         """
+        check_running()
         if not self._no_thinking_control(model):
             return call()
         endpoint, model = self.api_base, model or self.model
         while True:
             try:
+                check_running()
                 return call()
             except (BadRequestError, UnprocessableEntityError) as e:
                 if not reasoning.CONTROLS.rejected(endpoint, model, e):
@@ -1168,6 +1172,7 @@ class ChatGPTAPI(Base):
         client = self._get_async_client(key)
 
         async def create(sampling):
+            check_running()
             return await client.chat.completions.create(
                 model=model,
                 messages=messages,
@@ -1241,6 +1246,7 @@ class ChatGPTAPI(Base):
             if classify_bad_request(e) != "temperature":
                 raise
             self._note_temperature_rejected(model)
+            check_running()
             return call({})
 
     def create_chat_completion(self, text):

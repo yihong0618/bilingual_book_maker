@@ -20,6 +20,8 @@ from book_maker.request_retry import (
     RETRY_WAIT_CAP,
     _is_retryable,
     _say_retrying,
+    checked_requests,
+    check_running,
     patient_retry,
 )
 
@@ -575,8 +577,9 @@ def translate_list_or_singles(model, texts):
     that used to repair itself. One local sweep of `translate()` calls is
     what that repair was; it stays here, where the ladder cannot reach.
     """
+    check_running()
     if not hasattr(model, "translate_list"):
-        return [model.translate(text) for text in texts]
+        return [model.translate(text) for text in checked_requests(texts)]
     try:
         return model.translate_list(texts)
     except BatchMismatch as e:
@@ -585,7 +588,7 @@ def translate_list_or_singles(model, texts):
             f"[yellow]batch of {len(texts)} came back misaligned ({e}); "
             f"translating one by one[/yellow]"
         )
-        return [model.translate(text) for text in texts]
+        return [model.translate(text) for text in checked_requests(texts)]
 
 
 def is_text_link(text):

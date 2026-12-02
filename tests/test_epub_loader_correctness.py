@@ -628,17 +628,7 @@ def test_a_refusal_mid_book_stops_the_run(
     # checkpoints are unit-keyed. Only a run whose slots can be trusted
     # leaves a checkpoint behind, and only a sequential one a recovery book.
     keeps_progress = accumulated_num == 1 or route.endswith("plan")
-    if parallel:
-        assert f"Error processing chapter b.xhtml: {REFUSAL}" in lines
-        assert f"chapter failed: b.xhtml: {REFUSAL}" in lines
-        assert (
-            "1/2 chapters failed — saving progress, not writing the bilingual "
-            "book. Re-run with --resume."
-            if keeps_progress
-            else "1/2 chapters failed — not writing the bilingual book."
-        ) in lines
-    else:
-        assert REFUSAL in lines
+    assert lines.count(REFUSAL) == 1
     recovery = output.with_name("book_bilingual_temp.epub")
     assert (tmp_path / ".book.temp.bin").exists() == keeps_progress
     assert recovery.exists() == (keeps_progress and not parallel)
@@ -685,10 +675,11 @@ def test_no_chapter_starts_after_one_has_failed(tmp_path, monkeypatch, capsys, r
     process_chapter = loader._process_chapter_parallel
 
     def noting_the_failure(chapter_data):
-        result = process_chapter(chapter_data)
-        if result["error"]:
+        try:
+            return process_chapter(chapter_data)
+        except RequestRefused:
             chapter_two_failed.set()
-        return result
+            raise
 
     monkeypatch.setattr(loader, "_process_chapter_parallel", noting_the_failure)
 
@@ -698,14 +689,7 @@ def test_no_chapter_starts_after_one_has_failed(tmp_path, monkeypatch, capsys, r
     assert stopped.value.code == 1
     assert sorted(loader.translate_model.calls) == ["one", "three", "two"]
     lines = capsys.readouterr().out.splitlines()
-    # a chapter that never started did not fail
-    assert [line for line in lines if line.startswith("chapter failed: ")] == [
-        f"chapter failed: b.xhtml: {REFUSAL}"
-    ]
-    assert (
-        "1/5 chapters failed — saving progress, not writing the bilingual book. "
-        "Re-run with --resume."
-    ) in lines
+    assert lines.count(REFUSAL) == 1
     assert not output.exists()
     # chapter three was translated, but the prefix ends at chapter two
     resumed, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)

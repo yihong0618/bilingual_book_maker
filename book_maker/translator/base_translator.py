@@ -1,6 +1,7 @@
 import itertools
 import re
 import threading
+from ..request_retry import checked_requests
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -1285,7 +1286,7 @@ class Base(ABC):
         Translate a list of texts. Default implementation translates one by one.
         Subclasses can override for batch efficiency.
         """
-        return [self.translate(t) for t in text_list]
+        return [self.translate(t) for t in checked_requests(text_list)]
 
     @staticmethod
     def _check_batch(texts, replies):

@@ -1,6 +1,11 @@
 """Wait out transient request failures, not fatal errors or answered rungs."""
 
+import asyncio
+import inspect
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import ContextVar
 import time
 
 from tenacity import Retrying, retry, retry_if_exception, stop_never, wait_exponential
@@ -8,6 +13,89 @@ from tenacity import Retrying, retry, retry_if_exception, stop_never, wait_expon
 from .redaction import redact
 
 logger = logging.getLogger(__name__)
+
+
+class _WorkerStopped(BaseException):
+    """A sibling already reported the cause; do not retry or report this one."""
+
+
+class _RunSignal:
+    def __init__(self):
+        self.event = threading.Event()
+        self.lock = threading.Lock()
+        self.cause = None
+
+    def stop(self, cause):
+        with self.lock:
+            if self.cause is None:
+                self.cause = cause
+                self.event.set()
+
+
+_active_signal = ContextVar("translation_run_signal", default=None)
+
+
+def check_running():
+    signal = _active_signal.get()
+    if signal is not None and signal.event.is_set():
+        raise _WorkerStopped()
+
+
+def checked_requests(items):
+    for item in items:
+        check_running()
+        yield item
+
+
+def run_parallel(work, items, workers, accept=None):
+    """Join in-flight work but do not start another request after failure."""
+    signal = _RunSignal()
+
+    def run(item):
+        token = _active_signal.set(signal)
+        try:
+            check_running()
+            return work(item)
+        except _WorkerStopped:
+            raise
+        except BaseException as error:
+            signal.stop(error)
+            raise
+        finally:
+            _active_signal.reset(token)
+
+    pool = ThreadPoolExecutor(max_workers=workers)
+    try:
+        futures = []
+        for item in items:
+            if signal.event.is_set():
+                break
+            futures.append(pool.submit(run, item))
+        for future in as_completed(futures):
+            result = future.result()
+            if accept is not None:
+                accept(result)
+    except BaseException as error:
+        signal.stop(error)
+        raise signal.cause from None
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _sleep(seconds):
+    signal = _active_signal.get()
+    if signal is None:
+        time.sleep(seconds)
+    elif signal.event.wait(seconds):
+        raise _WorkerStopped()
+
+
+async def _async_sleep(seconds):
+    if _active_signal.get() is None:
+        await asyncio.sleep(seconds)
+    else:
+        await asyncio.to_thread(_sleep, seconds)
+
 
 # The longest single wait between attempts, in seconds. Waits grow
 # exponentially up to this and then stay there: five minutes is long enough
@@ -102,6 +190,7 @@ def _is_retryable(error):
 
 def _say_retrying(retry_state):
     """One line per retry, so a long tolerance does not look like a hang."""
+    check_running()
     error = retry_state.outcome.exception()
     logger.warning(
         "retrying after %s (%s) — attempt %d, waiting %.0fs",
@@ -133,6 +222,7 @@ def _policy(unless=(), deadline=None):
             if deadline is None
             else lambda state: time.monotonic() >= deadline
         ),
+        before=lambda _: check_running(),
         before_sleep=_say_retrying,
         reraise=True,
     )
@@ -140,9 +230,14 @@ def _policy(unless=(), deadline=None):
 
 def patient_retry(*, unless=()):
     """Decorate one sync or async request with the shared retry policy."""
-    return retry(**_policy(unless=unless))
+
+    def decorate(fn):
+        sleep = _async_sleep if inspect.iscoroutinefunction(fn) else _sleep
+        return retry(sleep=sleep, **_policy(unless=unless))(fn)
+
+    return decorate
 
 
 def request_attempts(*, unless=(), deadline=None):
     """Attempts for a call that has per-request state or a time budget."""
-    return Retrying(**_policy(unless=unless, deadline=deadline))
+    return Retrying(sleep=_sleep, **_policy(unless=unless, deadline=deadline))

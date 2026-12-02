@@ -12,7 +12,8 @@ class PipelineError(RuntimeError):
     another automatic attempt.
     """
 
-    def __init__(self, detail, stage=None):
+    def __init__(self, detail, stage=None, *, exit_code=1):
         super().__init__(str(detail))
+        self.exit_code = exit_code
         self.stage = stage
         self.detail = str(detail)

@@ -1446,7 +1446,7 @@ def run_to_epub(options, argv):
             else err.detail
         )
         print(f"[bold red]Error: {escape(detail)}[/bold red]")
-        raise SystemExit(1)
+        raise SystemExit(err.exit_code)
     except KeyboardInterrupt:
         # The stages save what they finished; the next run resumes from the
         # bundle rather than extracting or translating it again.

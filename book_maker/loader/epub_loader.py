@@ -12,7 +12,6 @@ import sys
 import time
 import warnings
 from dataclasses import dataclass, field
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import copy, deepcopy
 from hashlib import sha256
 from pathlib import Path
@@ -31,7 +30,7 @@ from tqdm import tqdm
 from book_maker import translation_metadata as tmeta
 from book_maker.files import replacement_for
 from book_maker.redaction import redact
-from book_maker.request_retry import refused_by_provider
+from book_maker.request_retry import check_running, refused_by_provider, run_parallel
 from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
 from book_maker.session_context import handoff_path
 from book_maker.utils import (
@@ -448,8 +447,6 @@ class EPUBBookLoader(BaseBookLoader):
         self.enable_parallel = False
         self._progress_lock = Lock()
         self._pending_translation_results = {}
-        # Set by a parallel chapter that failed; see _process_chapter_parallel.
-        self._chapter_failed = False
         self._last_saved_progress = 0
         self._checkpoint_job_ids = []
         self._planned_job_ids = []
@@ -2473,6 +2470,7 @@ class EPUBBookLoader(BaseBookLoader):
         if not texts:
             return []
         translator = translator or self.translate_model
+        check_running()
         try:
             # A chunk of one is not a batch: it goes through `translate`,
             # which is the bottom of the ladder and the only rung with
@@ -2675,6 +2673,7 @@ class EPUBBookLoader(BaseBookLoader):
         measured case, which is how the fault reached the book.
         """
         if len(texts) == 1:
+            check_running()
             t = translator.translate(texts[0])
             if t is None:
                 raise RuntimeError(
@@ -3549,123 +3548,98 @@ class EPUBBookLoader(BaseBookLoader):
         """Process a single chapter in parallel mode with proper accumulated_num handling."""
         chapter_plan, p_to_save_len = chapter_data
         item = chapter_plan.item
-        chapter_result = {
-            "item": item,
-            "processed_content": None,
-            "success": False,
-            "error": None,
-            "started": False,
-        }
-        if self._chapter_failed:
-            # A chapter has failed, and nothing this one translates would be
-            # kept: a translator waits out what can be waited out, so what
-            # it raises is fatal or a defect, and the checkpoint is a
-            # document-ordered prefix that ends at the failed chapter.
-            # Chapters already running finish; this one sends nothing.
-            return chapter_result
-        chapter_result["started"] = True
+        # Create a chapter-specific translator instance to avoid context conflicts
+        # This ensures each chapter has its own independent context
+        thread_translator = self._create_chapter_translator()
 
-        try:
-            # Create a chapter-specific translator instance to avoid context conflicts
-            # This ensures each chapter has its own independent context
-            thread_translator = self._create_chapter_translator()
+        soup = chapter_plan.soup
 
-            soup = chapter_plan.soup
-
-            if self._plan_mode:
-                # own context buffers: chapters run out of order here
-                plan_translator = self._clone_translator_for_context()
-                for chunk in self._iter_plan_chunks(chapter_plan.jobs):
-                    fresh = []
-                    for job in chunk:
-                        idx = job.global_index
-                        if (
-                            self.resume
-                            and idx < p_to_save_len
-                            and self.p_to_save[idx] is not None
-                        ):
-                            self._insert_plan_translation(
-                                job.unit,
-                                self.p_to_save[idx],
-                                self.translation_style,
-                                self.single_translate,
-                            )
-                        else:
-                            fresh.append(job)
-                    if fresh:
-                        translated = self._translate_texts_aligned(
-                            [job.source_text for job in fresh],
-                            plan_translator,
-                            [job.unit for job in fresh],
-                        )
-                        for job, t_text in zip(fresh, translated):
-                            self._record_translation_result(job.global_index, t_text)
-                            self._insert_plan_translation(
-                                job.unit,
-                                t_text,
-                                self.translation_style,
-                                self.single_translate,
-                            )
-                chapter_result["processed_content"] = soup.encode(encoding="utf-8")
-                chapter_result["success"] = True
-                return chapter_result
-
-            # Initialize chapter-specific context lists
-            chapter_context_list = []
-            chapter_translated_list = []
-
-            send_num = self.accumulated_num
-            if send_num > 1:
-                self._translate_paragraphs_acc_parallel(
-                    [job.node for job in chapter_plan.jobs],
-                    send_num,
-                    thread_translator,
-                    chapter_context_list,
-                    chapter_translated_list,
-                )
-            else:
-                # Process paragraphs individually for this chapter
-                for job in chapter_plan.jobs:
-                    p = job.node
-                    index = job.global_index
-
+        if self._plan_mode:
+            # own context buffers: chapters run out of order here
+            plan_translator = self._clone_translator_for_context()
+            for chunk in self._iter_plan_chunks(chapter_plan.jobs):
+                fresh = []
+                for job in chunk:
+                    idx = job.global_index
                     if (
                         self.resume
-                        and index < p_to_save_len
-                        and self.p_to_save[index] is not None
+                        and idx < p_to_save_len
+                        and self.p_to_save[idx] is not None
                     ):
-                        t_text = self.p_to_save[index]
-                    else:
-                        # Use chapter-specific context for translation
-                        t_text = self._translate_with_chapter_context(
-                            thread_translator,
-                            job.source_text,
-                            chapter_context_list,
-                            chapter_translated_list,
+                        self._insert_plan_translation(
+                            job.unit,
+                            self.p_to_save[idx],
+                            self.translation_style,
+                            self.single_translate,
                         )
-                        t_text = "" if t_text is None else t_text
-                        self._record_translation_result(index, t_text)
-
-                    if isinstance(p, NavigableString):
-                        translated_node = NavigableString(t_text)
-                        p.insert_after(translated_node)
-                        if self.single_translate:
-                            p.extract()
                     else:
-                        self._insert_trans_preserving_tags(
-                            p, t_text, self.translation_style, self.single_translate
+                        fresh.append(job)
+                if fresh:
+                    translated = self._translate_texts_aligned(
+                        [job.source_text for job in fresh],
+                        plan_translator,
+                        [job.unit for job in fresh],
+                    )
+                    for job, t_text in zip(fresh, translated):
+                        self._record_translation_result(job.global_index, t_text)
+                        self._insert_plan_translation(
+                            job.unit,
+                            t_text,
+                            self.translation_style,
+                            self.single_translate,
                         )
+            item.content = soup.encode(encoding="utf-8")
+            return item
 
-            if soup:
-                chapter_result["processed_content"] = soup.encode(encoding="utf-8")
-            chapter_result["success"] = True
+        # Initialize chapter-specific context lists
+        chapter_context_list = []
+        chapter_translated_list = []
 
-        except Exception as e:
-            self._chapter_failed = True
-            chapter_result["error"] = str(e)
-            print(f"Error processing chapter {item.file_name}: {e}")
+        send_num = self.accumulated_num
+        if send_num > 1:
+            self._translate_paragraphs_acc_parallel(
+                [job.node for job in chapter_plan.jobs],
+                send_num,
+                thread_translator,
+                chapter_context_list,
+                chapter_translated_list,
+            )
+        else:
+            # Process paragraphs individually for this chapter
+            for job in chapter_plan.jobs:
+                p = job.node
+                index = job.global_index
 
-        return chapter_result
+                if (
+                    self.resume
+                    and index < p_to_save_len
+                    and self.p_to_save[index] is not None
+                ):
+                    t_text = self.p_to_save[index]
+                else:
+                    # Use chapter-specific context for translation
+                    t_text = self._translate_with_chapter_context(
+                        thread_translator,
+                        job.source_text,
+                        chapter_context_list,
+                        chapter_translated_list,
+                    )
+                    t_text = "" if t_text is None else t_text
+                    self._record_translation_result(index, t_text)
+
+                if isinstance(p, NavigableString):
+                    translated_node = NavigableString(t_text)
+                    p.insert_after(translated_node)
+                    if self.single_translate:
+                        p.extract()
+                else:
+                    self._insert_trans_preserving_tags(
+                        p, t_text, self.translation_style, self.single_translate
+                    )
+
+        if soup:
+            item.content = soup.encode(encoding="utf-8")
+        return item
 
     def _create_chapter_translator(self):
         """Create a translator instance for a specific chapter with independent context."""
@@ -3709,6 +3683,7 @@ class EPUBBookLoader(BaseBookLoader):
         self, translator, text, chapter_context_list, chapter_translated_list
     ):
         """Translate text with chapter-specific context management."""
+        check_running()
         if not translator.context_flag:
             return translator.translate(text)
 
@@ -4024,6 +3999,7 @@ class EPUBBookLoader(BaseBookLoader):
         index = 0
         p_to_save_len = len(self.p_to_save)
         self._pending_translation_results = {}
+        parallel = False
         try:
             if self.retranslate:
                 self.retranslate_book(
@@ -4048,7 +4024,8 @@ class EPUBBookLoader(BaseBookLoader):
                 else:
                     new_book.add_item(plan.item)
 
-            if self.enable_parallel and len(output_plans) > 1:
+            parallel = self.enable_parallel and len(output_plans) > 1
+            if parallel:
                 # Optimize worker count: no point having more workers than chapters
                 effective_workers = min(self.parallel_workers, len(output_plans))
 
@@ -4084,68 +4061,23 @@ class EPUBBookLoader(BaseBookLoader):
 
                 chapter_data_list = [(plan, p_to_save_len) for plan in output_plans]
 
-                failed_chapters = []
-                self._chapter_failed = False
-                with ThreadPoolExecutor(max_workers=effective_workers) as executor:
-                    future_to_item = {
-                        executor.submit(
-                            self._process_chapter_parallel, chapter_data
-                        ): chapter_data[0].item
-                        for chapter_data in chapter_data_list
-                    }
+                def accept_chapter(item):
+                    new_book.add_item(item)
+                    chapter_pbar.update(1)
+                    chapter_pbar.set_postfix_str(
+                        f"Latest: {item.file_name[:20]}..." + self._usage_suffix()
+                    )
 
-                    for future in as_completed(future_to_item):
-                        item = future_to_item[future]
-                        try:
-                            result = future.result()
-                            if not result["started"]:
-                                # never run, because an earlier chapter failed;
-                                # that failure already keeps the book unwritten
-                                continue
-                            if result["success"] and result["processed_content"]:
-                                item.content = result["processed_content"]
-                            elif not result["success"]:
-                                failed_chapters.append(
-                                    (item.file_name, result["error"])
-                                )
-                            new_book.add_item(item)
-                            chapter_pbar.update(1)
-                            chapter_pbar.set_postfix_str(
-                                f"Latest: {item.file_name[:20]}..."
-                                + self._usage_suffix()
-                            )
-
-                        except Exception as e:
-                            self._chapter_failed = True
-                            print(f"❌ Error processing {item.file_name}: {e}")
-                            failed_chapters.append((item.file_name, str(e)))
-                            new_book.add_item(item)
-                            chapter_pbar.update(1)
-
-                chapter_pbar.close()
+                try:
+                    run_parallel(
+                        self._process_chapter_parallel,
+                        chapter_data_list,
+                        effective_workers,
+                        accept_chapter,
+                    )
+                finally:
+                    chapter_pbar.close()
                 self._print_usage()
-                if failed_chapters:
-                    # fail loud: a partial book must not masquerade as done
-                    for file_name, error in failed_chapters:
-                        print(
-                            f"[bold red]chapter failed: {file_name}: {error}[/bold red]"
-                        )
-                    failed = f"{len(failed_chapters)}/{len(output_plans)}"
-                    if self._failure_keeps_progress():
-                        print(
-                            f"[bold red]{failed} chapters failed — saving "
-                            f"progress, not writing the bilingual book. "
-                            f"Re-run with --resume.[/bold red]"
-                        )
-                        # The executor has joined: no worker can add to
-                        # progress after we checkpoint the completed prefix.
-                        self._save_progress()
-                    else:
-                        print(
-                            f"[bold red]{failed} chapters failed — not writing "
-                            f"the bilingual book.[/bold red]"
-                        )
-                    raise SystemExit(1)
                 print(f"✅ Completed all {len(output_plans)} chapters")
             else:
                 # Sequential processing (original behavior or single chapter)
@@ -4197,7 +4129,7 @@ class EPUBBookLoader(BaseBookLoader):
             raise SystemExit(1)
         except Exception as e:
             # Handle connection errors gracefully
-            error_msg = str(e)
+            error_msg = redact(e)
             if getattr(e, "user_facing", False):
                 # The message is the whole explanation — a traceback on top
                 # of it only buries what the reader needs.
@@ -4221,7 +4153,8 @@ class EPUBBookLoader(BaseBookLoader):
                 print("Saving progress...")
                 try:
                     self._save_progress()
-                    self._save_temp_book()
+                    if not parallel:
+                        self._save_temp_book()
                 except Exception:
                     # `_save_temp_book` re-raises so a failed recovery book is
                     # never silent, but here it is already reported and the
