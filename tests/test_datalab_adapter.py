@@ -601,3 +601,69 @@ def test_a_docling_extraction_before_it_leaves_nothing_behind(bundle, pdf, pando
     extraction = bundle.read_manifest()["extraction"]
     assert extraction["provider"] == "datalab"
     assert "ocr" not in extraction
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("page labels", "1 recurring page-edge labels"),
+        ("copy of heading", "1 page-edge copies of headings"),
+        ("repeated passage", "1 repeated-line pages or passages"),
+        ("clean", None),
+        ("verse table and subheadings", None),
+    ],
+)
+def test_extracted_repetition_is_reported_but_not_edited(
+    tmp_path, case, expected, pandoc, monkeypatch, capsys
+):
+    from pipeline_helpers import write_pdf
+    from tools import pdf_to_book
+
+    pdf = tmp_path / "book.pdf"
+    write_pdf(pdf)
+    if case == "page labels":
+        content = "\n\n".join(
+            f"<!-- page {n} -->\n\nRunning label\n\nProse from page {n}."
+            for n in range(1, 201)
+        )
+    elif case == "copy of heading":
+        content = "## A section\n\nText.\n\n<!-- page 2 -->\n\nA section\n\nBody."
+    elif case == "repeated passage":
+        content = "<!-- page 1 -->\n\n" + "\n".join(["Mistaken phrase"] * 20)
+    elif case == "clean":
+        content = "<!-- page 1 -->\n\nOrdinary text.\n\n## Notes\n\nEnd."
+    else:
+        content = "\n\n".join(
+            f"<!-- page {n} -->\n\n## Example\n\n| Verse line {n}\n| My refrain\n\n| Key | Value |\n| --- | --- |\n| Content | Again |"
+            for n in range(1, 21)
+        )
+    markdown = "# Title\n\n" + content
+    session = FakeSession(post=[accepted()], get=[completed(markdown, images={})])
+    monkeypatch.setenv("DATALAB_API_KEY", "test")
+    monkeypatch.setattr(datalab, "_requests_session", lambda: session)
+    bundle = Bundle(tmp_path / "bundle")
+    argv = [
+        "extract",
+        str(pdf),
+        "--output",
+        str(bundle.root),
+        "--pdf-parser",
+        "datalab",
+    ]
+    assert pdf_to_book.main(argv) == 0
+    output = capsys.readouterr().out
+    summaries = [
+        line
+        for line in bundle.read_manifest()["limitations"]
+        if "Possible page furniture" in line
+    ]
+    if expected:
+        assert len(summaries) == 1 and expected in summaries[0]
+        assert output.count(summaries[0]) == 1 and "H1: 1" in summaries[0]
+        session._get = [completed(markdown, images={})]
+        extract(bundle, pdf, session, pandoc)
+        assert bundle.read_manifest()["limitations"].count(summaries[0]) == 1
+    else:
+        assert not summaries and "Headings: H1" not in output
+    assert bundle.raw_source.read_text().strip() == markdown.strip()
+    assert bundle.source.read_text().strip() == markdown.strip()

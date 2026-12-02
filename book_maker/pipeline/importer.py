@@ -32,6 +32,7 @@ from .messages import (
     TITLE_HEADING_ADDED,
 )
 from .pdf_common import PAGE_MARKER, heading_for_top
+from .pdf_furniture import repetition_summary
 from .preflight import inspect, parse_markdown
 
 STAGE = "import"
@@ -127,7 +128,8 @@ def import_markdown(
         bundle.set_stage(stage, "failed")
         raise
 
-    meta = _document_metadata(pandoc, rewritten, report)
+    ast = parse_markdown(pandoc, rewritten)
+    meta = _document_metadata(ast, report)
     bundle.update_manifest(
         source={
             "origin": str(origin or source_file),
@@ -146,6 +148,11 @@ def import_markdown(
             "normalized": "datalab" if notes else None,
         }
     )
+    if kind == "pdf":
+        summary = repetition_summary(ast["blocks"], report.headings)
+        if summary:
+            print(summary)
+            bundle.add_limitations([summary])
     bundle.add_limitations(notes[1:])
     bundle.add_limitations(report.preserved_lines())
     bundle.set_stage(stage, "completed", images=len(set(report.images)))
@@ -292,9 +299,8 @@ def _asset_destination(bundle, local, source_dir):
     return destination
 
 
-def _document_metadata(pandoc, text, report):
+def _document_metadata(ast, report):
     """Title and author, from the document itself and nowhere else."""
-    ast = parse_markdown(pandoc, text)
     meta = ast.get("meta") or {}
     result = {}
     for key in ("title", "author"):

@@ -594,3 +594,10 @@ OUTSIDE_ASSET = "{path} is outside the book’s folder. Its reference was kept a
 PAGES_OUT_OF_ORDER = (
     "The page selection is out of order. List pages from first to last."
 )
+
+EXTRACTION_REPETITION = (
+    "Possible page furniture or repeated text: {labels} recurring page-edge labels, "
+    "{echoes} page-edge copies of headings, {runs} repeated-line pages or passages "
+    "({examples}). Headings: {headings}. Inspect source.md before translating; "
+    "nothing was removed."
+)
