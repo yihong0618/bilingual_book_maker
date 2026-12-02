@@ -30,7 +30,7 @@ DEFAULT_PROMPT_CONFIG = {
 }
 
 
-MISALIGNED_CUE = "The reply did not match subtitle {number}."
+EMPTY_CUE = "The reply for subtitle {number} contained no text."
 RETRY_CUES_SEPARATELY = "retry it one by one:  {first} - {last}"
 
 
@@ -132,6 +132,15 @@ class SRTBookLoader(BaseBookLoader):
 
     @staticmethod
     def _aligned_reply(reply, cues):
+        if len(cues) == 1:
+            cue = cues[0]
+            lines = (reply or "").strip().lstrip("\ufeff").splitlines()
+            for header in (cue["number"], cue["time"]):
+                if lines and lines[0].strip() == header:
+                    lines.pop(0)
+            text = "\n".join(lines).strip()
+            return [text] if text else None
+
         parts = re.split(r"\n\s*\n", (reply or "").strip())
         if len(parts) != len(cues):
             return None
@@ -143,7 +152,7 @@ class SRTBookLoader(BaseBookLoader):
                     return None
                 if lines and "-->" in lines[0]:
                     lines.pop(0)
-            elif len(cues) != 1:
+            else:
                 return None
             text = "\n".join(lines).strip()
             if not text:
@@ -169,7 +178,7 @@ class SRTBookLoader(BaseBookLoader):
                 with attempt:
                     aligned = self._aligned_reply(reply, [cue])
                     if aligned is None:
-                        raise ValueError(MISALIGNED_CUE.format(number=cue["number"]))
+                        raise ValueError(EMPTY_CUE.format(number=cue["number"]))
                 if aligned is not None:
                     yield aligned[0]
                     break
@@ -193,7 +202,7 @@ class SRTBookLoader(BaseBookLoader):
         try:
             raw = Path(self.srt_name).read_bytes()
             self.blocks = self._parse_srt(
-                raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+                raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
             )
         except Exception as e:
             raise Exception("can not load file") from e

@@ -153,3 +153,22 @@ def test_srt_partial_resume_keeps_one_line_cue(srt_file, monkeypatch, failure, s
     assert srt_file.with_name("subs_bilingual.srt").read_text() == SRT.strip().replace(
         "there.", "there.\nTranslated one."
     ).replace("Kenobi.", "Kenobi.\nTranslated two.")
+
+
+def test_bom_subtitles_accept_one_answer_per_cue(srt_file, monkeypatch):
+    from make_book import main
+    from pipeline_helpers import FakeTranslator, register_fake_format
+
+    srt_file.write_text(SRT, encoding="utf-8-sig")
+
+    class Answers(FakeTranslator):
+        def translate(self, text):
+            self.translated.append(text)
+            number = text.splitlines()[0]
+            return number + "\nA line.\n\nAnother line."
+
+    fmt = register_fake_format(monkeypatch, cls=Answers)
+    main(["--book_name", str(srt_file), "--api_format", fmt, "--accumulated_num", "1"])
+    assert Answers.instances[-1].translated == ["1\nHello there.", "2\nGeneral Kenobi."]
+    out = srt_file.with_name("subs_bilingual.srt").read_text()
+    assert "\ufeff" not in out and out.count("A line.\n\nAnother line.") == 2
