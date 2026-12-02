@@ -1471,7 +1471,7 @@ def preview_has_custom_prompt(facts):
 
 
 @provider_notices()
-def main(argv=None, *, markdown_loader_class=None):
+def main(argv=None, *, markdown_loader_class=None, propagate_refusal=False):
     """The command line, and the one seam an in-process caller may use.
 
     `argv` defaults to the real command line, so nothing about a normal run
@@ -1481,12 +1481,13 @@ def main(argv=None, *, markdown_loader_class=None):
     `MarkdownBookLoader` subclass for md books only — a reading-edition
     formatter and a completion record — so it gets this module's validation,
     endpoint resolution and compatibility checks rather than a second copy
-    of them. Both default to None and the run is byte-for-byte the old one.
+    of them. An enclosing command can own the failure line by setting
+    `propagate_refusal`; choosing a formatter alone does not change error handling.
     """
     try:
         return _run_command(argv, markdown_loader_class)
     except Exception as err:
-        if not refused_by_provider(err) or markdown_loader_class is not None:
+        if not refused_by_provider(err) or propagate_refusal:
             raise
         get_console().print(
             f"[bold red]{escape(refusal_message(err))}[/bold red]", soft_wrap=True

@@ -591,7 +591,7 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         from book_maker.cli import main as runner
 
     try:
-        runner(argv, markdown_loader_class=loader)
+        runner(argv, markdown_loader_class=loader, propagate_refusal=True)
     except MarkdownCheckpointRefused as err:
         bundle.set_stage(STAGE, "failed")
         raise PipelineError(str(err), stage=STAGE) from err

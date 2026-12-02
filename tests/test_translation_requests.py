@@ -245,7 +245,8 @@ def test_startup_refusal_does_not_probe_a_second_model(
                 "offline-key",
                 "--model_list",
                 "first,second",
-            ]
+            ],
+            markdown_loader_class=MarkdownBookLoader,
         )
     assert stopped.value.code == 1
     assert len(sent) == 1 and sent[0].endswith("/chat/completions")
