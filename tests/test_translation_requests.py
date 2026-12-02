@@ -484,3 +484,30 @@ def test_parallel_run_wakes_a_waiting_sibling(
             None,
         ]
     assert not book.with_stem("book_bilingual").exists()
+
+
+def test_interrupt_exits_with_a_provider_call_still_in_flight(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from textwrap import dedent
+
+    book = tmp_path / "book.md"
+    book.write_text("One.\n\nTwo.\n")
+    program = dedent("""
+        import os, signal, sys, threading
+        from unittest.mock import patch
+        from make_book import main
+        from book_maker.translator.chatgptapi_translator import ChatGPTAPI
+        started=threading.Barrier(2,action=lambda: os.kill(os.getpid(),signal.SIGINT))
+        def blocked(*args,**kwargs):
+            started.wait(timeout=3)
+            threading.Event().wait()
+        with patch.object(ChatGPTAPI,'translate',blocked), patch.object(ChatGPTAPI,'_probe_verdict',return_value=False):
+            main(['--book_name',sys.argv[1],'--key','fixture','--batch_size','1','--parallel-workers','2'])
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(book)], capture_output=True, timeout=8
+    )
+    assert result.returncode == 130, result.stderr
+    assert not book.with_name("book_bilingual.md").exists()

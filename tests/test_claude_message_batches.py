@@ -397,7 +397,7 @@ def test_parallel_workers_do_not_replay_the_batch_concurrently(
         def __init__(self, *args, **kwargs):
             raise AssertionError("a batch replay ran on worker threads")
 
-    monkeypatch.setattr("book_maker.request_retry.ThreadPoolExecutor", NoPool)
+    monkeypatch.setattr("book_maker.loader.md_loader.run_parallel", NoPool)
     loader = make_loader(tmp_path, fake)
     loader.parallel_workers = 2
     loader.make_bilingual_book()

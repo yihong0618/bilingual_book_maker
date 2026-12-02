@@ -3550,6 +3550,7 @@ class EPUBBookLoader(BaseBookLoader):
     def _record_translation_result(self, index, translated_text):
         """Commit completed work as a document-ordered contiguous prefix."""
         with self._progress_lock:
+            check_running()
             if index < len(self.p_to_save):
                 return
             self._pending_translation_results[index] = translated_text

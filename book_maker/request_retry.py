@@ -4,7 +4,7 @@ import asyncio
 import inspect
 import logging
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from queue import Empty, Queue
 from contextvars import ContextVar
 import time
 
@@ -48,38 +48,49 @@ def checked_requests(items):
 
 
 def run_parallel(work, items, workers, accept=None):
-    """Join in-flight work but do not start another request after failure."""
+    """Stop queued work without tying process exit to an in-flight socket."""
     signal = _RunSignal()
+    jobs = Queue()
+    for item in items:
+        jobs.put(item)
+    worker_count = min(workers, jobs.qsize())
+    completed = Queue()
+    done = object()
 
-    def run(item):
+    def run():
         token = _active_signal.set(signal)
         try:
-            check_running()
-            return work(item)
+            while not signal.event.is_set():
+                try:
+                    item = jobs.get_nowait()
+                except Empty:
+                    break
+                check_running()
+                completed.put(work(item))
         except _WorkerStopped:
-            raise
+            pass
         except BaseException as error:
             signal.stop(error)
-            raise
         finally:
             _active_signal.reset(token)
+            completed.put(done)
 
-    pool = ThreadPoolExecutor(max_workers=workers)
+    # Executor threads are joined at interpreter shutdown even when their
+    # executor is not. These workers own no finalization or recovery writes.
     try:
-        futures = []
-        for item in items:
-            if signal.event.is_set():
-                break
-            futures.append(pool.submit(run, item))
-        for future in as_completed(futures):
-            result = future.result()
-            if accept is not None:
+        for _ in range(worker_count):
+            threading.Thread(target=run, daemon=True).start()
+        while worker_count:
+            result = completed.get()
+            if signal.cause is not None:
+                raise signal.cause
+            if result is done:
+                worker_count -= 1
+            elif accept is not None:
                 accept(result)
     except BaseException as error:
         signal.stop(error)
         raise signal.cause from None
-    finally:
-        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def _sleep(seconds):

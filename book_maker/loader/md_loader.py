@@ -534,6 +534,7 @@ class MarkdownBookLoader(BaseBookLoader):
             # Accept on the worker, not in future-iteration order. One lock
             # keeps snapshots consistent and reports uninterleaved.
             with report_lock:
+                check_running()
                 self._accept_batch(index, translated, model, names)
                 unsaved += 1
                 if (
