@@ -673,6 +673,16 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
         )
 
 
+def saved_credit(path):
+    """Read the final credit if an older bundle has no completion record."""
+    tail = path.read_text(encoding="utf-8").rstrip().splitlines()[-3:]
+    if len(tail) == 3 and CREDIT_CLASS in tail[0] and tail[1].startswith(CREDIT_PREFIX):
+        match = re.fullmatch(r"(.+), \d{4}\.", tail[1][len(CREDIT_PREFIX) :])
+        if match:
+            return match.group(1)
+    return None
+
+
 def _tags_pair_up(text):
     open_tags = []
     for match in INLINE_TAG.finditer(text):

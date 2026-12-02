@@ -217,7 +217,7 @@ def test_turning_it_off_on_a_finished_book_reuses_the_translation(
     )
 
     assert [t for i in ChineseFake.instances for t in i.translated] == []
-    assert "Translation reused" in capsys.readouterr().out
+    assert "This book is already translated" in capsys.readouterr().out
     assert bundle.read_manifest()["translation"]["fingerprint"] == fingerprint
     assert bundle.bilingual_markdown.read_bytes() == written
 
@@ -431,7 +431,7 @@ def test_after_the_pass_a_rerun_refuses_as_after_an_edit(
     bundle, _ = ascii_book(tmp_path, pandoc, chinese_format, route_pdf=pdf, note=False)
     # untouched, the finished translation is reused, whatever the flag says
     translate_bundle(bundle, options(chinese_format), pandoc=pandoc)
-    assert "Translation reused" in capsys.readouterr().out
+    assert "This book is already translated" in capsys.readouterr().out
 
     assert harness("--pandoc", pandoc, "punctuation", str(bundle.root)) == 0
     repaired = bilingual(bundle)

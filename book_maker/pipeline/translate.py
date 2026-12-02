@@ -48,11 +48,11 @@ from .messages import (
     STAGE_COMPLETE,
     TRANSLATION_ENDPOINT_CHANGED,
     TRANSLATION_REUSED,
-    FINISHED_ENDPOINT_REUSED,
+    UNSPECIFIED_MODEL,
     FINISHED_EARLIER_PROMPT_REUSED,
 )
 from .preflight import inspect
-from .reading_edition import reading_edition_loader_class
+from .reading_edition import reading_edition_loader_class, saved_credit
 
 STAGE = "translate"
 
@@ -505,29 +505,18 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         and (accepted == recorded or change)
     ):
         # The edit guard verified the producer's output hash.
-        if change:
-            previous = dict(change.endpoint)
-            producer = ", ".join(
-                str(previous[k]) for k in ENDPOINT_SHOWN if previous.get(k)
-            )
-            if not producer:
-                # Old sparse identities omit default routes. Use what the completed
-                # book actually recorded, never resolve old defaults against today.
-                try:
-                    completion = json.loads(
-                        bundle.work_file(TRANSLATE_RESULT).read_text(encoding="utf-8")
-                    )
-                    producer = completion.get("translator")
-                except (OSError, ValueError):
-                    pass
-            message = (
-                FINISHED_EARLIER_PROMPT_REUSED
-                if change.earlier_prompt
-                else FINISHED_ENDPOINT_REUSED
-            )
-            print(message.format(endpoint=redact(producer or ENDPOINT_DEFAULT)))
-        else:
-            print(TRANSLATION_REUSED.format(path=bundle.bilingual_markdown))
+        try:
+            completion = json.loads(bundle.work_file(TRANSLATE_RESULT).read_bytes())
+            models = completion.get("translator")
+        except (OSError, ValueError):
+            models = None
+        models = models or saved_credit(bundle.bilingual_markdown) or UNSPECIFIED_MODEL
+        message = (
+            FINISHED_EARLIER_PROMPT_REUSED
+            if change and change.earlier_prompt
+            else TRANSLATION_REUSED
+        )
+        print(message.format(models=redact(models)))
         return bundle.bilingual_markdown
 
     tag = language_tag(options)
@@ -708,7 +697,6 @@ def _resume_decision(bundle, manifest, stages, fingerprint, change):
 
 @dataclass(frozen=True)
 class _TranslationChange:
-    endpoint: list
     endpoint_changes: list
     earlier_prompt: bool
 
@@ -734,7 +722,7 @@ def _matching_change(bundle, translation, identity):
     endpoint = _endpoint(options)
     changes = _endpoint_changes(endpoint, _endpoint(identity))
     return (
-        _TranslationChange(endpoint, changes, earlier_prompt)
+        _TranslationChange(changes, earlier_prompt)
         if changes or earlier_prompt
         else None
     )

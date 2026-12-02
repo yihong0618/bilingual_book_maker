@@ -733,7 +733,7 @@ def test_a_completed_translation_is_reused_on_rerun(
     assert [t for i in FakeTranslator.instances for t in i.translated] == []
     assert bundle.bilingual_markdown.read_bytes() == written
     assert bundle.stage_status("translate") == "completed"
-    assert "Translation reused" in capsys.readouterr().out
+    assert "This book is already translated" in capsys.readouterr().out
 
 
 def test_deleting_the_bilingual_file_translates_again(tmp_path, pandoc, fake_format):

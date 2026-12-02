@@ -449,17 +449,14 @@ MISSING_SAVED_ASSETS = (
     "The saved translation needs {files}. Put the missing files back to resume the run."
 )
 UNRECORDED_TRANSLATOR = "unrecorded translator"
-FINISHED_EARLIER_PROMPT_REUSED = (
-    "Translation reused from {endpoint}. That version had an earlier built-in prompt; "
-    "delete book_bilingual.md to translate again."
-)
-FINISHED_ENDPOINT_REUSED = (
-    "Translation reused from {endpoint}; delete book_bilingual.md to translate again."
-)
 TRANSLATION_REUSED = (
-    "Translation reused: {path} (same source and settings; delete it to "
-    "translate again)."
+    "This book is already translated (by {models}); the finished translation is reused. "
+    "Delete book_bilingual.md in the bundle to translate it again."
 )
+FINISHED_EARLIER_PROMPT_REUSED = (
+    TRANSLATION_REUSED + " It was translated under an earlier built-in prompt."
+)
+UNSPECIFIED_MODEL = "an unspecified model"
 # An interrupted translation resumed on another endpoint (lead 261130):
 # {changes} is "; "-joined `name: before -> after` items, a credential
 # named as changed and never shown. The lead's text, verbatim.

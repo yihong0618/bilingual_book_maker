@@ -226,7 +226,7 @@ def test_finished_endpoint_reuse_and_explicit_redo(
     capsys.readouterr()
 
     translate_bundle(bundle, SECOND, pandoc=pandoc)
-    assert "Translation reused" in capsys.readouterr().out
+    assert "This book is already translated" in capsys.readouterr().out
     assert not translated(OtherTranslator)
     assert bundle.bilingual_markdown.read_text(encoding="utf-8") == finished
 
@@ -239,7 +239,11 @@ def test_finished_endpoint_reuse_and_explicit_redo(
         patch.setattr("book_maker.endpoints.resolve_api_key", no_key)
         assert main(["translate", str(bundle.root), "--", *THIRD]) == 0
     out = " ".join(capsys.readouterr().out.split())
-    assert "model-b" in out and "delete book_bilingual.md to translate again" in out
+    models = "model-a, model-b" if mixed else "model-b"
+    assert (
+        f"by {models}" in out
+        and "Delete book_bilingual.md in the bundle to translate it again" in out
+    )
     assert manifest_text(bundle) == before
     assert not ThirdTranslator.instances
     bundle.bilingual_markdown.unlink()
@@ -599,8 +603,8 @@ def test_earlier_prompt_work_is_preserved_without_a_key(
         assert SETTINGS_CHANGED in out and not bundle.bilingual_markdown.exists()
         return
 
-    assert FINISHED_EARLIER_PROMPT_REUSED.format(endpoint="anthropic, model-a") in out
-    assert out.count("delete book_bilingual.md") == 1
+    assert FINISHED_EARLIER_PROMPT_REUSED.format(models="model-a") in out
+    assert out.count("Delete book_bilingual.md") == 1
     assert bundle.bilingual_markdown.read_bytes() == book
     assert bundle.work_file(TRANSLATE_RESULT).read_bytes() == result
     bundle.bilingual_markdown.unlink()
