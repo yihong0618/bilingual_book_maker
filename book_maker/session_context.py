@@ -41,9 +41,10 @@ from rich import print
 
 from book_maker.glossary import Glossary
 
-# A book may need several replies to finish one checkpoint slot. Let it
-# commit that slot before trying a handoff, even at the end of the book.
+# Several requests can contribute to one saved unit. Only the path without
+# checkpoints may run a due handoff before sending its next request.
 _handoffs = ContextVar("checkpoint_handoffs", default=None)
+_between_requests = ContextVar("handoffs_between_requests", default=False)
 
 
 @contextmanager
@@ -67,15 +68,24 @@ def handoff_due():
     return bool(_handoffs.get())
 
 
-def finish_pending_handoffs():
+def after_checkpoint():
     pending = _handoffs.get()
     while pending:
         pending.pop(0)()
 
 
-# A loader that has just committed a slot can finish its handoff immediately.
-# Otherwise the translator drains it before it builds the next request.
-after_checkpoint = finish_pending_handoffs
+@contextmanager
+def uncheckpointed_translations():
+    token = _between_requests.set(True)
+    try:
+        yield
+    finally:
+        _between_requests.reset(token)
+
+
+def before_translation_request():
+    if _between_requests.get():
+        after_checkpoint()
 
 
 # Estimated, never billed. A chars-based estimate is what the budget table was

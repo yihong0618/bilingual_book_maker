@@ -642,3 +642,97 @@ def test_sentence_refusal_stops_before_paragraph_fallback(
     assert caught.value.code == 1 and len(sent) == 1
     assert out.count("declined [red]") == 1 and "offline-secret" not in out
     assert "Sentence translation error:" not in out
+
+
+@pytest.mark.parametrize("fmt", ["openai", "anthropic"])
+@pytest.mark.parametrize(
+    "kind,expected_sends,expected_saved", [("epub", 22, 12), ("md", 15, 5)]
+)
+def test_refused_handoff_follows_the_misaligned_groups_checkpoint(
+    tmp_path, monkeypatch, fmt, kind, expected_sends, expected_saved
+):
+    import pickle
+    from make_book import main
+    from book_maker.session_context import handoff_prompt
+    from book_maker.translator.capabilities import ROUTE_PROBE_PROMPT, PROBE_PROMPT
+    from test_claude_message_batches import message
+
+    source = tmp_path / f"book.{kind}"
+    paragraph = " ".join(
+        f"Sentence number {i} is here to fill the window with text." for i in range(12)
+    )
+    if kind == "epub":
+        _write_epub(
+            source,
+            [
+                (
+                    f"c{c}.xhtml",
+                    [f"Chapter {c} paragraph {i}. {paragraph}" for i in range(6)],
+                )
+                for c in range(3)
+            ],
+        )
+        flags = ["--plan-classify", "all", "--context-compact-at", "1500"]
+    else:
+        source.write_text(
+            "\n\n".join(f"Paragraph {i}. {paragraph}" for i in range(18)) + "\n"
+        )
+        flags = ["--batch_size", "2", "--context-compact-at", "1600"]
+    checkpoint = tmp_path / ".book.temp.bin"
+
+    def saved():
+        if not checkpoint.exists():
+            return 0
+        if kind == "epub":
+            return len(pickle.loads(checkpoint.read_bytes())["translations"])
+        return sum(
+            value is not None for value in json.loads(checkpoint.read_text())["results"]
+        )
+
+    sends, handoffs = [], []
+
+    def send(_client, request, **kwargs):
+        prompt = json.loads(request.content)["messages"][-1]["content"]
+        assert not handoffs, "sent another request after the refused handoff"
+        if handoff_prompt()[:40] in prompt:
+            handoffs.append(saved())
+            return httpx.Response(
+                401, request=request, json={"error": {"message": "handoff refused"}}
+            )
+        if prompt == ROUTE_PROBE_PROMPT:
+            answer = "PONG"
+        elif prompt == PROBE_PROMPT:
+            answer = "no schema"
+        else:
+            sends.append(prompt)
+            answer = "Translated."  # every group misaligns; every single succeeds
+        response = (
+            reply(answer)
+            if fmt == "openai"
+            else httpx.Response(200, json=message(answer).model_dump(mode="json"))
+        )
+        response.request = request
+        return response
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    with pytest.raises(SystemExit) as stopped:
+        main(
+            [
+                "--book_name",
+                str(source),
+                "--api_format",
+                fmt,
+                "--model",
+                "model",
+                "--key",
+                "fixture",
+                "--use_context",
+                "session",
+                *flags,
+            ]
+        )
+    assert stopped.value.code == 1
+    assert handoffs == [expected_saved]
+    assert len(sends) == expected_sends
+    assert saved() == expected_saved
+    assert not source.with_stem("book_bilingual").exists()
