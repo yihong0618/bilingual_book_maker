@@ -541,3 +541,76 @@ def test_a_model_the_endpoint_refuses_is_one_line_not_a_traceback(tmp_path):
     assert "served none of the models" in " ".join(out.split())
     assert "Traceback" not in out
     assert not plan.exists()
+
+
+@pytest.mark.parametrize("change", ["edited verdict", "missing plan", "tag mode"])
+def test_cli_cannot_replace_saved_plan_work_with_tag_translations(
+    tmp_path, monkeypatch, capsys, change
+):
+    from make_book import main
+    from book_maker.loader.epub_loader import EPUBBookLoader
+    from book_maker.translator import FORMAT_DICT
+
+    source = tmp_path / BOOK.name
+    shutil.copy(BOOK, source)
+    first = EPUBBookLoader(
+        str(source), ClassifyingModel, "dummy", False, language="zh-hans"
+    )
+    first.plan_mode = True
+    first.translate_tags = "auto"
+    first.plan_classify = "model"
+    first.only_filelist = "index_split_004.html"
+    first.is_test = True
+    first.test_num = 2
+    first.make_bilingual_book()
+    checkpoint = Path(first.bin_path)
+    progress = checkpoint.read_bytes()
+    edition = source.with_name(f"{source.stem}_bilingual.epub")
+    original = edition.read_bytes()
+    plan = source.with_name(f"{source.stem}_plan.json")
+    flags = []
+    if change == "missing plan":
+        plan.unlink()
+    elif change == "edited verdict":
+        data = json.loads(plan.read_text())
+        data["signatures"][0]["action"] = "skip"
+        plan.write_text(json.dumps(data))
+    else:
+        flags = ["--plan-classify", "none"]
+
+    calls = []
+
+    class RecordingEndpoint(ClassifyingModel):
+        def unexpected(self, *args, **kwargs):
+            calls.append(args)
+            raise AssertionError("the saved plan must be checked first")
+
+        _probe_verdict = preflight = structured_json = translate = translate_list = (
+            unexpected
+        )
+
+        def set_model_list(self, models):
+            pass
+
+    monkeypatch.setitem(FORMAT_DICT, "openai", RecordingEndpoint)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as refused:
+        main(
+            [
+                "--book_name",
+                str(source),
+                "--api_format",
+                "openai",
+                "--key",
+                "dummy",
+                "--resume",
+                "--only_filelist",
+                first.only_filelist,
+                *flags,
+            ]
+        )
+    assert refused.value.code == 1
+    assert not calls
+    assert checkpoint.read_bytes() == progress
+    assert edition.read_bytes() == original
+    assert "plan mode skipped" not in capsys.readouterr().out

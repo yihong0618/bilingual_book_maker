@@ -1955,6 +1955,13 @@ def main(argv=None, *, markdown_loader_class=None):
     # Note: Default block_size is now 1 (delimiter-based translation) for better quality
     if options.retranslate:
         e.retranslate = options.retranslate
+    if book_type == "epub" and options.resume:
+        try:
+            if e.select_checkpoint_mode(plan_auto and not translate_tags_given):
+                plan_auto = False
+        except PlanLedgerError as err:
+            print(f"[bold red]{escape(redact(err))}[/bold red]")
+            raise SystemExit(1)
     if api_format in LLM_FORMATS:
         # Only the gemini route paces itself between requests; --interval
         # is described as ignored everywhere else, so it is not offered

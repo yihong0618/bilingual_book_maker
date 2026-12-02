@@ -277,6 +277,18 @@ def _print_whole_line(markup):
     get_console().print(markup, soft_wrap=True)
 
 
+RESUME_NEEDS_PLAN = (
+    "The progress file {path} was written in plan mode. Resume with the original "
+    "plan settings, or delete the progress file to start over."
+)
+RESUME_CHANGED_PLAN = (
+    "[bold red]The resume cache {path} was written under a different plan "
+    "(edited plan JSON, changed book file, or changed --exclude-translate-tags / file filters). "
+    "Its slots no longer line up with the current unit list; delete it to "
+    "start over, or restore the previous settings.[/bold red]"
+)
+
+
 class _BookWriteError(Exception):
     pass
 
@@ -1519,9 +1531,12 @@ class EPUBBookLoader(BaseBookLoader):
         Returns False when an automatic plan gave way to tag mode; anything
         that stops an explicitly requested plan is re-raised untouched.
         """
+        can_fall_back = self.plan_auto and self._resume_plan_fingerprint is None
+        if self._is_tag_mode_checkpoint() and not can_fall_back:
+            self._refuse_tag_checkpoint_in_plan()
         conflict = self._plan_mode_conflict()
         if conflict:
-            if self.plan_auto:
+            if can_fall_back:
                 self._skip_plan_mode(f"not compatible with {conflict}")
                 return False
             print(
@@ -1544,7 +1559,7 @@ class EPUBBookLoader(BaseBookLoader):
         try:
             self._prepare_translation_plan()
         except (SystemExit, Exception) as err:
-            if not self.plan_auto:
+            if not can_fall_back:
                 raise
             # Every plan failure already printed what went wrong; this line
             # says what happens next. SystemExit carries a code, not a
@@ -1555,41 +1570,100 @@ class EPUBBookLoader(BaseBookLoader):
             return False
         return True
 
+    def _fingerprint_plan(self, overrides):
+        return hashlib.sha256(
+            json.dumps(
+                {
+                    "schema_version": PLAN_SCHEMA_VERSION,
+                    # the book itself is part of the slots' meaning: a
+                    # replaced epub at the same path has a different unit
+                    # list, and deleting the (sha-mismatching) plan JSON must
+                    # not resurrect the old book's cache
+                    "book_sha256": file_sha256(self.epub_name),
+                    "overrides": overrides or {},
+                    "exclude_tags": sorted(self._exclude_tags_tuple()),
+                    "only_filelist": self.only_filelist,
+                    "exclude_filelist": self.exclude_filelist,
+                },
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+
+    def _refuse_changed_plan(self):
+        print(RESUME_CHANGED_PLAN.format(path=self.bin_path))
+        raise SystemExit(1)
+
+    def _refuse_tag_checkpoint_in_plan(self):
+        print(
+            f"[bold red]The resume cache {self.bin_path} was written by a "
+            f"tag-mode run and carries no plan fingerprint; its slots do "
+            f"not correspond to plan units. Delete it to start "
+            f"over.[/bold red]"
+        )
+        raise SystemExit(1)
+
+    def select_checkpoint_mode(self, automatic):
+        """Settle automatic mode from saved work, before the endpoint is asked."""
+        if self._resume_plan_fingerprint is not None:
+            if automatic:
+                self.plan_mode = self.plan_auto = True
+                self.plan_fallback_tags = self.translate_tags
+                self.translate_tags = "auto"
+                self.plan_classify = "model"
+            self._require_plan_mode()
+            policy = mode_policy(self.plan_classify)
+            _, _, ledger, overrides = self._saved_plan_input(policy)
+            self._check_saved_plan(ledger, overrides)
+            return True
+        if self._is_tag_mode_checkpoint():
+            if self.plan_mode:
+                self._refuse_tag_checkpoint_in_plan()
+            return True
+        return False
+
+    def _require_plan_mode(self):
+        if self._resume_plan_fingerprint is not None and not self._plan_mode:
+            print(RESUME_NEEDS_PLAN.format(path=self.bin_path))
+            raise SystemExit(1)
+
+    def _check_saved_plan(self, ledger, overrides):
+        if self._resume_plan_fingerprint is None:
+            return
+        if self._resume_plan_fingerprint != self._fingerprint_plan(overrides):
+            self._refuse_changed_plan()
+        if self.plan_classify != "all" and (ledger is None or ledger.undecided_keys()):
+            self._refuse_changed_plan()
+
+    def _saved_plan_input(self, policy):
+        plan_path = f"{os.path.splitext(self.epub_name)[0]}_plan.json"
+        exists = os.path.exists(plan_path)
+        if not exists or not policy.reads_saved_plan:
+            return plan_path, exists, None, None
+        settings = planning_settings(
+            self._exclude_tags_tuple(),
+            {f for f in self.only_filelist.split(",") if f},
+            {f for f in self.exclude_filelist.split(",") if f},
+        )
+        ledger, overrides = load_plan_overrides(
+            plan_path, self.epub_name, expected_settings=settings
+        )
+        return plan_path, exists, ledger, overrides
+
     def _prepare_translation_plan(self):
         """Build the coverage-complete plan; fail loud below the coverage gate."""
-        name, _ = os.path.splitext(self.epub_name)
-        plan_path = f"{name}_plan.json"
-        # agent mode hands the plan over on the run that creates it, and
-        # translates on the run that finds one already there. What each mode
-        # does with the file is one table in classify/, not a condition
-        # repeated at every branch that happens to care.
         policy = mode_policy(self.plan_classify)
-        plan_existed = os.path.exists(plan_path)
+        plan_path, plan_existed, saved_ledger, overrides = self._saved_plan_input(
+            policy
+        )
+        self._check_saved_plan(saved_ledger, overrides)
         if plan_existed and not policy.reads_saved_plan:
             print(
                 f"note: --plan-classify {policy.name} ignores the existing plan "
                 f"{plan_path}; it translates the whole partition"
             )
             plan_existed = False
-        overrides = None
-        saved_ledger = None
-        if plan_existed:
-            only = {f for f in self.only_filelist.split(",") if f}
-            exclude = {f for f in self.exclude_filelist.split(",") if f}
-            expected_settings = planning_settings(
-                self._exclude_tags_tuple(),
-                only,
-                exclude,
-            )
-            saved_ledger, overrides = load_plan_overrides(
-                plan_path,
-                self.epub_name,
-                expected_settings=expected_settings,
-            )
-            if overrides:
-                print(
-                    f"Applying {len(overrides)} signature override(s) from {plan_path}"
-                )
+        if overrides:
+            print(f"Applying {len(overrides)} signature override(s) from {plan_path}")
 
         self._plan_css = BookCss(self.origin_book)
         self._plan_overrides = overrides
@@ -1643,6 +1717,8 @@ class EPUBBookLoader(BaseBookLoader):
         # the source of truth (user edits win, resume fingerprints stay
         # stable). Delete it to reclassify from scratch.
         if self.plan_classify == "model" and ledger.undecided_keys():
+            if self._resume_plan_fingerprint is not None:
+                self._refuse_changed_plan()
             if self.is_test:
                 # --test truncates the units translated, never the plan: the
                 # partition is of the whole book, so classification is of the
@@ -1689,51 +1765,7 @@ class EPUBBookLoader(BaseBookLoader):
             )
             plan_written = True
 
-        # Anything that changes the unit list (and therefore the positional
-        # meaning of resume-cache slots) is part of the fingerprint; a cache
-        # written under a different plan must be refused, not misapplied.
-        self._plan_fingerprint = hashlib.sha256(
-            json.dumps(
-                {
-                    "schema_version": PLAN_SCHEMA_VERSION,
-                    # the book itself is part of the slots' meaning: a
-                    # replaced epub at the same path has a different unit
-                    # list, and deleting the (sha-mismatching) plan JSON must
-                    # not resurrect the old book's cache
-                    "book_sha256": file_sha256(self.epub_name),
-                    "overrides": overrides or {},
-                    "exclude_tags": sorted(self._exclude_tags_tuple()),
-                    "only_filelist": self.only_filelist,
-                    "exclude_filelist": self.exclude_filelist,
-                },
-                sort_keys=True,
-            ).encode("utf-8")
-        ).hexdigest()
-        if (
-            self.resume
-            and self._resume_plan_fingerprint is not None
-            and self._resume_plan_fingerprint != self._plan_fingerprint
-        ):
-            print(
-                f"[bold red]The resume cache {self.bin_path} was written under "
-                f"a different plan (edited plan JSON, changed book file, or "
-                f"changed --exclude-translate-tags / file filters). Its slots "
-                f"no longer line up with the current unit list; delete it to "
-                f"start over, or restore the previous settings.[/bold red]"
-            )
-            raise SystemExit(1)
-        if self._is_tag_mode_checkpoint():
-            # a legacy list-format cache (tag-mode run): its slots index a
-            # p-tag sequence, not this plan's unit list — positionally
-            # meaningless here, and replaying it would pair units with
-            # unrelated translations
-            print(
-                f"[bold red]The resume cache {self.bin_path} was written by a "
-                f"tag-mode run and carries no plan fingerprint; its slots do "
-                f"not correspond to plan units. Delete it to start "
-                f"over.[/bold red]"
-            )
-            raise SystemExit(1)
+        self._plan_fingerprint = self._fingerprint_plan(overrides)
 
         # samples are book text: rich would eat "[Seven] warriors [they were]"
         print(escape(plan.report(ledger)))
@@ -3976,6 +4008,7 @@ class EPUBBookLoader(BaseBookLoader):
         # Before the plan is built and before anything is translated: a
         # checkpoint written into another language (or under another prompt,
         # or by another model) is not this run's to continue.
+        self._require_plan_mode()
         self._check_resume_run_fingerprint()
         # And after it, never before: the fingerprint is what says this
         # checkpoint is this run's to continue, so a handoff left beside the
