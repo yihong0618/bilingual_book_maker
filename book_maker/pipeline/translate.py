@@ -477,7 +477,7 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
     finished = (stages.get(STAGE) or {}).get("status") == "completed"
     change = None
     if recorded and accepted != recorded:
-        if bundle.work_file(TRANSLATE_STATE).is_file():
+        if finished or bundle.work_file(TRANSLATE_STATE).is_file():
             previous_assets = manifest["translation"].get("assets")
             if previous_assets is None:
                 previous_assets = _translated_assets(
@@ -487,9 +487,18 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
                 name: previous_assets[name]
                 for name in previous_assets.keys() - assets.keys()
             }
-            if missing and any(
-                _fingerprint(bundle, variant, assets | missing) == recorded
-                for variant in (identity, old_options)
+            restored = assets | missing
+            restored_change = missing and _matching_change(
+                bundle, manifest["translation"], identity, restored
+            )
+            if missing and (
+                any(
+                    _fingerprint(bundle, variant, restored) == recorded
+                    for variant in (identity, old_options)
+                )
+                or (
+                    restored_change and (finished or not restored_change.earlier_prompt)
+                )
             ):
                 raise PipelineError(
                     MISSING_SAVED_ASSETS.format(files=", ".join(sorted(missing))),
@@ -716,7 +725,7 @@ class _TranslationChange:
     earlier_prompt: bool
 
 
-def _matching_change(bundle, translation, identity):
+def _matching_change(bundle, translation, identity, assets=None):
     """Recognize only a verified change of endpoint or the earlier prompt version."""
     options = translation.get("options")
     if not isinstance(options, list) or not all(
@@ -732,7 +741,7 @@ def _matching_change(bundle, translation, identity):
     )
     if not earlier_prompt and prior != _canonical(settings):
         return None
-    if _fingerprint(bundle, options) != translation.get("fingerprint"):
+    if _fingerprint(bundle, options, assets) != translation.get("fingerprint"):
         return None
     endpoint = _endpoint(options)
     changes = _endpoint_changes(endpoint, _endpoint(identity))

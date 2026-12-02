@@ -643,20 +643,33 @@ def test_earlier_prompt_work_is_preserved_without_a_key(
     )
 
 
+@pytest.mark.parametrize("case", ["unchanged", "switch", "finished-resume", "earlier"])
 def test_replacing_the_named_missing_asset_resumes_saved_work(
-    tmp_path, pandoc, formats, capsys
+    tmp_path, pandoc, formats, capsys, monkeypatch, case
 ):
     from book_maker.pipeline.cli import main
 
     bundle = prepared(tmp_path, pandoc)
     interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
+    if case in ("finished-resume", "earlier"):
+        with monkeypatch.context() as previous:
+            if case == "earlier":
+                # Produce a clean finish at the earlier identity.
+                bundle.work_file(TRANSLATE_STATE).unlink()
+                previous.setattr("book_maker.pipeline.translate.IDENTITY_VERSION", 1)
+            translate_bundle(bundle, FIRST, pandoc=pandoc)
     asset = bundle.assets / "plate.png"
     original = asset.read_bytes()
     asset.unlink()
     manifest = manifest_text(bundle)
     prefix = translated(ModelTranslator)
     capsys.readouterr()
-    args = ["translate", str(bundle.root), "--", *FIRST]
+    args = [
+        "translate",
+        str(bundle.root),
+        "--",
+        *(FIRST if case == "unchanged" else SECOND),
+    ]
     assert main(args) == 1
     out = capsys.readouterr().out
     assert "assets/plate.png" in out and "back to resume" in out
