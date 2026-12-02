@@ -1510,10 +1510,10 @@ def main(argv=None, *, markdown_loader_class=None):
 
     if not options.book_name:
         print("Error: please provide the path of your book using --book_name <path>")
-        exit(1)
+        sys.exit(1)
     if not os.path.isfile(options.book_name):
         print(f"Error: the book {options.book_name!r} does not exist.")
-        exit(1)
+        sys.exit(1)
 
     for notice in retire_pdf_aliases(options):
         print(f"[yellow]deprecated:[/yellow] {escape(notice)}")
@@ -1542,7 +1542,7 @@ def main(argv=None, *, markdown_loader_class=None):
         # plan straight from the file, honoring the file filters.
         if get_book_type(options.book_name) != "epub":
             print("[bold red]--plan-dry-run only works with epub books[/bold red]")
-            exit(1)
+            sys.exit(1)
         from ebooklib import epub as _epub
 
         from book_maker.loader.plan import build_plan, is_fixed_layout
@@ -1687,7 +1687,7 @@ def main(argv=None, *, markdown_loader_class=None):
             )
         except SystemExit as err:
             print(f"[bold red]Error: {escape(redact(str(err)))}[/bold red]")
-            exit(1)
+            sys.exit(1)
 
     # The compatibility table: every combination that would be paid for and
     # then wasted, degraded or ignored. After the endpoint is resolved (the
@@ -1738,7 +1738,7 @@ def main(argv=None, *, markdown_loader_class=None):
             )
         except SystemExit as err:
             print(f"[bold red]Error: {escape(redact(str(err)))}[/bold red]")
-            exit(1)
+            sys.exit(1)
 
     # Read before the book is opened: a glossary that will not parse is the
     # operator's typo, and finding it after the first paid request would mean
@@ -1872,7 +1872,7 @@ def main(argv=None, *, markdown_loader_class=None):
         extras = apply_run_extras(e.translate_model, options)
     except SystemExit as err:
         print(f"[bold red]Error:[/bold red] {err}")
-        exit(1)
+        sys.exit(1)
     if (
         options.extra_body or options.extra_headers
     ) and not translate_model.SUPPORTS_REQUEST_EXTRAS:
@@ -2014,7 +2014,7 @@ def main(argv=None, *, markdown_loader_class=None):
                 e.translate_model.set_model_list(model_names)
             except Exception as ex:
                 print(f"[red]Error: {ex}[/red]")
-                exit(1)
+                sys.exit(1)
         # Settled before the first paid request: the codex sidecar is up and
         # signed in.
         if hasattr(e.translate_model, "preflight"):
@@ -2024,7 +2024,7 @@ def main(argv=None, *, markdown_loader_class=None):
                 if not getattr(err, "user_facing", False):
                     raise
                 print(f"[bold red]{escape(redact(err))}[/bold red]")
-                exit(1)
+                sys.exit(1)
     if options.batch_flag:
         e.batch_flag = options.batch_flag
     if options.batch_use_flag:
@@ -2076,7 +2076,7 @@ def main(argv=None, *, markdown_loader_class=None):
             if not getattr(err, "user_facing", False):
                 raise
             print(f"[bold red]{escape(redact(err))}[/bold red]")
-            exit(1)
+            sys.exit(1)
         if mode in ("model", "session"):
             # Both are the `model` classify mode as the loader knows it: an
             # LLM rules on the rows. Which channel carries the question is

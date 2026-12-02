@@ -3165,7 +3165,7 @@ class EPUBBookLoader(BaseBookLoader):
             fixend,
         )
         self._write_book(f"{name_fix}", new_book)
-        # --retranslate leaves by `exit(0)` right after this, so this is the
+        # --retranslate leaves by `sys.exit(0)` right after this, so this is the
         # end of that run and the file it produced.
         self.announce_saved_book(f"{name_fix}")
 
@@ -4029,7 +4029,7 @@ class EPUBBookLoader(BaseBookLoader):
                 self.retranslate_book(
                     index, p_to_save_len, pbar, trans_taglist, self.retranslate
                 )
-                exit(0)
+                sys.exit(0)
             # Add the things that don't need to be translated first, so that you can see the img after the interruption
             for item in self.origin_book.get_items():
                 if item.get_type() != ITEM_DOCUMENT and not self._is_prior_evidence(
