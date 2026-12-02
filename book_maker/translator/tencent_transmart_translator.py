@@ -42,13 +42,15 @@ class TencentTranSmart(Base):
     def rotate_key(self):
         pass
 
-    @patient_retry()
     def translate(self, text):
         """TranSmart's translation of `text`: an analysis, then the request.
 
         The shared policy owns every retry, of either request.
         """
-        source_language, text_list = self.text_analysis(text)
+        return self._translate_analyzed(*self.text_analysis(text))
+
+    @patient_retry()
+    def _translate_analyzed(self, source_language, text_list):
         client_key = self.get_client_key()
         api_form_data = {
             "header": {
@@ -81,6 +83,7 @@ class TencentTranSmart(Base):
         raise_if_refused("TranSmart", response.status_code, response.text)
         response.raise_for_status()
 
+    @patient_retry()
     def text_analysis(self, text):
         client_key = self.get_client_key()
         self.header.update({"Cookie": f"TSMT_CLIENT_KEY={client_key}"})

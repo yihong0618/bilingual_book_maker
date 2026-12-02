@@ -927,3 +927,18 @@ def test_a_refused_transmart_analysis_stops(monkeypatch, waits):
 
     assert len(analysis.sent) == 1 and wire.sent == []
     assert [wait for wait in waits if wait] == []
+
+
+def test_translation_retry_does_not_repeat_transmart_analysis(
+    tmp_path, monkeypatch, waits
+):
+    analysis = Wire([ok(None)])
+    translation = Wire([("status", 503), ok("Translated.")])
+    install_tencent(monkeypatch, translation, analysis)
+    source = tmp_path / "book.txt"
+    source.write_text("A paragraph.")
+    cli.main(["--book_name", str(source), "--api_format", "tencent"])
+    assert len(analysis.sent) == 1
+    assert translation.sent == analysis.sent * 2
+    assert [wait for wait in waits if wait] == [1]
+    assert "Translated." in (tmp_path / "book_bilingual.txt").read_text()
