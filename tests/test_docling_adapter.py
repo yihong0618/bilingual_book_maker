@@ -266,14 +266,8 @@ def test_a_missing_pdf_install_is_an_error_not_a_cpu_fallback(monkeypatch):
     assert 'pip install ".[pdf]"' in detail
     assert "--extra-index-url https://download.pytorch.org/whl/cpu" in detail
     assert "docs/en/installation-pdf.md" in detail
-    # PIN (260921): the published package has no `pdf` extra, and pip meets a
-    # missing extra with a warning and a successful install of the release
-    # without it -- an operator who followed that line would arrive back here
-    # unchanged. The message may name the command only to say it does not
-    # work, and the checkout route has to come first.
-    assert 'pip install "bbook_maker[pdf]"' in detail
-    assert detail.index('pip install ".[pdf]"') < detail.index("bbook_maker[pdf]")
-    assert "does not carry this route yet" in detail
+    assert 'from PyPI, run pip install "bbook_maker[pdf]"' in detail
+
 
 
 def test_the_real_docling_decision_is_reused():

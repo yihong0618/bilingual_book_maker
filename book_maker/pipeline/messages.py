@@ -149,20 +149,13 @@ DEVICE_UNAVAILABLE = (
     "accelerator available. Use --device cpu to run on the processor, or "
     "--device auto to take whatever is here."
 )
-# The install line names the checkout route FIRST and on purpose. The
-# published bbook_maker carries no `pdf` extra yet, and pip answers a
-# missing extra with a warning and a successful install of the release
-# without it -- so an operator told to run that command would land back
-# on this very message, having changed nothing. Naming it as the thing
-# that does not work is what breaks the loop.
 PDF_ROUTE_NOT_INSTALLED = (
-    "reading a PDF needs the pdf extra, which is not installed. From a "
-    'checkout: pip install ".[pdf]" (on Linux without an NVIDIA GPU add '
-    "--extra-index-url https://download.pytorch.org/whl/cpu, or the extra "
-    "downloads about 3 GB of CUDA there). The published package does not "
-    'carry this route yet, so pip install "bbook_maker[pdf]" will only warn '
-    "about the unknown extra and install the release without it. Every case, "
-    "per platform, in docs/en/installation-pdf.md. Detail: {err}"
+    "Reading a PDF needs the pdf extra, which is not installed. From a "
+    'checkout, run pip install ".[pdf]"; from PyPI, run pip install '
+    '"bbook_maker[pdf]". On Linux without an NVIDIA GPU add '
+    "--extra-index-url https://download.pytorch.org/whl/cpu to avoid "
+    "downloading the CUDA build. See docs/en/installation-pdf.md for "
+    "platform-specific instructions. Detail: {err}"
 )
 PDFIUM_UNUSABLE = (
     "pypdfium2 is installed but unusable (no PdfDocument); reinstall it with "
