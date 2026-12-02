@@ -1004,8 +1004,32 @@ def test_validation_preview_and_bundle_identity_do_not_authenticate(
     from book_maker.translator import FORMAT_DICT
 
     monkeypatch.chdir(tmp_path)
-    options = cli.parse_args(["--model", "local-model", "--classify-model", "jev"])
-    key_names = {"BBM_API_KEY", "OPENAI_API_KEY", "JEV_API_KEY", "TYPESAFE_API_KEY"}
+    from book_maker import endpoints
+    from book_maker.provider_loader import ProviderRoute
+
+    entry = ProviderRoute(
+        "openai",
+        "https://book.example",
+        ["book-model"],
+        "BOOK_CREDENTIAL",
+        img_model="vision",
+        img_env_key="IMAGE_CREDENTIAL",
+        classify_model="jev",
+        classify_env_key="CLASSIFY_CREDENTIAL",
+    )
+    monkeypatch.setattr(endpoints, "resolve_provider", lambda name: entry)
+    options = cli.parse_args(["--provider", "fixture"])
+    key_names = {name for names in endpoints.FORMAT_ENV_KEYS.values() for name in names}
+    key_names.update(
+        (
+            *endpoints.JEV_ENV_KEYS,
+            endpoints.CF_AIG_ENV_KEY,
+            "BBM_ORCAROUTER_API_KEY",
+            entry.env_key,
+            entry.img_env_key,
+            entry.classify_env_key,
+        )
+    )
     lookup = type(os.environ).__getitem__
 
     def guard_lookup(environ, name):
@@ -1024,5 +1048,7 @@ def test_validation_preview_and_bundle_identity_do_not_authenticate(
     monkeypatch.setattr(translator, "__init__", forbidden)
     monkeypatch.setattr(translator, "_probe_verdict", forbidden)
     assert cli.compat_stops(options, "epub") == []
-    assert any("jev-latest" in line for line in cli.endpoint_preview_lines(options))
+    lines = cli.endpoint_preview_lines(options)
+    assert any("jev-latest" in line for line in lines)
+    assert any("vision at" in line for line in lines)
     assert provider_endpoint_digest(options)

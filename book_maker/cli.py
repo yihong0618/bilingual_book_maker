@@ -489,15 +489,13 @@ def resolve_plan_mode(
     return "model", reason
 
 
-def preview_classify_choice(options, model_names, api_format):
+def preview_classify_choice(options, run):
     """The classify choice `main` will make, without a key (or SystemExit)."""
-    from book_maker.endpoints import resolve_classify_endpoint, run_choice
+    from book_maker.endpoints import resolve_classify_endpoint
 
     return resolve_classify_endpoint(
         options,
-        run_choice(
-            model_names[0] if model_names else "", options.api_base, None, api_format
-        ),
+        run,
         getattr(options, "provider_route", None),
         with_key=False,
     )
@@ -1682,9 +1680,7 @@ def main(argv=None, *, markdown_loader_class=None):
     previewed_classify_choice = None
     if book_type == "epub" and classify_mode not in NEVER_CLASSIFIES:
         try:
-            previewed_classify_choice = preview_classify_choice(
-                options, model_names, api_format
-            )
+            previewed_classify_choice = preview_classify_choice(options, run)
         except SystemExit as err:
             print(f"[bold red]Error: {escape(redact(str(err)))}[/bold red]")
             sys.exit(1)

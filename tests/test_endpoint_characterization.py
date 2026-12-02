@@ -274,12 +274,24 @@ def test_existing_endpoint(command, expected, provider_files):
             "BBM_ORCAROUTER_API_KEY",
         )
     }
+    if command == "--model xai":
+        variables["BBM_API_KEY"] = "BBM_API_KEY"
     if "localhost" in command:
         variables.clear()
     with patch.dict(os.environ, variables, clear=True):
         legacy = translate_legacy_argv(command.split())
         options = cli.parse_args(legacy.argv)
         digest = provider_endpoint_digest(options)
+        bound_options = cli.parse_args(legacy.argv)
+        bound = endpoints.resolve_run_endpoint(bound_options).bind_run_key(
+            bound_options.key, legacy.env_keys
+        )
+        assert (
+            bound.api_format,
+            bound.api_base,
+            list(bound.models),
+            bound.key,
+        ) == expected[:4]
         models, fmt, names = cli.resolve_endpoint(options)
         source = cli.resolve_api_key(
             fmt, options.key, options.api_base, names + legacy.env_keys

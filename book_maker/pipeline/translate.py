@@ -314,7 +314,7 @@ def prompt_variable_identity(environ=None):
     name and a hash of its value -- the empty string hashes too -- and never
     the value: a prompt is the operator's text, not the manifest's.
 
-    The variables are the CLI's own list (`prompt_file.PROMPT_ENV_VARS`), not a
+    The variables are the shared list (`book_maker.prompt_options.PROMPT_ENV_VARS`), not a
     second one. They are read only by the openai family and Gemini, and are
     written down whatever the route: on another route a set variable costs a
     translation the run did not need, never reuses one it should not.
@@ -333,7 +333,7 @@ def provider_endpoint_digest(options):
     """A digest of the endpoint `--provider` makes this run call.
 
     The identity is what reaches the request from the entry, resolved by the
-    CLI's own `resolve_endpoint` (typed flags outrank the entry, the entry's
+    `book_maker.endpoints.resolve_run_endpoint` (typed flags outrank the entry, the entry's
     key variable stays with the entry's address, the format's default
     address and model are filled in): the wire format, the address where
     the route uses one, the models the run will rotate in their order, and
