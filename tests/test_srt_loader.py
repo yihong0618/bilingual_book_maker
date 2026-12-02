@@ -172,3 +172,24 @@ def test_bom_subtitles_accept_one_answer_per_cue(srt_file, monkeypatch):
     assert Answers.instances[-1].translated == ["1\nHello there.", "2\nGeneral Kenobi."]
     out = srt_file.with_name("subs_bilingual.srt").read_text()
     assert "\ufeff" not in out and out.count("A line.\n\nAnother line.") == 2
+
+
+@pytest.mark.parametrize("echo", [False, True])
+def test_empty_and_number_only_subtitles(srt_file, monkeypatch, echo):
+    from make_book import main
+    from pipeline_helpers import FakeTranslator, register_fake_format
+
+    timeline = "00:00:01,000 --> 00:00:02,000"
+    source = f"1\n{timeline}\n\n2\n{timeline}\n2\n\n7\n{timeline}\n1984"
+    srt_file.write_text(source)
+
+    class Answers(FakeTranslator):
+        def translate(self, text):
+            self.translated.append(text)
+            assert len(self.translated) <= 2
+            return text if echo else text.splitlines()[-1]
+
+    fmt = register_fake_format(monkeypatch, cls=Answers)
+    main(["--book_name", str(srt_file), "--api_format", fmt, "--single_translate"])
+    assert Answers.instances[-1].translated == ["2\n2", "7\n1984"]
+    assert srt_file.with_name("subs_bilingual.srt").read_text() == source

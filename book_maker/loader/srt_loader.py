@@ -131,7 +131,7 @@ class SRTBookLoader(BaseBookLoader):
             if self.single_translate
             else self._get_block_text(self.blocks[position])
         )
-        self.bilingual_result.append(f"{head}\n{text}")
+        self.bilingual_result.append(f"{head}\n{text}" if text else head.rstrip())
 
     def _get_block_translate(self, block):
         return f"{block['number']}\n{block['text']}"
@@ -142,7 +142,7 @@ class SRTBookLoader(BaseBookLoader):
             cue = cues[0]
             lines = (reply or "").strip().lstrip("\ufeff").splitlines()
             for header in (cue["number"], cue["time"]):
-                if lines and lines[0].strip() == header:
+                if len(lines) > 1 and lines[0].strip() == header:
                     lines.pop(0)
             text = "\n".join(lines).strip()
             return [text] if text else None
@@ -179,6 +179,9 @@ class SRTBookLoader(BaseBookLoader):
                 )
             )
         for cue in cues:
+            if not cue["text"]:
+                yield ""
+                continue
             for attempt in request_attempts():
                 reply = self.translate_model.translate(self._get_block_translate(cue))
                 with attempt:
@@ -192,6 +195,12 @@ class SRTBookLoader(BaseBookLoader):
     def _cue_groups(self):
         begin = size = 0
         for index, cue in enumerate(self.blocks):
+            if not cue["text"]:
+                if size:
+                    yield begin, index
+                yield index, index + 1
+                begin, size = index + 1, 0
+                continue
             length = len(self._get_block_translate(cue))
             if size and size + length >= self.accumulated_num:
                 yield begin, index
@@ -262,7 +271,9 @@ class SRTBookLoader(BaseBookLoader):
 
     def _save_temp_book(self):
         for i, block in enumerate(self.blocks):
-            if i < len(self.p_to_save):
+            if not block["text"]:
+                self.bilingual_temp_result.append(self._get_block_except_text(block))
+            elif i < len(self.p_to_save):
                 text = self.p_to_save[i]
                 self.bilingual_temp_result.append(
                     f"{self._get_block_text(block)}\n{text}"
