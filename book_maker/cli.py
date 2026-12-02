@@ -1,6 +1,7 @@
 import argparse
 import os
 import sys
+from book_maker.provider_loader import provider_notices
 from os import environ as env
 from pathlib import Path
 
@@ -1469,6 +1470,7 @@ def preview_has_custom_prompt(facts):
     return not builtin_pair(user, system)
 
 
+@provider_notices()
 def main(argv=None, *, markdown_loader_class=None):
     """The command line, and the one seam an in-process caller may use.
 

@@ -23,6 +23,7 @@ import shlex
 import shutil
 import sys
 import tempfile
+from book_maker.provider_loader import provider_notices
 from pathlib import Path
 
 from . import messages
@@ -335,6 +336,7 @@ def _replace(path, data, *, like):
         partial.unlink(missing_ok=True)
 
 
+@provider_notices()
 def main(argv=None):
     own, trailing = split_trailing(sys.argv[1:] if argv is None else list(argv))
     options = build_parser().parse_args(own)

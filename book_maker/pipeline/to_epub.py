@@ -18,6 +18,7 @@ the file next to the PDF is never a half-built one.
 import os
 import shutil
 import tempfile
+from book_maker.provider_loader import provider_notices
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -156,6 +157,7 @@ def epub_path(pdf_path, pages=None):
     return pdf.parent / f"{selection_stem(pdf, pages)}{EPUB_SUFFIX}"
 
 
+@provider_notices()
 def pdf_to_epub(
     pdf_path,
     argv,

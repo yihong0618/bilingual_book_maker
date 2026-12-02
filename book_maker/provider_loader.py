@@ -20,6 +20,8 @@ runs against an endpoint they never chose.
 
 import json
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -263,6 +265,31 @@ def _validate_prices(name, provider):
                 )
 
 
+_notices = ContextVar("endpoint_notices", default=None)
+
+
+@contextmanager
+def provider_notices(*, isolated=False):
+    """Nested front doors share one record; a silent preview gets its own."""
+    if _notices.get() is not None and not isolated:
+        yield
+        return
+    token = _notices.set(set())
+    try:
+        yield
+    finally:
+        _notices.reset(token)
+
+
+def endpoint_notice(message):
+    seen = _notices.get()
+    if seen is not None:
+        if message in seen:
+            return
+        seen.add(message)
+    print(message)
+
+
 def get_provider(name):
     """The validated entry for `name`, or a failure naming where it was sought.
 
@@ -280,7 +307,7 @@ def get_provider(name):
         )
     if name not in written_provider_names():
         entry = providers[name]
-        print(
+        endpoint_notice(
             f"[bold yellow]Warning:[/bold yellow] --provider {name} is not in "
             f"{LOCAL_CONFIG_FILENAME} or {GLOBAL_CONFIG_PATH}; using the "
             f"shipped {EXAMPLE_CONFIG_PATH.name}, which sends this run to "

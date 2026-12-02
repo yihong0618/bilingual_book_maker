@@ -677,3 +677,52 @@ def test_replacing_the_named_missing_asset_resumes_saved_work(
     asset.write_bytes(original)
     assert main(args) == 0
     assert not set(prefix) & set(translated(ModelTranslator)[len(prefix) :])
+
+
+def test_provider_notices_print_once_per_bundle_run(
+    tmp_path, pandoc, formats, monkeypatch, capsys
+):
+    from book_maker import provider_loader
+    from book_maker.pipeline.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    example = tmp_path / "example.json"
+    example.write_text(
+        json.dumps(
+            {
+                "providers": {
+                    "fixture": {
+                        "api_style": "openai",
+                        "base_url": "https://producer.example",
+                        "default_models": ["m"],
+                        "env_key": "FIXTURE_KEY",
+                    }
+                }
+            }
+        )
+    )
+    monkeypatch.setattr(provider_loader, "EXAMPLE_CONFIG_PATH", example)
+    monkeypatch.setitem(
+        __import__("book_maker.translator", fromlist=["FORMAT_DICT"]).FORMAT_DICT,
+        "openai",
+        ModelTranslator,
+    )
+    bundle = prepared(tmp_path, pandoc)
+    argv = [
+        "translate",
+        str(bundle.root),
+        "--",
+        "--provider",
+        "fixture",
+        "--api_base",
+        "https://other.example",
+        "--key",
+        "fixture",
+    ]
+    for _ in range(2):
+        assert main(argv) == 0
+        output = " ".join(capsys.readouterr().out.split())
+        assert (
+            output.count("using the shipped") == 1
+            and output.count("its key variable is not read") == 1
+        )

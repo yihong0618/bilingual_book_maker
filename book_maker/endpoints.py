@@ -50,9 +50,7 @@ from dataclasses import dataclass, replace
 from os import environ as env
 from urllib.parse import urlparse
 
-from rich import print
-
-from book_maker.provider_loader import resolve_provider
+from book_maker.provider_loader import endpoint_notice, resolve_provider
 from book_maker.redaction import public_address
 from book_maker.translator import (
     FORMAT_DEFAULT_BASES,
@@ -478,7 +476,7 @@ def apply_provider(options):
             )
         else:
             warning = "its key variable is not read for another endpoint."
-        print(
+        endpoint_notice(
             f"[bold yellow]Warning:[/bold yellow] provider "
             f"{options.provider} names {public_address(entry_address)}, but this run calls "
             f"{public_address(run_address)}; {warning}"

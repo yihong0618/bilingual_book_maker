@@ -26,6 +26,7 @@ import json
 import os
 import re
 import shlex
+from book_maker.provider_loader import provider_notices
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -376,7 +377,7 @@ def provider_endpoint_digest(options):
 
     copy = argparse.Namespace(**vars(options))
     try:
-        with contextlib.redirect_stdout(io.StringIO()):
+        with provider_notices(isolated=True), contextlib.redirect_stdout(io.StringIO()):
             choice = resolve_run_endpoint(copy)
     except SystemExit as err:
         raise PipelineError(str(err), stage=STAGE)
@@ -440,6 +441,7 @@ def language_tag(options):
         raise PipelineError(f"--language is not usable: {err}", stage=STAGE)
 
 
+@provider_notices()
 def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=True):
     """Translate `source.md` into `book_bilingual.md`. Returns its path.
 
