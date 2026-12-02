@@ -44,7 +44,7 @@ from book_maker.zh_punctuation import (
 )
 
 from .bundle import TRANSLATE_RESULT, TRANSLATE_STATE, TRANSLATE_TEMP, sha256_file
-from .messages import ECHO_UNRESOLVED, ZH_PUNCTUATION_WRITTEN
+from .messages import ECHO_UNRESOLVED, UNRECORDED_TRANSLATOR, ZH_PUNCTUATION_WRITTEN
 from .preflight import MARKDOWN_FORMAT, parse_markdown, run_tool
 
 TRANSLATION_CLASS = "bbm-translation"
@@ -158,6 +158,85 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
     _zh_punctuation = True
     zh_punctuation_counts = None
 
+    _endpoint = ()
+    _legacy_history = ()
+
+    def __init__(self, *args, **kwargs):
+        self._parts = {}
+        super().__init__(*args, **kwargs)
+
+    def _accept_batch(self, index, translated, model, names):
+        super()._accept_batch(index, translated, model, names)
+        if not self._track_models:
+            return
+        if not names:
+            # A fixed service or a route with one pinned model.
+            if len(getattr(model, "_model_names", ()) or ()) > 1:
+                return  # No evidence that any particular model answered.
+            names = [credit_name(model)]
+        if len(names) == 1:
+            names = names * len(translated)
+        if len(names) != len(translated):
+            return
+        for part, name in enumerate(names):
+            self._parts[index, part] = self._endpoint, redact(str(name))
+
+    def _restore_checkpoint(self, state):
+        super()._restore_checkpoint(state)
+        for row in state.get("endpoint_history", []):
+            if "parts" not in row:
+                continue
+            endpoint = tuple(map(tuple, row["endpoint"]))
+            name = row["model"]
+            for index, part in row["parts"]:
+                if not (
+                    isinstance(name, str)
+                    and type(index) is int
+                    and type(part) is int
+                    and 0 <= index < len(self.p_to_save)
+                    and 0 <= part < len(self.p_to_save[index] or [])
+                    and (index, part) not in self._parts
+                ):
+                    raise ValueError("invalid checkpoint")
+                self._parts[index, part] = endpoint, name
+
+    def _history(self):
+        by_model = {}
+        for part, author in sorted(self._parts.items()):
+            by_model.setdefault(author, []).append(part)
+        return [
+            *self._legacy_history,
+            *(
+                {"endpoint": endpoint, "model": model, "parts": parts}
+                for (endpoint, model), parts in by_model.items()
+            ),
+        ]
+
+    def _checkpoint_data(self):
+        state = super()._checkpoint_data()
+        if self._track_models:
+            state["endpoint_history"] = self._history()
+        return state
+
+    def _save_progress(self):
+        state = super()._save_progress()
+        if self._track_models:
+            # The atomic result file is authoritative across a kill between writes.
+            self._bundle.update_manifest(
+                translation={"endpoint_history": state["endpoint_history"]}
+            )
+        return state
+
+    def _credit_names(self):
+        if not self._track_models:
+            return redact(str(credit_name(self.translate_model)))
+        names = {}
+        for index, batch in enumerate(self.p_to_save):
+            for part in range(len(batch or [])):
+                _, name = self._parts.get((index, part), (None, UNRECORDED_TRANSLATOR))
+                names[name] = None
+        return ", ".join(names)
+
     # -- where the files go -------------------------------------------
     def _state_path(self, md_name):
         if self._state_file is None:
@@ -270,7 +349,9 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
             # Only a finished book is stamped. The partial file an
             # interrupted run leaves behind is not a translation of the
             # book and must not claim to be one.
-            result.append(self._credit_block())
+            name = self._credit_names()
+            if name:
+                result.append(self._credit_block(name))
         return result
 
     def _assemble_render_items(self, render_items, batches, translated_batches):
@@ -514,8 +595,7 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
             attributes += f' lang="{self._language_tag}"'
         return self._fence(text.strip(), attributes)
 
-    def _credit_block(self):
-        name = redact(str(credit_name(getattr(self, "translate_model", None))))
+    def _credit_block(self, name):
         line = f"{CREDIT_PREFIX}{name}, {time.localtime().tm_year}."
         return self._fence(line, f".{CREDIT_CLASS}")
 
@@ -583,7 +663,8 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
             "untranslated_batches": getattr(self, "untranslated_batches", 0),
             "sample": bool(self.is_test),
             "test_num": self.test_num if self.is_test else None,
-            "translator": redact(str(credit_name(self.translate_model))),
+            "translator": self._credit_names(),
+            "endpoint_history": self._history(),
         }
         path = Path(self._completion_file)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -677,7 +758,14 @@ def echo_warning(lines):
 
 
 def reading_edition_loader_class(
-    bundle, *, language_tag=None, heading_ids=(), pandoc=None, zh_punctuation=True
+    bundle,
+    *,
+    language_tag=None,
+    heading_ids=(),
+    pandoc=None,
+    zh_punctuation=True,
+    endpoint=(),
+    legacy_history=(),
 ):
     """A loader class bound to one bundle, for `cli.main`'s md seam.
 
@@ -687,6 +775,10 @@ def reading_edition_loader_class(
     """
 
     class BundleMarkdownLoader(ReadingEditionMarkdownLoader):
+        _track_models = True
+        _endpoint = tuple(map(tuple, endpoint))
+        # Old entries name a replaced endpoint, but not what it translated.
+        _legacy_history = tuple(row for row in legacy_history if "parts" not in row)
         _state_file = bundle.work_file(TRANSLATE_STATE)
         _output_file = bundle.bilingual_markdown
         _temp_file = bundle.work_file(TRANSLATE_TEMP)

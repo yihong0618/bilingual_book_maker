@@ -26,7 +26,11 @@ from pipeline_helpers import (  # noqa: E402
     write_fixture,
 )
 
-from book_maker.pipeline.bundle import TRANSLATE_STATE, Bundle  # noqa: E402
+from book_maker.pipeline.bundle import (
+    TRANSLATE_RESULT,
+    TRANSLATE_STATE,
+    Bundle,
+)  # noqa: E402
 from book_maker.pipeline.errors import PipelineError  # noqa: E402
 from book_maker.pipeline.importer import import_markdown  # noqa: E402
 from book_maker.pipeline.messages import (  # noqa: E402
@@ -160,7 +164,13 @@ def test_an_interrupted_translation_resumes_on_another_endpoint(
     assert "key-a-secret" not in out and "key-b-secret" not in out
 
     translation = json.loads(manifest_text(bundle))["translation"]
-    (entry,) = translation["endpoint_history"]
+    entry, last = translation["endpoint_history"]
+    assert entry["parts"] == [[0, 0], [0, 1]]
+    assert last["model"] == "model-b"
+    assert "Translated by model-a, model-b," in body
+    result = json.loads(bundle.work_file(TRANSLATE_RESULT).read_text())
+    assert result["endpoint_history"] == translation["endpoint_history"]
+    assert result["translator"] == "model-a, model-b"
     endpoint = dict(entry["endpoint"])
     assert endpoint["api_format"] == "faketest"
     assert endpoint["model"] == "model-a"
@@ -186,7 +196,7 @@ def test_a_second_interruption_keeps_the_history_and_repays_nothing(
     interrupted(bundle, SECOND, pandoc, OtherTranslator, after=2)
     assert "Resuming on another endpoint" not in capsys.readouterr().out
     history = json.loads(manifest_text(bundle))["translation"]["endpoint_history"]
-    assert [dict(e["endpoint"])["model"] for e in history] == ["model-a"]
+    assert [e["model"] for e in history] == ["model-a", "model-b"]
 
     translate_bundle(bundle, THIRD, pandoc=pandoc)
 
@@ -198,7 +208,7 @@ def test_a_second_interruption_keeps_the_history_and_repays_nothing(
     body = bundle.bilingual_markdown.read_text(encoding="utf-8")
     assert body.count("译：") == 2 and "另：" in body and "三：" in body
     history = json.loads(manifest_text(bundle))["translation"]["endpoint_history"]
-    assert [dict(e["endpoint"])["model"] for e in history] == ["model-a", "model-b"]
+    assert [e["model"] for e in history] == ["model-a", "model-b", "model-c"]
 
 
 @pytest.mark.parametrize("mixed", [False, True])
@@ -399,3 +409,51 @@ def test_message_batches_from_the_old_settings_refuse_any_change(
     assert refused.value.detail == MESSAGE_BATCHES_PENDING.format(path=batches)
     assert manifest_text(bundle) == before
     assert not translated(OtherTranslator)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_only_saved_work_is_attributed_after_a_switch(
+    tmp_path, pandoc, formats, legacy
+):
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
+    path = bundle.work_file(TRANSLATE_STATE)
+    checkpoint = json.loads(path.read_bytes())
+    manifest = bundle.read_manifest()
+    if legacy:
+        # The old format saved results without the model that produced them.
+        checkpoint.pop("endpoint_history")
+        path.write_text(json.dumps(checkpoint), encoding="utf-8")
+    # A manifest can lag a successful checkpoint replacement.
+    manifest["translation"].pop("endpoint_history", None)
+    bundle.write_manifest(manifest)
+    interrupted(bundle, SECOND, pandoc, OtherTranslator, after=0)
+    translate_bundle(bundle, THIRD, pandoc=pandoc)
+    result = json.loads(bundle.work_file(TRANSLATE_RESULT).read_text())
+    producers = [e["model"] for e in result["endpoint_history"]]
+    assert producers == (["model-c"] if legacy else ["model-a", "model-c"])
+    first = "unrecorded translator" if legacy else "model-a"
+    assert result["translator"] == f"{first}, model-c"
+    assert f"Translated by {first}, model-c," in bundle.bilingual_markdown.read_text()
+    assert not set(translated(ModelTranslator)) & set(translated(ThirdTranslator))
+
+
+def test_a_failed_checkpoint_replacement_does_not_publish_a_model(
+    tmp_path, pandoc, formats, monkeypatch
+):
+    import os
+
+    bundle = prepared(tmp_path, pandoc)
+    replace = os.replace
+
+    def fail_at_checkpoint(source, target):
+        if Path(target) == bundle.work_file(TRANSLATE_STATE):
+            raise OSError("injected checkpoint failure")
+        return replace(source, target)
+
+    monkeypatch.setattr(os, "replace", fail_at_checkpoint)
+    with pytest.raises(PipelineError, match="injected checkpoint failure"):
+        translate_bundle(bundle, FIRST, pandoc=pandoc)
+    assert translated(ModelTranslator)
+    assert not bundle.work_file(TRANSLATE_STATE).is_file()
+    assert bundle.read_manifest()["translation"]["endpoint_history"] == []

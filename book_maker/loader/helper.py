@@ -13,6 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 from bs4.element import Tag
 from ebooklib import epub
 from lxml import etree
+from book_maker.translator.contributions import discard_group
 from book_maker.request_retry import (
     FATAL_ERROR_NAMES,
     FATAL_ERROR_TYPES,
@@ -579,6 +580,7 @@ def translate_list_or_singles(model, texts):
     try:
         return model.translate_list(texts)
     except BatchMismatch as e:
+        discard_group()
         print(
             f"[yellow]batch of {len(texts)} came back misaligned ({e}); "
             f"translating one by one[/yellow]"

@@ -26,7 +26,6 @@ import json
 import os
 import re
 import shlex
-import time
 from pathlib import Path
 
 from book_maker.loader.md_loader import MarkdownCheckpointRefused
@@ -517,16 +516,8 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
     if resume and switch is not None:
         replaced, changes = switch
         print(TRANSLATION_ENDPOINT_CHANGED.format(changes="; ".join(changes)))
-        # Each endpoint a resume left behind, oldest first: the book's
-        # batches up to that resume came from it (or from one before it).
-        history = (manifest.get("translation") or {}).get("endpoint_history") or []
-        translation["endpoint_history"] = history + [
-            {
-                "endpoint": _endpoint_record(replaced),
-                "replaced_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            }
-        ]
     if not resume:
+        translation["endpoint_history"] = []
         # Retire a clean finish's terminal checkpoint *before* attributing
         # any state to the new attempt. A kill before its first request
         # must not make the old translations look like progress on this run.
@@ -558,6 +549,12 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         bundle,
         language_tag=tag,
         heading_ids=report.top_level_heading_ids,
+        endpoint=_endpoint_record(_endpoint(identity)),
+        legacy_history=(
+            (manifest.get("translation") or {}).get("endpoint_history", [])
+            if resume
+            else []
+        ),
         pandoc=pandoc,
         zh_punctuation=zh_punctuation,
     )

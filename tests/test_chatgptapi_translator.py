@@ -1854,3 +1854,58 @@ def test_a_refusal_never_repeats_a_header_value_back(capsys):
     assert "sk-SECRET" not in out
     assert "<redacted>" in out
     assert "Authorization" in out  # the endpoint's own words otherwise intact
+
+
+def test_only_the_models_whose_repaired_answers_survived_are_counted():
+    from book_maker.loader.helper import translate_list_or_singles
+    from book_maker.translator.contributions import capture_models
+
+    t = _delimiter_translator("unused")
+    t.model_list = cycle(["group", "first", "second"])
+    t.capabilities.verdicts.update(dict.fromkeys(["group", "first", "second"], False))
+    send = Mock(
+        side_effect=[_completion("wrong count"), _completion("一"), _completion("二")]
+    )
+    t.openai_client.chat.completions.create = send
+    with capture_models(True) as names:
+        assert translate_list_or_singles(t, ["one", "two"]) == ["一", "二"]
+    assert [call.kwargs["model"] for call in send.call_args_list] == [
+        "group",
+        "first",
+        "second",
+    ]
+    assert names == ["first", "second"]
+
+
+def test_parallel_credit_follows_the_wire_not_a_later_rotation():
+    from concurrent.futures import ThreadPoolExecutor
+    from book_maker.translator.contributions import capture_models
+
+    first_sent = threading.Event()
+    second_done = threading.Event()
+
+    def create(model, **params):
+        if model == "first":
+            first_sent.set()
+            assert second_done.wait(5)
+        return _completion(model)
+
+    t = _translator(create=create)
+    t.model_list = cycle(["first", "second"])
+    t.capabilities.verdicts.update(dict.fromkeys(["first", "second"], False))
+
+    def translate(text):
+        with capture_models(True) as names:
+            return t.translate(text), names
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        early = pool.submit(translate, "one")
+        assert first_sent.wait(5)
+        try:
+            assert pool.submit(translate, "two").result(timeout=5) == (
+                "second",
+                ["second"],
+            )
+        finally:
+            second_done.set()
+        assert early.result(timeout=5) == ("first", ["first"])

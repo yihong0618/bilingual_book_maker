@@ -21,6 +21,7 @@ from openai import (
 from pydantic import ConfigDict, Field, ValidationError, create_model
 from rich import print
 from rich.markup import escape
+from .contributions import accept_wire_model, wire_model
 from ..request_retry import patient_retry, request_attempts
 
 from .base_translator import (
@@ -1259,7 +1260,7 @@ class ChatGPTAPI(Base):
     def _plain_completion(self, messages):
         return self._request(
             lambda sampling: self.openai_client.chat.completions.create(
-                model=self.model,
+                model=wire_model(self.model),
                 messages=messages,
                 extra_body=self.request_extra_body(),
                 **sampling,
@@ -1281,7 +1282,7 @@ class ChatGPTAPI(Base):
         try:
             completion = self._request(
                 lambda sampling: self.openai_client.chat.completions.parse(
-                    model=self.model,
+                    model=wire_model(self.model),
                     messages=messages,
                     response_format=single_translation_model(
                         self.language, field_language=self.language_field_tag
@@ -1309,7 +1310,9 @@ class ChatGPTAPI(Base):
             raise StructuredOutputUnsupported("no parsed content in response")
 
         self._note_structured_success()
-        return getattr(message.parsed, field)
+        result = getattr(message.parsed, field)
+        accept_wire_model()
+        return result
 
     def _plain_translation(self, text, messages=None):
         completion = (
@@ -1327,7 +1330,9 @@ class ChatGPTAPI(Base):
                 f"output token limit and may be cut off[/yellow]"
             )
         content = completion.choices[0].message.content
-        return content.encode("utf8").decode() if content else ""
+        result = content.encode("utf8").decode() if content else ""
+        accept_wire_model()
+        return result
 
     # ---- session mode -----------------------------------------------------
 
@@ -1701,6 +1706,7 @@ class ChatGPTAPI(Base):
         # same model the same question again mostly buys the same answer at
         # the same price. The loader's ladder halves the chunk instead.
         paragraphs = self._align_batch_items(text_list, items)
+        accept_wire_model(len(paragraphs))
 
         if self.context_flag:
             if self.session is not None:
@@ -1790,7 +1796,7 @@ class ChatGPTAPI(Base):
         try:
             completion = self._request(
                 lambda sampling: self.openai_client.chat.completions.parse(
-                    model=self.model,
+                    model=wire_model(self.model),
                     messages=messages,
                     response_format=batch_translation_model(
                         self.language,
@@ -1856,7 +1862,7 @@ class ChatGPTAPI(Base):
         try:
             completion = self._request(
                 lambda sampling: self.openai_client.chat.completions.create(
-                    model=self.model,
+                    model=wire_model(self.model),
                     messages=messages,
                     response_format={"type": "json_object"},
                     extra_body=self.request_extra_body(),

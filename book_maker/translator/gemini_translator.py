@@ -9,6 +9,7 @@ from google import genai
 from google.genai import types, errors
 from rich import print
 
+from .contributions import record_model
 from .base_translator import BUILTIN_PROMPT, Base, BatchMismatch, resolve_prompt
 from ..request_retry import (
     RequestRefused,
@@ -359,9 +360,15 @@ class Gemini(Base):
             with attempt:
                 model = self.model
                 try:
-                    response = self.convo.send_message(message, config=config)
+                    chat = self.convo
+                    response = chat.send_message(message, config=config)
                     self._note_usage(response)
-                    return read(response)
+                    result = read(response)
+                    record_model(
+                        getattr(chat, "_model", model),
+                        len(result) if isinstance(result, list) else 1,
+                    )
+                    return result
                 except BaseException as error:
                     if isinstance(error, _Blocked):
                         error.model = model

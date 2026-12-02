@@ -17,6 +17,7 @@ from tqdm import tqdm
 
 from book_maker.session_context import handoff_path
 from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
+from book_maker.translator.contributions import capture_models
 from book_maker.utils import prompt_config_to_kwargs
 
 from .base_loader import BaseBookLoader
@@ -53,6 +54,7 @@ class MarkdownCheckpointRefused(SystemExit):
 class MarkdownBookLoader(BaseBookLoader):
     # Set by the CLI from --quiet: no echo of each translated block.
     quiet = False
+    _track_models = False
     CHECKPOINT_BATCHES = 16
     CHECKPOINT_SECONDS = 30
     CHECKPOINT_FORMAT = "markdown-batches-v1"
@@ -163,10 +165,13 @@ class MarkdownBookLoader(BaseBookLoader):
                 or not isinstance(state["results"], list)
             ):
                 raise ValueError("invalid checkpoint")
-            self._checkpoint_source = state["source"]
-            self.p_to_save = state["results"]
+            self._restore_checkpoint(state)
         except (OSError, ValueError, TypeError, KeyError):
             raise MarkdownCheckpointRefused(refusal) from None
+
+    def _restore_checkpoint(self, state):
+        self._checkpoint_source = state["source"]
+        self.p_to_save = state["results"]
 
     def _bind_checkpoint(self, batches):
         # The CLI sets the chunk budget and batch size *after* construction.
@@ -201,13 +206,16 @@ class MarkdownBookLoader(BaseBookLoader):
                     raise MarkdownCheckpointRefused(refusal)
         self._checkpoint_source = source
 
-    def _save_progress(self):
-        path = Path(self.bin_path)
-        state = {
+    def _checkpoint_data(self):
+        return {
             "format": self.CHECKPOINT_FORMAT,
             "source": self._checkpoint_source,
             "results": self.p_to_save,
         }
+
+    def _save_progress(self):
+        path = Path(self.bin_path)
+        state = self._checkpoint_data()
         candidate = tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
@@ -222,6 +230,7 @@ class MarkdownBookLoader(BaseBookLoader):
             os.replace(candidate.name, path)
         finally:
             Path(candidate.name).unlink(missing_ok=True)
+        return state
 
     def process_markdown_content(self):
         """Split Markdown into translatable prose blocks and pass-through blocks."""
@@ -509,13 +518,15 @@ class MarkdownBookLoader(BaseBookLoader):
 
         def translate_entry(index, batch, translator=None):
             nonlocal unsaved, last_save
-            translated = self._translate_batch(
-                batch.block_texts, batch.breadcrumb, translator=translator
-            )
+            model = translator if translator is not None else self.translate_model
+            with capture_models(self._track_models) as names:
+                translated = self._translate_batch(
+                    batch.block_texts, batch.breadcrumb, translator=model
+                )
             # Accept on the worker, not in future-iteration order. One lock
             # keeps snapshots consistent and reports uninterleaved.
             with report_lock:
-                self.p_to_save[index] = translated
+                self._accept_batch(index, translated, model, names)
                 unsaved += 1
                 if (
                     unsaved >= self.CHECKPOINT_BATCHES
@@ -550,6 +561,9 @@ class MarkdownBookLoader(BaseBookLoader):
                         future.result()
         finally:
             pbar.close()
+
+    def _accept_batch(self, index, translated, model, names):
+        self.p_to_save[index] = translated
 
     def _run_message_batch(self, pending):
         """`--batch-api`: record every pending request, then batch them.
