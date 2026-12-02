@@ -316,12 +316,15 @@ def translate_legacy_argv(argv):
 
     if old_keys and not modern_key:
         route = given_format or api_format
-        if not route and model_alias and not _value_of(rest, "--provider"):
+        if not route and not _value_of(rest, "--provider"):
             # These aliases supply a model, not a wire format. An explicit
             # base or model list may change which format will actually run.
             route = infer_api_format(
                 _value_of(rest, "--api_base"),
-                (_value_of(rest, "--model_list") or model or "").split(",")[0],
+                (
+                    _value_of(rest, "--model_list") or model or passthrough_model or ""
+                ).split(",")[0],
+                default="openai" if model_alias else None,
             )
         effective_model = _value_of(rest, "--model_list") or passthrough_model or ""
         # This model selects a gateway regardless of the requested format.

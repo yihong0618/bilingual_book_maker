@@ -550,3 +550,35 @@ class TestCodex:
             "openai",
         ]
         assert notices("--api_format", "openai", "--model", "codex") == ""
+
+
+def test_a_full_claude_id_sends_only_the_claude_key(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from book_maker.cli import main
+
+    send = Mock(
+        return_value=SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="Translated.")],
+            stop_reason="end_turn",
+        )
+    )
+    client = Mock(return_value=SimpleNamespace(messages=SimpleNamespace(create=send)))
+    monkeypatch.setattr("book_maker.translator.claude_translator.Anthropic", client)
+    source = tmp_path / "book.txt"
+    source.write_text("Source text.")
+    main(
+        [
+            "--book_name",
+            str(source),
+            "--model",
+            "claude-sonnet-4-6",
+            "--openai_key",
+            "unused-key",
+            "--claude_key",
+            "chosen-key",
+        ]
+    )
+    assert client.call_args.kwargs["api_key"] == "chosen-key"
+    assert send.call_count == 1
+    assert "Translated." in (tmp_path / "book_bilingual.txt").read_text()

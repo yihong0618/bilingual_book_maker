@@ -337,7 +337,7 @@ MODEL_EXAMPLES = {
 }
 
 
-def infer_api_format(api_base, model=""):
+def infer_api_format(api_base, model="", *, default="openai"):
     """Which wire format the endpoint speaks, guessed from host then model.
 
     The host is the stronger signal: a gateway serves Claude models over the
@@ -352,7 +352,7 @@ def infer_api_format(api_base, model=""):
         return "anthropic" if official else "openai"
     if "claude" in name or "anthropic" in name:
         return "anthropic"
-    return "openai"
+    return default
 
 
 # Endpoint paths people paste in along with the base. The SDKs build these
