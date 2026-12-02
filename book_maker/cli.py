@@ -304,6 +304,19 @@ class DeprecatedAlias(argparse.Action):
         setattr(namespace, f"{self.dest}_deprecated_flag", option_string)
 
 
+POSITIVE_BATCH_SIZE = "use a positive whole number for the batch size"
+
+
+def positive_batch_size(value):
+    try:
+        size = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(POSITIVE_BATCH_SIZE) from None
+    if size < 1:
+        raise argparse.ArgumentTypeError(POSITIVE_BATCH_SIZE)
+    return size
+
+
 def accumulated_tokens(value):
     """argparse type for --accumulated_num: a token budget, 1 being "off".
 
@@ -913,7 +926,7 @@ off. Minimum 1.
     parser.add_argument(
         "--batch_size",
         dest="batch_size",
-        type=int,
+        type=positive_batch_size,
         help="how many text units will be translated by aggregated translation for supported loaders",
     )
     parser.add_argument(

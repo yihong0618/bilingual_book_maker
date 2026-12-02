@@ -1,4 +1,5 @@
 import sys
+from itertools import groupby
 from pathlib import Path
 
 from book_maker.utils import prompt_config_to_kwargs
@@ -57,7 +58,7 @@ class TXTBookLoader(BaseBookLoader):
 
     @staticmethod
     def _is_special_text(text):
-        return text.isdigit() or text.isspace() or len(text) == 0
+        return not text.strip() or text.strip().isdigit()
 
     def _make_new_book(self, book):
         pass
@@ -88,29 +89,23 @@ class TXTBookLoader(BaseBookLoader):
             self._save_temp_book()
             raise
 
+    def _source_groups(self):
+        lines = self.origin_book[: self.test_num] if self.is_test else self.origin_book
+        for special, group in groupby(lines, key=self._is_special_text):
+            if special:
+                yield True, "\n".join(group)
+                continue
+            prose = list(group)
+            for start in range(0, len(prose), self.batch_size):
+                yield False, "\n".join(prose[start : start + self.batch_size])
+
     def _render_bilingual_result(self, translate_missing):
         result = []
         batch_index = 0
-        translated_count = 0
-        cursor = 0
-
-        while cursor < len(self.origin_book):
-            remaining = self.test_num - translated_count if self.is_test else None
-            if self.is_test and remaining <= 0:
-                break
-
-            batch_len = (
-                min(self.batch_size, remaining) if remaining else self.batch_size
-            )
-            batch_lines = self.origin_book[cursor : cursor + batch_len]
-            cursor += batch_len
-
-            # fix the format thanks https://github.com/tudoujunha
-            batch_text = "\n".join(batch_lines)
-            if self._is_special_text(batch_text):
-                translated_count += len(batch_lines)
+        for special, batch_text in self._source_groups():
+            if special:
+                result.append(batch_text)
                 continue
-
             if batch_index < len(self.p_to_save):
                 translated_text = self.p_to_save[batch_index]
             elif translate_missing:
@@ -130,7 +125,6 @@ class TXTBookLoader(BaseBookLoader):
             if translated_text is not None:
                 result.append(translated_text)
 
-            translated_count += len(batch_lines)
             batch_index += 1
 
         return result
