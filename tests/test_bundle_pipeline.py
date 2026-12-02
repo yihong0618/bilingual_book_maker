@@ -203,7 +203,6 @@ def test_edited_bilingual_markdown_is_exported_without_retranslation(
 # --------------------------------------------------------------------------
 BROKEN = {
     "missing image": "# T\n\ntext\n\n![gone](assets/absent.png)\n",
-    "escaping path": "# T\n\ntext\n\n![out](../../etc/hosts)\n",
     "remote image": "# T\n\ntext\n\n![remote](https://example.com/a.png)\n",
     "html image": '# T\n\ntext\n\n<img src="assets/plate.png" />\n',
     "reference image": "# T\n\ntext\n\n![plate][ref]\n\n[ref]: assets/plate.png\n",
@@ -221,6 +220,33 @@ def test_unsupported_or_broken_markdown_is_refused_at_import(tmp_path, pandoc, l
     assert bundle.stage_status("import") == "failed"
     assert not bundle.bilingual_markdown.exists()
     assert not bundle.epub.exists()
+
+
+@pytest.mark.parametrize("kind", ["absolute", "parent", "symlink"])
+def test_import_keeps_outside_images_and_links_as_text(tmp_path, pandoc, capsys, kind):
+    outside = tmp_path / "unrelated.bin"
+    outside.write_bytes(b"Private material")
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "linked.bin").symlink_to(outside)
+    target = {
+        "absolute": str(outside),
+        "parent": "../unrelated.bin",
+        "symlink": "linked.bin",
+    }[kind]
+    book = source / "book.md"
+    book.write_text(f"# Title\n\n![Plate]({target}) and [Appendix]({target}).")
+    bundle = Bundle(tmp_path / "bundle")
+    assert load_harness().main(["import", str(book), "--output", str(bundle.root)]) == 0
+    assert capsys.readouterr().out.count(target) == 1
+    assert not list(bundle.assets.iterdir())
+    assert bundle.raw_source.read_text() == book.read_text()
+    ast = parse_markdown(pandoc, bundle.source.read_text())
+    assert '"t": "Image"' not in json.dumps(ast)
+    assert '"t": "Link"' not in json.dumps(ast)
+    assert (
+        "Plate" in bundle.source.read_text() and "Appendix" in bundle.source.read_text()
+    )
 
 
 PRESERVED_FIXTURE = """# Chapter One

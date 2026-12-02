@@ -14,6 +14,7 @@ a person edits before translating.
 import re
 import shlex
 import shutil
+import string
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -22,6 +23,7 @@ from .datalab_markdown import is_datalab, normalize
 from .errors import PipelineError
 from .messages import (
     DATALAB_FIGURE_DESCRIPTIONS,
+    OUTSIDE_ASSET,
     SOURCE_BASELINE_UNKNOWN,
     SOURCE_EDITED,
     SOURCE_REASON_IMPORT,
@@ -191,6 +193,7 @@ def _relocate_assets(text, source_dir, bundle):
     bundle.assets.mkdir(parents=True, exist_ok=True)
     mapping = {}
     copied = []
+    outside = set()
 
     def relocate(match, *, require_image):
         prefix, target, suffix = match.group(1), match.group(2), match.group(3)
@@ -202,11 +205,14 @@ def _relocate_assets(text, source_dir, bundle):
         local = _local_source(path, source_dir)
         if local is None:
             return match.group(0)
-        if require_image and not _inside(local, source_dir):
-            raise PipelineError(
-                f"{path} names an image outside the Markdown file's directory; "
-                f"the bundle packages only what sits beside the book",
-                stage=STAGE,
+        if not _inside(local, source_dir):
+            if path not in outside:
+                print(OUTSIDE_ASSET.format(path=path))
+                outside.add(path)
+            # Preserve what the reader saw without leaving an active target
+            # for preflight, Pandoc or an ebook reader to resolve later.
+            return "".join(
+                "\\" + ch if ch in string.punctuation else ch for ch in match.group(0)
             )
         if not local.is_file():
             if require_image:
@@ -259,40 +265,27 @@ def _local_source(path, source_dir):
     decoded = unquote(path.split("#", 1)[0])
     if not decoded:
         return None
-    candidate = Path(decoded)
-    if candidate.is_absolute():
-        return candidate
-    return (Path(source_dir) / candidate).resolve()
+    return (Path(source_dir) / decoded).resolve()
 
 
 def _asset_destination(bundle, local, source_dir):
-    """Where a source file lands under `assets/`.
-
-    Its path relative to the Markdown file is kept when that path stays
-    inside the source directory, so `figures/ch1/plate.png` does not
-    collide with `figures/ch2/plate.png`. Anything else -- an absolute path,
-    a `../` path -- is flattened to its name, with a counter if that name
-    is taken by different bytes.
-    """
-    try:
-        relative = local.relative_to(Path(source_dir).resolve())
-    except ValueError:
-        relative = Path(local.name)
+    """Keep a contained source's directory and disambiguate different bytes."""
+    relative = local.relative_to(Path(source_dir).resolve())
     if relative.parts and relative.parts[0] == bundle.assets.name:
         # The source already keeps its images in an `assets/` directory;
         # nesting it inside the bundle's would give `assets/assets/...`.
         relative = (
             Path(*relative.parts[1:]) if len(relative.parts) > 1 else Path(local.name)
         )
-    try:
-        destination = contained_path(bundle.assets, relative, what="asset")
-    except PipelineError:
-        destination = bundle.assets / local.name
+    root = contained_path(bundle.root, bundle.assets.name, what="asset")
+    destination = contained_path(root, relative, what="asset")
     if destination.exists() and sha256_file(destination) != sha256_file(local):
         stem, suffix = destination.stem, destination.suffix
         counter = 2
         while True:
-            candidate = destination.with_name(f"{stem}-{counter}{suffix}")
+            candidate = contained_path(
+                root, destination.with_name(f"{stem}-{counter}{suffix}"), what="asset"
+            )
             if not candidate.exists() or sha256_file(candidate) == sha256_file(local):
                 return candidate
             counter += 1
