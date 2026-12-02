@@ -82,7 +82,7 @@ from .disclosure import (
     taken_ids,
 )
 from .font_obfuscation import deobfuscate_fonts, reobfuscate_written_epub
-from .rights import DRM_MESSAGE, check_epub
+from .rights import require_unprotected_epub
 from .plan import (
     GENERAL_GROUP_MAX_UNITS,
     PLAN_SCHEMA_VERSION,
@@ -339,9 +339,7 @@ class EPUBBookLoader(BaseBookLoader):
         # read: a protected book is refused, and there is no flag that opens
         # one. builtins.print, not rich — the sentence must reach stderr
         # whole, unwrapped and unstyled, because it is the whole answer.
-        if check_epub(epub_name) == "drm":
-            builtins.print(DRM_MESSAGE, file=sys.stderr)
-            raise SystemExit(1)
+        require_unprotected_epub(epub_name)
 
         self.epub_name = epub_name
         self.language = language
@@ -3118,6 +3116,7 @@ class EPUBBookLoader(BaseBookLoader):
 
         name_fix = complete_book_name
 
+        require_unprotected_epub(complete_book_name)
         complete_book = epub.read_epub(complete_book_name)
         # The book being corrected is a previous *output*: its fonts are
         # obfuscated under its own identifier. Unscramble with its own path

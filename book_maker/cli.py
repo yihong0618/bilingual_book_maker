@@ -77,6 +77,7 @@ from book_maker.pipeline.pdf_figures import (
     parse_pdf_image_dpi,
 )
 from book_maker.pipeline.pdf_settings import OCR_ENGINES
+from book_maker.loader.rights import require_unprotected_epub
 from book_maker.prompt_options import (
     PROMPT_ENV_VARS,
     PROMPT_SECTIONS,
@@ -1513,6 +1514,7 @@ def main(argv=None, *, markdown_loader_class=None):
 
         from book_maker.loader.epub_loader import check_file_filters_against
 
+        require_unprotected_epub(options.book_name)
         book = _epub.read_epub(options.book_name)
         # a typo in a filter is answerable here too, before a plan that
         # would silently not honor it is written
@@ -1666,6 +1668,8 @@ def main(argv=None, *, markdown_loader_class=None):
         classify_choice=previewed_classify_choice,
     )
     check_compatibility(facts)
+    if options.retranslate:
+        require_unprotected_epub(options.retranslate[0])
 
     # A codex run's context is the thread, and a thread does not survive the
     # process. The handoff report on disk is written, never read back.
