@@ -13,7 +13,7 @@ from anthropic import (
 )
 
 from . import reasoning
-from .base_translator import BUILTIN_PROMPT, Base, BatchMismatch
+from .base_translator import BUILTIN_PROMPT, HANDOFF_DECLINED, Base, BatchMismatch
 from .capabilities import REASONING_ALLOWANCE_TOKENS
 from .claude_batch import usable_reply
 from ..request_retry import RequestRefused, request_attempts
@@ -546,6 +546,16 @@ class Claude(Base):
             return compact_budget_for(self.model)
         return self.context_compact_at
 
+    def _compact_failed(self, reason, budget, force_give_up=False):
+        # A window rejected for its request shape or size cannot fit on the
+        # next paragraph either. Start a fresh one, as before.
+        super()._compact_failed(
+            reason,
+            budget,
+            force_give_up=force_give_up
+            or getattr(reason, "status_code", None) in (400, 413, 422),
+        )
+
     def _compact_session(self):
         """Ask for a handoff report, then start the next window seeded with it.
 
@@ -593,7 +603,8 @@ class Claude(Base):
         )
         self._note_usage(r)
         if getattr(r, "stop_reason", None) == "refusal":
-            raise RequestRefused(REFUSED_REPLY)
+            self._compact_failed(HANDOFF_DECLINED, budget)
+            return
         try:
             report_text = _text_blocks(r)
             if report_text and getattr(r, "stop_reason", None) == "max_tokens":

@@ -617,13 +617,14 @@ class TestOversizedHistoryDoesNotWedge:
         t.client.messages.create = Mock(side_effect=create)
         return t
 
-    def test_a_refused_compact_stops_without_erasing_the_window(self, tmp_path):
+    def test_a_size_refusal_discards_the_oversized_window(self, tmp_path):
         t = self._endpoint(tmp_path, _Refused("prompt is too long"))
         t.translate(self.UNIT)
-        with pytest.raises(_Refused):
-            t.translate(self.UNIT)
-        assert t.session.messages()
+        t.translate(self.UNIT)
+        assert not any(self.UNIT in m["content"] for m in t.session.messages())
         assert t.client.messages.create.call_count == 3
+        t.translate(self.UNIT)
+        assert t.client.messages.create.call_count == 4
 
 
 class TestCompactIsVisible:

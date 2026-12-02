@@ -257,7 +257,7 @@ def test_startup_refusal_does_not_probe_a_second_model(
 @pytest.mark.parametrize("status", [400, 401, 402, 403, 404, 413, 422, 200])
 @pytest.mark.parametrize("fmt", ["openai", "anthropic"])
 def test_handoff_weather_and_refusal_never_buy_the_next_unit(
-    tmp_path, monkeypatch, fmt, status
+    tmp_path, monkeypatch, fmt, status, capsys
 ):
     from make_book import main
     from book_maker.session_context import handoff_prompt
@@ -335,6 +335,14 @@ def test_handoff_weather_and_refusal_never_buy_the_next_unit(
     assert len(units) == (1 if fatal else 2) and "First paragraph." in units[0]
     assert waits == [1]
     assert (tmp_path / "book_bilingual.md").exists() != fatal
+    out = " ".join(capsys.readouterr().out.split())
+    if status == 200:
+        assert (
+            "the model declined the handoff report" in out
+            and "the run stops here" not in out
+        )
+    if fmt == "anthropic" and status in (400, 413, 422):
+        assert "starting the next context window without a summary" in out
 
 
 def test_claude_retries_the_live_unit_but_not_a_wrong_wire(

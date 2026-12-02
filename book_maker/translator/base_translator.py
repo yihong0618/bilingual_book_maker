@@ -81,6 +81,9 @@ BUILTIN_PROMPT = MappingProxyType(
 )
 
 
+HANDOFF_DECLINED = "the model declined the handoff report"
+
+
 def builtin_pair(user, system):
     return user == BUILTIN_PROMPT["user"] and system == BUILTIN_PROMPT["system"]
 

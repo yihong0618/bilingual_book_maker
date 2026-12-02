@@ -32,6 +32,7 @@ from ..request_retry import (
 
 from .base_translator import (
     BUILTIN_PROMPT,
+    HANDOFF_DECLINED,
     AsyncTranslationUnsupported,
     Base,
     BatchMismatch,
@@ -1439,10 +1440,9 @@ class ChatGPTAPI(Base):
             self._note_usage(completion)
             message = completion.choices[0].message
             if getattr(message, "refusal", None):
-                raise RequestRefused(redact(message.refusal))
+                self._compact_failed(HANDOFF_DECLINED, budget)
+                return
             report_text = message.content or ""
-        except RequestRefused:
-            raise
         except Exception as e:
             # Keep the window. One rate-limited or dropped request is not a
             # reason to throw away a book's worth of accumulated context — the
