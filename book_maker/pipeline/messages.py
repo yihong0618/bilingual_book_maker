@@ -591,3 +591,6 @@ HELP_PUNCTUATION = (
 HELP_DRY_RUN = "Count the marks that would change, and change nothing."
 
 OUTSIDE_ASSET = "{path} is outside the book’s folder. Its reference was kept as text."
+PAGES_OUT_OF_ORDER = (
+    "The page selection is out of order. List pages from first to last."
+)

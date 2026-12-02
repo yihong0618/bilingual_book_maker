@@ -33,6 +33,7 @@ from pipeline_helpers import FakeTranslator, register_fake_format, write_pdf
             "--api_format google --use_context --parallel-workers 2",
             "keeps no per-chapter context",
         ),
+        ("--pages 2,1", "List pages from first to last."),
         ("--batch", "Drop the flag to translate live."),
         ("--plan-classify model", "requires an epub book"),
         ("--api_format anthropic", "--model is required"),

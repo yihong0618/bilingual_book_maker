@@ -23,7 +23,7 @@ from pathlib import Path
 from book_maker.files import sha256_bytes, sha256_text, sha256_file
 
 from .errors import PipelineError
-from .messages import OCR_LANG_EMPTY
+from .messages import OCR_LANG_EMPTY, PAGES_OUT_OF_ORDER
 
 SCHEMA_VERSION = 1
 
@@ -102,6 +102,8 @@ def parse_pages(spec):
             raise PipelineError("pages are numbered from 1; page 0 does not exist")
         if end < start:
             raise PipelineError(f"page range {part.strip()!r} ends before it starts")
+        if ranges and start < ranges[-1][0]:
+            raise PipelineError(PAGES_OUT_OF_ORDER)
         ranges.append((start, end))
     return ranges
 
