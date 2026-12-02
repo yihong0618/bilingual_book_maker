@@ -64,11 +64,18 @@ def test_pdf_loader_extracts_and_translates(tmp_path):
         assert epub_file.stat().st_size > 0
 
 
-def test_pdf_resumes_nonblank_batches_in_source_order(tmp_path, monkeypatch):
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_pdf_resumes_nonblank_batches_in_source_order(tmp_path, monkeypatch, interrupt):
+    from book_maker.request_retry import RequestRefused
     from make_book import main
     from pipeline_helpers import FakeTranslator, register_fake_format, write_pdf
 
     class Multiline(FakeTranslator):
+        def _account(self, text):
+            if not interrupt and self.fail_after == len(self.translated):
+                raise RequestRefused("refused")
+            super()._account(text)
+
         def _answer(self, text):
             return f"Translated: {text}\nEnd."
 
@@ -77,8 +84,9 @@ def test_pdf_resumes_nonblank_batches_in_source_order(tmp_path, monkeypatch):
     fmt = register_fake_format(monkeypatch, cls=Multiline)
     argv = ["--book_name", str(book), "--api_format", fmt, "--batch_size", "2"]
     Multiline.fail_after = 1
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as stopped:
         main(argv)
+    assert stopped.value.code == (130 if interrupt else 1)
     assert Multiline.instances[-1].translated == ["First\nSecond"]
     first = "First\nSecond\nTranslated: First\nSecond\nEnd."
     assert (tmp_path / "book_bilingual_temp.txt").read_text() == (
