@@ -1632,3 +1632,29 @@ def test_raw_table_assets_stay_inside_the_bundle(
         assert all(
             sentinel.read_bytes() not in result.read(name) for name in result.namelist()
         )
+
+
+@pytest.mark.parametrize("example", ["<script>", "<style>", "<!--"])
+def test_raw_table_resource_is_inspected_independently_of_code_examples(
+    tmp_path, pandoc, fake_format, monkeypatch, example
+):
+    from book_maker.pipeline import preflight
+
+    checked = []
+    inspect_resource = preflight._RawResources.check
+
+    def record(parser, value):
+        checked.append(value)
+        return inspect_resource(parser, value)
+
+    monkeypatch.setattr(preflight._RawResources, "check", record)
+    text = (
+        "# Manual\n\nCode example: `" + example + "`.\n\n"
+        "![A plate](assets/plate.png)\n\n"
+        '<table><tr><td><video poster="assets/plate.png"></video></td></tr></table>\n'
+    )
+    bundle = prepared(tmp_path, pandoc, text)
+    assert checked == ["assets/plate.png"]
+    translate_bundle(bundle, OPTIONS, pandoc=pandoc)
+    export_epub(bundle, pandoc=pandoc)
+    assert bundle.epub.is_file()

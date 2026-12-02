@@ -48,7 +48,7 @@ from .messages import (
     SOURCE_REASON_EXTRACT,
     SUBMISSION_UNKNOWN,
 )
-from .preflight import HTML_IMAGE, REFERENCE_IMAGE
+from .preflight import REFERENCE_IMAGE
 
 STAGE = "extract"
 PARSER = "datalab"
@@ -549,15 +549,11 @@ def _decode(name, data):
 
 def _verify_links(markdown, directory):
     """Every local image the Markdown names must be a file we just wrote."""
-    for pattern, kind in (
-        (REFERENCE_IMAGE, "reference-style image"),
-        (HTML_IMAGE, "HTML image"),
-    ):
-        if pattern.search(markdown):
-            raise PipelineError(
-                f"Datalab returned a {kind}, which this pipeline does not carry",
-                stage=STAGE,
-            )
+    if REFERENCE_IMAGE.search(markdown):
+        raise PipelineError(
+            "Datalab returned a reference-style image, which this pipeline does not carry",
+            stage=STAGE,
+        )
     missing = []
     for match in IMAGE_LINK.finditer(markdown):
         target = match.group(1).strip()

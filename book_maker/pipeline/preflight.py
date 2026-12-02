@@ -205,8 +205,7 @@ def inspect(text, *, root, pandoc, for_translation=False):
     report = Report()
     walker = _Walker(report, Path(root), for_translation=for_translation)
     walker.scan_raw(text)
-    walker.blocks(ast.get("blocks") or [])
-    walker.resolve_anchors()
+    walker.document(ast)
     return report
 
 
@@ -301,12 +300,21 @@ class _Walker:
         for match, line in _with_lines(text, REFERENCE_IMAGE):
             self.problem("reference-style image", f"line {line}", line)
 
+    def document(self, ast, lines=None):
+        self.inspect_html(ast.get("meta") or {})
+        self.blocks(ast.get("blocks") or [], lines=lines)
+        self.resolve_anchors()
+
     def inspect_html(self, node):
         # Even opaque table cells and figure captions can carry raw fragments.
         if isinstance(node, list):
             for child in node:
                 self.inspect_html(child)
         elif isinstance(node, dict):
+            if "t" not in node:
+                for child in node.values():
+                    self.inspect_html(child)
+                return
             content = node.get("c")
             if node.get("t") in ("RawInline", "RawBlock") and content[0] == "html":
                 fragment = _RawResources(self.root)
@@ -623,7 +631,8 @@ def place_problems(text, report, *, root, pandoc, for_translation=False):
         return report
     marked, token = _marked_text(text)
     try:
-        original = parse_markdown(pandoc, text).get("blocks") or []
+        ast = parse_markdown(pandoc, text)
+        original = ast.get("blocks") or []
         read = parse_markdown(pandoc, marked).get("blocks") or []
     except PipelineError:
         return report
@@ -631,8 +640,7 @@ def place_problems(text, report, *, root, pandoc, for_translation=False):
     pattern = re.compile(re.escape(before) + r"(\d+)" + re.escape(after))
     lines = _lines_for(original, *_without_markers(read, pattern))
     walker = _Walker(Report(), Path(root), for_translation=for_translation)
-    walker.blocks(original, lines=lines)
-    walker.resolve_anchors()
+    walker.document(ast, lines=lines)
     placed = walker.report.problems
     # The same walk over the same document: anything else and no line is
     # given rather than a wrong one.
