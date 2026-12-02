@@ -48,7 +48,7 @@ jobs:
   build-core:
     name: Build core (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    strategy:
+    strategy: &core_platforms
       fail-fast: false
       matrix:
         include:
@@ -127,25 +127,29 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # pdf starts from core's dependency stage, so it starts once core's cache
-  # is in the registry. pdf-cuda's base is the PyTorch image, not core; it builds
-  # beside pdf.
   build-pdf:
-    name: Build ${{ matrix.target }} (${{ matrix.arch }})
-    needs: build-core
+    name: Build pdf (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    strategy:
+    strategy: &pdf_platforms
       fail-fast: false
       matrix:
         include:
           - { target: pdf, arch: amd64, runner: ubuntu-latest }
           - { target: pdf, arch: arm64, runner: ubuntu-24.04-arm }
+    steps: *build_steps
+
+  build-pdf-cuda:
+    name: Build pdf-cuda (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy: &cuda_platforms
+      matrix:
+        include:
           - { target: pdf-cuda, arch: amd64, runner: ubuntu-latest }
     steps: *build_steps
 
   merge-core:
     name: Publish core
-    needs: smoke
+    needs: smoke-core
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     strategy:
@@ -206,7 +210,7 @@ jobs:
 
   merge-pdf:
     name: Publish ${{ matrix.target }}
-    needs: smoke
+    needs: smoke-pdf
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     strategy:
@@ -214,6 +218,16 @@ jobs:
       matrix:
         include:
           - { target: pdf, rolling: pdf, alias: "", suffix: -pdf }
+    steps: *merge_steps
+
+  merge-pdf-cuda:
+    name: Publish pdf-cuda
+    needs: smoke-pdf-cuda
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
           - { target: pdf-cuda, rolling: pdf-cuda, alias: "", suffix: -pdf-cuda }
     steps: *merge_steps
 
@@ -221,24 +235,16 @@ jobs:
   # the CPU. pdf-cuda runs here too: there is no GPU on a hosted runner, so
   # `torch.cuda.is_available()` prints False and only the import is checked.
   # pdf is also run on arm64, the image every Mac pulls.
-  smoke:
+  smoke-core:
     name: Smoke ${{ matrix.target }} (${{ matrix.arch }})
-    needs: [build-core, build-pdf]
+    needs: build-core
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: core, arch: amd64, runner: ubuntu-latest }
-          - { target: core, arch: arm64, runner: ubuntu-24.04-arm }
-          - { target: pdf, arch: amd64, runner: ubuntu-latest }
-          - { target: pdf, arch: arm64, runner: ubuntu-24.04-arm }
-          - { target: pdf-cuda, arch: amd64, runner: ubuntu-latest }
-    steps:
+    strategy: *core_platforms
+    steps: &smoke_steps
       - uses: actions/checkout@v6
 
       - name: Free disk space
@@ -345,3 +351,25 @@ jobs:
           assert any("译：" in page for page in pages), "the stand-in translated nothing"
           print("translation blocks:", sum(page.count('class="bbm-translation"') for page in pages))
           EOF
+
+  smoke-pdf:
+    name: Smoke ${{ matrix.target }} (${{ matrix.arch }})
+    needs: build-pdf
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
+    strategy: *pdf_platforms
+    steps: *smoke_steps
+
+  smoke-pdf-cuda:
+    name: Smoke ${{ matrix.target }} (${{ matrix.arch }})
+    needs: build-pdf-cuda
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
+    strategy: *cuda_platforms
+    steps: *smoke_steps
