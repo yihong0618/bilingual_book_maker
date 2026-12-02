@@ -544,7 +544,14 @@ def test_a_model_the_endpoint_refuses_is_one_line_not_a_traceback(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "change", ["edited verdict", "missing plan", "tag mode", "incompatible flag"]
+    "change",
+    [
+        "edited verdict",
+        "missing plan",
+        "tag mode",
+        "tag and sentence",
+        "incompatible flag",
+    ],
 )
 def test_cli_cannot_replace_saved_plan_work_with_tag_translations(
     tmp_path, monkeypatch, capsys, change
@@ -577,6 +584,8 @@ def test_cli_cannot_replace_saved_plan_work_with_tag_translations(
         data = json.loads(plan.read_text())
         data["signatures"][0]["action"] = "skip"
         plan.write_text(json.dumps(data))
+    elif change == "tag and sentence":
+        flags = ["--translate-tags", "p", "--sentence_mode"]
     elif change == "incompatible flag":
         flags = ["--sentence_mode"]
     else:
@@ -623,6 +632,7 @@ def test_cli_cannot_replace_saved_plan_work_with_tag_translations(
         "edited verdict": "different plan",
         "missing plan": "If that run used --plan-classify all, resume with --plan-classify all",
         "tag mode": "plan settings of that run",
+        "tag and sentence": "plan settings of that run",
         "incompatible flag": "does not work with --sentence_mode",
     }[change] in out
 
