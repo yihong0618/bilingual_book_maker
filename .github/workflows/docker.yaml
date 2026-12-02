@@ -36,7 +36,7 @@ defaults:
 # amd64 only.
 #
 # Every platform builds on its own native runner (no QEMU) and pushes by
-# digest; one merge job per image then writes the multi-arch manifest and
+# digest; once each digest passes its smoke, the merge job writes the manifest and
 # the tags (docker/build-push-action's "distribute build across multiple
 # runners" pattern). Layer cache lives in the registry, one ref per image and
 # architecture, and `pdf` also reads core's, so the dependency layers the
@@ -145,7 +145,7 @@ jobs:
 
   merge-core:
     name: Publish core
-    needs: build-core
+    needs: smoke
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     strategy:
@@ -206,7 +206,7 @@ jobs:
 
   merge-pdf:
     name: Publish ${{ matrix.target }}
-    needs: build-pdf
+    needs: smoke
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     strategy:
@@ -217,13 +217,13 @@ jobs:
           - { target: pdf-cuda, rolling: pdf-cuda, alias: "", suffix: -pdf-cuda }
     steps: *merge_steps
 
-  # Pulls each image just published under its `sha-…` tag and runs it on
+  # Pull the exact digest that would be tagged and run it on
   # the CPU. pdf-cuda runs here too: there is no GPU on a hosted runner, so
   # `torch.cuda.is_available()` prints False and only the import is checked.
   # pdf is also run on arm64, the image every Mac pulls.
   smoke:
     name: Smoke ${{ matrix.target }} (${{ matrix.arch }})
-    needs: [merge-core, merge-pdf]
+    needs: [build-core, build-pdf]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -233,10 +233,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: core, suffix: "", arch: amd64, runner: ubuntu-latest }
-          - { target: pdf, suffix: -pdf, arch: amd64, runner: ubuntu-latest }
-          - { target: pdf, suffix: -pdf, arch: arm64, runner: ubuntu-24.04-arm }
-          - { target: pdf-cuda, suffix: -pdf-cuda, arch: amd64, runner: ubuntu-latest }
+          - { target: core, arch: amd64, runner: ubuntu-latest }
+          - { target: core, arch: arm64, runner: ubuntu-24.04-arm }
+          - { target: pdf, arch: amd64, runner: ubuntu-latest }
+          - { target: pdf, arch: arm64, runner: ubuntu-24.04-arm }
+          - { target: pdf-cuda, arch: amd64, runner: ubuntu-latest }
     steps:
       - uses: actions/checkout@v6
 
@@ -253,9 +254,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Pull
+      - name: Download the digest for this image
+        uses: actions/download-artifact@v8
+        with:
+          name: digests--${{ matrix.target }}--${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests
+
+      - name: Pull by digest
+        working-directory: ${{ runner.temp }}/digests
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA::7}${{ matrix.suffix }}"
+          digests=(*)
+          test "${#digests[@]}" -eq 1
+          image="ghcr.io/${GITHUB_REPOSITORY,,}@sha256:${digests[0]}"
           echo "IMAGE=$image" >> "$GITHUB_ENV"
           docker pull "$image"
           size=$(docker image inspect --format '{{.Size}}' "$image")
