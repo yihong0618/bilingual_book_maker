@@ -457,3 +457,25 @@ def test_a_failed_checkpoint_replacement_does_not_publish_a_model(
     assert translated(ModelTranslator)
     assert not bundle.work_file(TRANSLATE_STATE).is_file()
     assert bundle.read_manifest()["translation"]["endpoint_history"] == []
+
+
+@pytest.mark.parametrize("missing_image", [False, True])
+def test_settings_refusal_precedes_preflight_and_any_manifest_write(
+    tmp_path, pandoc, formats, monkeypatch, capsys, missing_image
+):
+    from tools.pdf_to_book import main
+
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
+    if missing_image:
+        (bundle.assets / "plate.png").unlink()
+    before = manifest_text(bundle)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("refusal ran preflight or wrote the manifest")
+
+    monkeypatch.setattr("book_maker.pipeline.translate.inspect", unexpected)
+    monkeypatch.setattr(Bundle, "write_manifest", unexpected)
+    assert main(["translate", str(bundle.root), "--", *SECOND, "--language", "ja"]) == 1
+    assert SETTINGS_CHANGED in " ".join(capsys.readouterr().out.split())
+    assert manifest_text(bundle) == before and not OtherTranslator.instances

@@ -450,17 +450,6 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
 
     _refuse_to_clobber_edits(bundle, manifest)
 
-    report = inspect(
-        bundle.source.read_text(encoding="utf-8"),
-        root=bundle.root,
-        pandoc=pandoc,
-        for_translation=True,
-    )
-    report.raise_if_problems(STAGE)
-    for line in report.preserved_lines():
-        print(line)
-    bundle.add_limitations(report.preserved_lines())
-
     identity = option_identity(options)
     fingerprint = _fingerprint(bundle, identity)
     recorded = (manifest.get("translation") or {}).get("fingerprint")
@@ -473,6 +462,19 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
     switch = None
     if recorded and accepted != recorded:
         switch = _matching_endpoint_switch(bundle, manifest["translation"], identity)
+    resume = _resume_decision(bundle, manifest, stages, accepted, switch)
+
+    report = inspect(
+        bundle.source.read_text(encoding="utf-8"),
+        root=bundle.root,
+        pandoc=pandoc,
+        for_translation=True,
+    )
+    report.raise_if_problems(STAGE)
+    for line in report.preserved_lines():
+        print(line)
+    bundle.add_limitations(report.preserved_lines())
+
     if (
         finished
         and bundle.bilingual_markdown.is_file()
@@ -502,7 +504,6 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         else:
             print(TRANSLATION_REUSED.format(path=bundle.bilingual_markdown))
         return bundle.bilingual_markdown
-    resume = _resume_decision(bundle, manifest, stages, accepted, switch)
 
     tag = language_tag(options)
     sample = bool(options.test)
