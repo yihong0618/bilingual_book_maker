@@ -721,3 +721,27 @@ def test_persistent_rejection_at_the_last_accepted_cap_stops(tmp_path):
         loader.make_bilingual_book()
     assert [p["max_tokens"] for p in fake.live] == [4096, 8192, 4096]
     assert not (tmp_path / "book_bilingual.md").exists()
+
+
+@pytest.mark.parametrize("budget", [4096, 8192])
+def test_first_refusal_is_preserved_when_the_fallback_cannot_hold_thinking(
+    tmp_path, budget
+):
+    from anthropic import APIStatusError
+
+    def answer(params):
+        assert len(fake.live) == 1
+        response = httpx.Response(
+            400, request=httpx.Request("POST", "https://gateway.invalid")
+        )
+        raise APIStatusError("initial cap rejected", response=response, body=None)
+
+    fake = FakeAnthropic(answer)
+    loader = make_loader(tmp_path, fake, text="Only paragraph.")
+    loader.translate_model.batch_queue = None
+    loader.translate_model.extra_body = {
+        "thinking": {"type": "enabled", "budget_tokens": budget}
+    }
+    with pytest.raises(APIStatusError, match="initial cap rejected"):
+        loader.make_bilingual_book()
+    assert [p["max_tokens"] for p in fake.live] == [budget + 4096]

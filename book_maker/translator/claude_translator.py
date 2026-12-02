@@ -696,7 +696,8 @@ class Claude(Base):
         cap = explicit_cap if override_cap else min(ceiling, derived)
         fallback_cap = (
             INITIAL_REPLY_FLOOR
-            if not override_cap and cap > INITIAL_REPLY_FLOOR
+            if not override_cap
+            and thinking_budget(self.extra_body) < INITIAL_REPLY_FLOOR < cap
             else None
         )
 
