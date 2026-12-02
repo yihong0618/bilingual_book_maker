@@ -246,14 +246,14 @@ late section:
   …`); keeping one the book already renders nearby may be right. Tell the
   user which; to mend one, write the translation into its
   `bbm-translation` div in `<name>_book/book_bilingual.md`, run
-  `python tools/pdf_to_book.py export <name>_book`, then copy
+  `python -m book_maker.pipeline export <name>_book`, then copy
   `<name>_book/book_bilingual.epub` over `<name>_bilingual.epub` (the
   export writes only inside the bundle). Rerunning the `make_book.py`
   command instead is refused and names these two steps; it rebuilds
   nothing.
 - a Chinese book with ASCII commas and parentheses mixed into the Chinese
   (translated by an older version, or with `--no-zh-punctuation`)? Run
-  `python tools/pdf_to_book.py punctuation <name>_book`, then the same
+  `python -m book_maker.pipeline punctuation <name>_book`, then the same
   export and copy. Only the translations change and nothing is translated
   again.
 
@@ -265,7 +265,7 @@ first look and the read-back showed, and hand over `<name>_bilingual.epub`.
 
 | symptom | meaning |
 |---|---|
-| `reading a PDF needs the pdf extra, which is not installed …` | the extra is missing. From a clone: `pip install ".[pdf]"` (with PyTorch's CPU or CUDA index on the two systems in check 1). Not `pip install "bbook_maker[pdf]"`. Nothing was paid |
+| `Reading a PDF needs the pdf extra, which is not installed. …` | the extra is missing. From a clone: `pip install ".[pdf]"`; from PyPI: `pip install "bbook_maker[pdf]"` (with PyTorch's CPU or CUDA index on the two systems in check 1). Nothing was paid |
 | `Pandoc is required for --to-epub …` | install it (check 2); it is checked before the PDF is opened |
 | `pandoc 3.x is too old for EPUB export; Pandoc 3.1.12 or newer is required …` | apt's Pandoc (Ubuntu 24.04: 3.1.3, Debian 13: 3.1.11); install the release from pandoc.org. Nothing was paid |
 | `N of M selected pages have no text layer …; rerun with --pdf-ocr` | a scanned PDF; the flag, not a different tool |
@@ -277,6 +277,8 @@ first look and the read-back showed, and hand over `<name>_bilingual.epub`.
 | `… did not read the probe image (…); image steps are skipped this run` | the model cannot see pictures there; the run goes on with docling's labels. Informational |
 | `Region roles: C of D asked items on page N changed; read that page in source.md …` | most of a page was relabeled; read that page before translating |
 | `Extraction: removed N control character(s) that docling read from glyphs on page(s) …` | informational: stray control bytes from odd glyphs, dropped so the EPUB builds. Look at the named pages in `source.md` for a missing symbol (a minus, an approximately-equal sign) |
+| `The extraction may hold text that is not the book's: … Read source.md before translating; nothing was removed.` | running heads, page-edge labels or one line repeated down a page (a hosted parser can invent such a page). Read the named examples in `source.md` and delete what is not the book's before the translation is paid for; the edit is kept |
+| `The page selection is out of order. List pages from first to last.` | `--pages 2,1`; write `--pages 1,2`. Nothing was read |
 | `Warning: page N extracted C characters, several times what a printed page holds …` | usually a figure carrying hidden text; remove it from `source.md` or leave the page out with `--pages` |
 | `Unsupported Markdown structure: raw tex … at block N under heading "…". Normalize the source before translation.` | a sentence the EPUB writer cannot carry as text (raw TeX, raw HTML, a link-like `[u](y)`). Escape it in `source.md` (a backslash before `\`, `[` or `<`) and rerun; stopped before translation. What a *model* writes into a translation is caught at export (next row) |
 | `The translation is complete and saved, but the EPUB cannot be built from it: … at line N of …/book_bilingual.md. Edit that line, then rebuild with: …` | a translation wrote something the EPUB writer reads as structure: raw TeX, or `[PEAA](…)` where the source had `[PEAA] (…)`, a link to a file that is not there. Nothing is translated again. Fix that line of `book_bilingual.md` (a backslash before `\`, `[` or `<`, or the space put back), then take the two steps the line names. One such line per problem |
@@ -290,5 +292,7 @@ first look and the read-back showed, and hand over `<name>_bilingual.epub`.
 | `… records Message Batches made at … with …; this run uses …` | the batch state belongs to another endpoint or model; keep the original settings, or move the file aside to start over |
 | `EPUB navigation is invalid: …` | the headings do not form a usable contents; fix the levels in `source.md` (one `#` title, then `##`, `###`) and rerun |
 | `Error: translate failed: Source or translation settings changed; start a new translation bundle.` | language, prompt or `source.md` changed after a partial translation (another model, key or address alone resumes); rerun with the original settings, or move the bundle aside |
+| `This book is already translated (by …); the finished translation is reused. Delete book_bilingual.md in the bundle to translate it again.` | not an error: the bundle is finished, and another model, key or a newer version of the tool does not buy it again. The EPUB is rebuilt from the saved translation. Delete the file only when the user wants a new translation, and say what it costs |
+| `The saved translation needs …. Put the missing files back to resume the run.` | a file of the bundle (an image under `<name>_book/assets/`) was deleted after the translation started; put it back and rerun, the saved translation continues |
 | `Resuming on another endpoint (…)` | not an error: the run was resumed on another model or provider (a quota spent on the first); the book mixes the two, say so to the user |
 | `… holds Message Batches this bundle submitted under its previous settings; …` | a `--batch-api` run was stopped; rerun with its original settings to collect the batches, then change anything |

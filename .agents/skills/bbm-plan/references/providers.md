@@ -105,15 +105,20 @@ endpoint the user never chose. Exit before curl when anything is missing:
 an empty bearer token produces a 401 that reads like a bad key.
 
 ```bash
-route_env() {   # $1 = provider name, as in bbm_providers.json / ~/.bbm/providers.json
+route_env() {   # $1 = provider name; run from the repository root
   eval "$(python3 - "$1" <<'EOF'
-import json, os, pathlib, shlex, sys
+import json, os, pathlib, re, shlex, sys
 name = sys.argv[1]; entry = None
-for f in (pathlib.Path.home()/".bbm"/"providers.json", pathlib.Path("bbm_providers.json")):
+# The order the tool reads them in: the shipped example, then the user's
+# file, then the project's; a later file wins.
+for f in (pathlib.Path("bbm_providers.example.json"),
+          pathlib.Path.home()/".bbm"/"providers.json", pathlib.Path("bbm_providers.json")):
     if f.is_file():
         entry = json.load(open(f)).get("providers", {}).get(name, entry)
 if entry is None:
     print(f'echo "no provider entry named {name}" >&2; return 1'); sys.exit()
+if "FILL-ME" in json.dumps(entry):
+    print(f'echo "provider {name} is an example entry with FILL-ME fields; copy it into bbm_providers.json and fill it in" >&2; return 1'); sys.exit()
 style = entry.get("api_style")
 # gemini and qwen speak their own protocols: the probes below would send this
 # entry's key to the wrong endpoint in the wrong shape, so refuse rather than
@@ -133,8 +138,11 @@ default_root = "https://api.anthropic.com" if shape == "anthropic" else OPENAI_S
 root = (entry.get("base_url") or default_root).rstrip("/")
 root = root[:-3] if root.endswith("/v1") else root
 key_var = entry.get("env_key") or "BBM_API_KEY"
+# This line is evaluated by the shell: a key variable is a name, nothing else.
+if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_var):
+    print(f'echo "provider {name}: env_key is not a variable name" >&2; return 1'); sys.exit()
 model = (entry.get("default_models") or [""])[0] or ("gpt-6-luna" if shape == "openai" else "")
-print(f"SHAPE={shape} ROOT={shlex.quote(root)} MODEL={shlex.quote(model)} KEY_VAR={key_var}")
+print(f"SHAPE={shape} ROOT={shlex.quote(root)} MODEL={shlex.quote(model)} KEY_VAR={shlex.quote(key_var)}")
 EOF
 )"
   [ -n "${SHAPE:-}" ] || return 1
@@ -253,9 +261,10 @@ whatever it is handed. They cannot be asked a question.
 ## What the run's own probe does later
 
 At first paid use, the OpenAI-shaped translator sends a one-key schema probe
-and grades the endpoint `strict` / `shape` / `json` / unsupported. Only
-`strict` gets a schema for *translation* — the translation schema pins the
-target language as a value constraint, so an endpoint that ignores values
-would drop it. Everything else falls back to the delimiter method, which is
-fine and prints one yellow line. This is capability discovery, not an error;
-do not report it to the user as a failure.
+and grades the endpoint `strict` / `shape` / `json` / unsupported. `strict`
+gets the full schema; `shape` still gets a JSON schema and `json` JSON object
+mode for a group of paragraphs, each with one yellow line that says so; an
+endpoint with none of these gets the delimiter method, also one yellow line.
+A gateway that answers the probe with 502, 503 or 504 is asked again at a
+later request, three times at most. This is capability discovery, not an
+error; do not report it to the user as a failure.

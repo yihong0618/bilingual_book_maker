@@ -38,8 +38,13 @@ What does not apply, so do not pass it:
   block's number and timeline come back unchanged, or the answer will not
   parse as SRT; the run warns. Check this when linting the user's prompt.
 
-A run can be tried on the first few lines with `--test --test_num 8`; the
-resume checkpoint then carries into the full run (`--resume`).
+A run can be tried on the first few lines with `--test --test_num 8`. The
+full run then starts from the beginning: a finished test leaves nothing to
+resume. `--resume` is for a run that stopped (a refusal, Ctrl-C, a crash):
+TXT, SRT and the legacy PDF route save what was translated, and the same
+command with `--resume` added continues it. The saved progress belongs to
+that file, batch size, language and prompt; another model or key may finish
+it.
 
 ## Deliver
 
@@ -59,7 +64,10 @@ Read the output back before handing it over: `<name>_bilingual.txt`,
 | `--use_context session is not supported for txt books; it will be ignored.` (or srt) | these loaders never hand context to the model; drop the flag |
 | `--use_context session outside plan mode leaves grouping off, …` | a Markdown session: raise `--batch_size` so fewer requests re-read the history |
 | a warning naming `--accumulated_num` on a TXT or Markdown book | not read there; group with `--batch_size` |
-| `can not load resume file` | `--resume` on a first run; drop it |
+| `No saved progress for …; starting from the beginning.` | `--resume` with nothing saved; informational, the run translates everything |
+| `The saved progress in … was made for another source, batch size, language or prompt, or by an older version, so it is not used. …` | the file, `--batch_size`, language or prompt changed since the stopped run. Rerun with the original ones to continue; to start over, move the named file aside and drop `--resume`. Tell the user what gets paid again |
+| `… cannot be checked against …: it was saved by an older version, or it belongs to another book of the same name. …` | leave that file alone (it may be an EPUB's or a Markdown book's progress); drop `--resume` |
+| `--batch / --batch-use do not translate a … book through the OpenAI Batch API. …` | drop the flag; on these formats the book is translated live |
 
 Route-wide lines (schema verdicts, retries, codex) are in
 `references/route-setup.md`.
