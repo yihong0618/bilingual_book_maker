@@ -511,6 +511,7 @@ def classify_plan(ledger, translator, model=None):
     budget = _Budget(len(candidates))
     verdicts = {}
     failed = []
+    terminal_cause = None
     for page in pages:
         try:
             verdicts.update(_resolve(classifier, page, model, budget))
@@ -529,6 +530,7 @@ def classify_plan(ledger, translator, model=None):
                     # the caller can persist them instead of re-buying them.
                     e.considered = verdict_names(verdicts)
                     raise
+                terminal_cause = e.__cause__
                 break
             # One page that cannot be answered must not discard the pages
             # that were.
@@ -551,7 +553,7 @@ def classify_plan(ledger, translator, model=None):
             unresolved=unresolved,
             rows=candidates,
             considered=verdict_names(verdicts),
-        )
+        ) from terminal_cause
     return decisions, candidates
 
 

@@ -2112,6 +2112,12 @@ def main(argv=None, *, markdown_loader_class=None):
         print(f"[bold red]Error: {escape(redact(err))}[/bold red]")
         raise SystemExit(1)
 
+    except Exception as err:
+        if not refused_by_provider(err):
+            raise
+        print(f"[bold red]{escape(redact(err))}[/bold red]")
+        raise SystemExit(1) from None
+
 
 if __name__ == "__main__":
     main()

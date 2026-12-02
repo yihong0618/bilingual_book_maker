@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 
 from .endpoints import JEV_PATH  # noqa: F401  (re-exported for callers)
 from .redaction import public_address
+from .request_retry import refused_by_provider
 
 # --------------------------------------------------------------------------
 # The question and the answer
@@ -163,7 +164,9 @@ def has_schema_verdict(translator, model=None):
         return False
     try:
         verdict = probe(model) if model else probe()
-    except Exception:
+    except Exception as err:
+        if refused_by_provider(err):
+            raise
         return False
     return verdict in ("strict", "shape", "json")
 

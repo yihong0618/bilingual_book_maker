@@ -652,3 +652,51 @@ def test_command_can_still_fall_back_from_a_fresh_automatic_plan(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "plan mode skipped" in proc.stdout and not plan.exists()
     assert (tmp_path / (BOOK.stem + "_bilingual.epub")).is_file()
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--api_format", "groq", "--model", "fixture"],
+        ["--plan-classify", "model"],
+        ["--provider", "fixture"],
+    ],
+)
+def test_refused_classifier_never_falls_back_to_translation(
+    tmp_path, monkeypatch, flags
+):
+    import httpx
+    from make_book import main
+    from book_maker import endpoints
+    from book_maker.provider_loader import ProviderRoute
+
+    monkeypatch.setattr(
+        endpoints,
+        "resolve_provider",
+        lambda name: ProviderRoute(
+            "openai",
+            "http://localhost:8080",
+            ["run"],
+            "",
+            classify_model="side",
+            classify_base_url="http://localhost:8081",
+        ),
+    )
+    src = tmp_path / BOOK.name
+    shutil.copy(BOOK, src)
+    sent = []
+
+    def send(client, request, **kwargs):
+        sent.append(request.url)
+        assert len(sent) == 1, "another request on a refused run"
+        return httpx.Response(
+            401, json={"error": {"message": "declined key"}}, request=request
+        )
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    with pytest.raises(SystemExit) as stopped:
+        main(["--book_name", str(src), "--key", "test", *flags])
+    assert stopped.value.code == 1 and len(sent) == 1
+    if "--provider" in flags:
+        assert sent[0].port == 8081
+    assert not src.with_name(src.stem + "_bilingual.epub").exists()

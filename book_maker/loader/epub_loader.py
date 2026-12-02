@@ -1502,7 +1502,7 @@ class EPUBBookLoader(BaseBookLoader):
         try:
             self._prepare_translation_plan()
         except (SystemExit, Exception) as err:
-            if not can_fall_back:
+            if not can_fall_back or refused_by_provider(err):
                 raise
             # Every plan failure already printed what went wrong; this line
             # says what happens next. SystemExit carries a code, not a
@@ -2017,6 +2017,8 @@ class EPUBBookLoader(BaseBookLoader):
             )
             plan.record_dispositions(ledger)
             plan.save_json(plan_path, book_path=self.epub_name, ledger=ledger)
+            if refused_by_provider(e.__cause__):
+                raise e.__cause__ from None
             print(
                 f"[bold red]{e}[/bold red]\n"
                 f"[yellow]{len(e.resolved)} decided verdict(s) were saved to "
@@ -2046,6 +2048,8 @@ class EPUBBookLoader(BaseBookLoader):
             if named:
                 plan.record_dispositions(ledger)
                 plan.save_json(plan_path, book_path=self.epub_name, ledger=ledger)
+            if refused_by_provider(e.__cause__):
+                raise e.__cause__ from None
             print(
                 f"[bold red]plan classification failed: {e}[/bold red]\n"
                 + (
