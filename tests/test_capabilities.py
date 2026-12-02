@@ -547,8 +547,20 @@ class TestProbesCarryTheRunsExtraBody:
         assert create.call_args.kwargs["extra_body"] is None
 
 
-def test_persistent_gateway_outage_settles_the_optional_probe(capsys):
-    create = Mock(side_effect=_api_error(InternalServerError, 503))
+@pytest.mark.parametrize(
+    "statuses", [(502, 503, 504, 429), (408, 409, "timeout", "connection")]
+)
+def test_deferrals_share_one_limit_for_the_optional_probe(capsys, statuses):
+    errors = {
+        "timeout": APITimeoutError(request=REQUEST),
+        "connection": APIConnectionError(request=REQUEST),
+    }
+    create = Mock(
+        side_effect=[
+            errors[s] if s in errors else _api_error(InternalServerError, s)
+            for s in statuses
+        ]
+    )
     client = _client(create)
     ledger = CapabilityLedger()
     for _ in range(10):
