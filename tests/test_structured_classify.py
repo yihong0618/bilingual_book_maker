@@ -504,9 +504,9 @@ class TestClaudeWiring:
         claude = self._claude(Mock())
         assert [name for name, _ in claude.structured_rungs("q", {})] == ["prompt"]
 
-    def test_a_refused_request_is_a_rung_rejection(self):
+    def test_a_refused_plain_request_stops_classification(self):
         claude = self._claude(Mock(side_effect=_http_error(AnthropicBadRequest, 400)))
-        with pytest.raises(RungRejected):
+        with pytest.raises(AnthropicBadRequest):
             claude._chat_completion("classify this")
 
 
