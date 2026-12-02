@@ -18,6 +18,7 @@ from book_maker.translator.gemini_translator import (
 # and nothing else, so a template naming a fourth is a run that dies on
 # `str.format` mid-book — which is why `parse_prompt_arg` dry-runs the format
 # before anything is paid for.
+MISSING_TEXT_FIELD = "prompt must contain `{text}`"
 USER_TEMPLATE_PLACEHOLDERS = ("text", "language", "crlf")
 
 
@@ -62,6 +63,9 @@ def check_user_placeholders(template):
         root = field.split(".")[0].split("[")[0]
         if field != root or root not in USER_TEMPLATE_PLACEHOLDERS:
             raise _unfillable(field)
+
+    if "text" not in fields:
+        raise ValueError(MISSING_TEXT_FIELD)
 
     # The fields are known good; this catches what is left — a format spec
     # the value cannot satisfy, like `{text:d}`.
@@ -132,10 +136,6 @@ def parse_prompt_arg(prompt_arg, announce=True):
         raise ValueError(
             "prompt can only contain the keys of `user`, `system` and `style`"
         )
-
-    # if any(c not in prompt["user"] for c in ["{text}", "{language}"]):
-    if "{text}" not in prompt["user"]:
-        raise ValueError("prompt must contain `{text}`")
 
     check_user_placeholders(prompt["user"])
 

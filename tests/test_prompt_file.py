@@ -294,3 +294,18 @@ class TestThePackageIsGone:
         assert match, "pyproject.toml has no [project.scripts] table"
         names = re.findall(r"^([\w-]+)\s*=", match.group(1), re.M)
         assert names == ["bbook_maker"]
+
+
+def test_escaped_text_is_not_a_field_before_translation(tmp_path, monkeypatch):
+    from make_book import main
+    from pipeline_helpers import register_fake_format, FakeTranslator
+
+    book = tmp_path / "book.txt"
+    book.write_text("An untranslated line.")
+    fmt = register_fake_format(monkeypatch)
+    with pytest.raises(ValueError, match="prompt must contain"):
+        main(
+            ["--book_name", str(book), "--api_format", fmt, "--prompt", "Only {{text}}"]
+        )
+    assert not FakeTranslator.instances
+    assert list(tmp_path.iterdir()) == [book]

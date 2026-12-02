@@ -33,12 +33,11 @@ BOOK = [
 ]
 
 # What the loader must send with --batch_size 3 --test_num 8, and what the
-# service answers. The blank batch (lines 4-6) is never sent, and line 9 is
-# past the sample. Caiyun drops a leading chapter number from its reply
-# (issue #279); the translator puts it back.
+# service answers. The loader copies the chapter number and blank lines
+# itself; only prose reaches the provider. Line 9 is past the sample.
 EXCHANGES = [
     (
-        "1\nThe first line of chapter one.\nA second line.",
+        "The first line of chapter one.\nA second line.",
         "第一章的第一行。\n第二行。",
     ),
     ("The seventh line.\nThe eighth line.", "第七行。\n第八行。"),
@@ -47,7 +46,10 @@ EXCHANGES = [
 EXPECTED_BOOK = "\n".join(
     [
         "1\nThe first line of chapter one.\nA second line.",
-        "1\n第一章的第一行。\n第二行。",
+        "第一章的第一行。\n第二行。",
+        "",
+        "",
+        "",
         "The seventh line.\nThe eighth line.",
         "第七行。\n第八行。",
     ]
