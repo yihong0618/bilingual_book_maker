@@ -12,18 +12,34 @@ from anthropic import (
 )
 
 from . import reasoning
-from .base_translator import BUILTIN_PROMPT, Base, resolve_prompt
+from .base_translator import BUILTIN_PROMPT, Base, BatchMismatch, resolve_prompt
 from .capabilities import REASONING_ALLOWANCE_TOKENS
+from .claude_batch import usable_reply
+from ..request_retry import RequestRefused, request_attempts
 from ..config import config
 from ..session_context import (
     SEED_MAX_TOKENS,
     SessionHistory,
     compact_budget_for,
+    estimate_tokens,
     handoff_prompt,
     seed_cap,
 )
 from ..redaction import remember
 from ..structured import RungRejected
+
+REPLY_TOKEN_CEILING = 8192
+BATCH_REPLY_TOKENS = 4096  # Part of the durable Message Batch request key.
+CUT_REPLY = "the reply was cut at {cap} tokens, after {output} output tokens"
+REFUSED_REPLY = "The endpoint refused the request."
+UNFINISHED_REPLY = "The endpoint stopped without finishing the reply ({reason})."
+
+
+def reply_budget(source):
+    return min(
+        REPLY_TOKEN_CEILING, 2 * estimate_tokens(source) + REASONING_ALLOWANCE_TOKENS
+    )
+
 
 # The window this route falls back to when the CLI hands it a limit of 0.
 # Borrowed from the openai route deliberately: how many pairs are worth
@@ -567,6 +583,15 @@ class Claude(Base):
             )
             self._note_usage(r)
             report_text = _text_blocks(r)
+            if report_text and getattr(r, "stop_reason", None) == "max_tokens":
+                self._compact_failed(
+                    CUT_REPLY.format(
+                        cap=cap,
+                        output=getattr(getattr(r, "usage", None), "output_tokens", "?"),
+                    ),
+                    budget,
+                )
+                return
         except Exception as e:
             self._compact_failed(e, budget)
             return
@@ -625,22 +650,15 @@ class Claude(Base):
         """
         model = model or self.model
         try:
-            r = self._negotiating(
-                lambda extra_body: self.client.messages.create(
-                    max_tokens=4096,
-                    model=model,
-                    messages=[{"role": "user", "content": prompt}],
-                    extra_body=extra_body,
-                ),
-                model,
+            return self._complete_text(
+                prompt,
+                dict(model=model, messages=[{"role": "user", "content": prompt}]),
             )
         except (BadRequestError, UnprocessableEntityError) as e:
             self.warn_if_extras_refused(e)
             raise RungRejected(e) from e
         except APIStatusError as e:
             self._explain_wrong_shape(e)
-        self._note_usage(r, model)
-        return _reply_text(r)
 
     def attach_batch_queue(self, queue):
         """Send translation requests through `queue` (`--batch-api`).
@@ -661,19 +679,57 @@ class Claude(Base):
             self.batch_client, note_usage=partial(self._note_usage, rate=0.5)
         )
 
-    def _create(self, **params):
-        """`messages.create`, or the batch's stored reply for the same request.
+    def _complete_text(self, source, params, *, grouped=False, queue=None):
+        """Keep the budget and any retry on this request, never on the translator."""
+        model = params["model"]
+        explicit_cap = (self.extra_body or {}).get("max_tokens")
+        override_cap = type(explicit_cap) is int and explicit_cap > 0
+        cap = (
+            min(explicit_cap, REPLY_TOKEN_CEILING)
+            if override_cap
+            else reply_budget(source)
+        )
 
-        Returns `(message, replayed)`. A replayed reply was metered when the
-        batch was read, so the caller does not count it again. In the
-        collection pass a request with no stored reply raises
-        `BatchPending` from here, before anything is sent.
-        """
-        if self.batch_queue is not None:
-            stored = self.batch_queue.request(params)
-            if stored is not None:
-                return stored, True
-        return self.client.messages.create(**params), False
+        def send(extra_body):
+            if queue is not None:
+                stored = queue.request(
+                    dict(params, max_tokens=BATCH_REPLY_TOKENS, extra_body=extra_body)
+                )
+                if stored is not None:
+                    return stored, True
+            extras = dict(extra_body or {})
+            if override_cap:
+                extras.pop("max_tokens", None)
+            live = dict(params, max_tokens=cap, extra_body=extras or None)
+            return self.client.messages.create(**live), False
+
+        for attempt in request_attempts():
+            while True:
+                reply, replayed = self._negotiating(send, model)
+                if not replayed:
+                    self._note_usage(reply, model)
+                reason = getattr(reply, "stop_reason", "end_turn")
+                text = _text_blocks(reply)
+                if usable_reply(reason, text):
+                    return text
+                if reason == "refusal":
+                    raise RequestRefused(REFUSED_REPLY)
+                if reason != "max_tokens":
+                    if not text:
+                        return _reply_text(reply)
+                    with attempt:
+                        raise ValueError(UNFINISHED_REPLY.format(reason=reason))
+                    break
+                output = getattr(getattr(reply, "usage", None), "output_tokens", "?")
+                detail = CUT_REPLY.format(cap=cap, output=output)
+                if grouped:
+                    raise BatchMismatch(detail)
+                queue = None
+                if cap >= REPLY_TOKEN_CEILING:
+                    with attempt:
+                        raise ValueError(detail)
+                    break
+                cap = min(2 * cap, REPLY_TOKEN_CEILING)
 
     def translate(self, text, *, batch=None):
         self.rotate_key()
@@ -685,7 +741,6 @@ class Claude(Base):
             messages = batch.messages(self.session)
             system = batch.system
         params = dict(
-            max_tokens=4096,
             messages=messages,
             system=system,
             temperature=self.temperature,
@@ -700,7 +755,7 @@ class Claude(Base):
         # store already holds. A grouped request's source is the joined
         # segments, which split back into exactly the segments sent.
         if self.batch_queue is not None and self.batch_queue.stand_in:
-            self.batch_queue.collect(params)
+            self.batch_queue.collect(dict(params, max_tokens=BATCH_REPLY_TOKENS))
             return text
 
         # `--no-thinking` is negotiated here, request by request, live or
@@ -708,13 +763,11 @@ class Claude(Base):
         # request to the batch store too, so it goes live unless the store
         # holds an answer for exactly that body.
         try:
-            r, replayed = self._negotiating(
-                lambda extra_body: self._create(**dict(params, extra_body=extra_body))
+            t_text = self._complete_text(
+                text, params, grouped=batch is not None, queue=self.batch_queue
             )
         except APIStatusError as e:
             self._explain_wrong_shape(e)
-        if not replayed:
-            self._note_usage(r)
         # Blocks first, fences second: the strip has to see the final joined
         # text, or a reply split across two text blocks ("```" + "译文```")
         # keeps its wrapper. Everything downstream — the batch splitter, the
@@ -722,7 +775,6 @@ class Claude(Base):
         # Stock prompt only (`_strip_outer_fence` has the history): a custom
         # `--prompt` owns its reply format — one asking for fenced Markdown
         # must receive it.
-        t_text = _reply_text(r)
         if self._uses_stock_prompt:
             t_text = _strip_outer_fence(t_text, source=text)
 

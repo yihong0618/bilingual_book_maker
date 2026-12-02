@@ -7,7 +7,7 @@ loader's translation code is duplicated for it. The run goes through the
 book twice:
 
 1. collect -- the loader translates as usual, but the Claude translator
-   hands each request to this queue (`Claude._create`), which records the
+   hands each request to this queue, which records the
    request and raises `BatchPending` instead of sending it. The loader
    skips that batch and goes on.
 2. replay -- after the batch has been submitted, has ended and its results
@@ -122,6 +122,11 @@ def request_key(body):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def usable_reply(stop_reason, has_text):
+    """Only a finished answer containing text can stand in the book."""
+    return stop_reason == "end_turn" and bool(has_text)
+
+
 def usable(result):
     """Whether a stored result can stand in for a live reply.
 
@@ -132,12 +137,11 @@ def usable(result):
     if not result or result.get("type") != "succeeded":
         return False
     message = result.get("message") or {}
-    if message.get("stop_reason") != "end_turn":
-        return False
-    return any(
+    has_text = any(
         block.get("type") == "text" and block.get("text")
         for block in message.get("content") or []
     )
+    return usable_reply(message.get("stop_reason"), has_text)
 
 
 class ClaudeBatchQueue:

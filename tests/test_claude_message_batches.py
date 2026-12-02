@@ -491,3 +491,53 @@ def test_no_thinking_refused_in_the_batch_is_negotiated_when_sent_live(
     book = output(tmp_path)
     for paragraph in PARAGRAPHS:
         assert f"ZH<{paragraph}>" in book
+
+
+def test_live_cli_discards_cut_groups_and_waits_out_cut_singles(
+    tmp_path, monkeypatch, caplog
+):
+    from make_book import main
+    from book_maker.translator import claude_translator as route
+    from book_maker.request_retry import request_attempts
+
+    src = tmp_path / "book.md"
+    src.write_text("First paragraph.\n\nSecond paragraph.\n", encoding="utf-8")
+    caps = []
+    waits = []
+
+    def answer(params):
+        content = params["messages"][-1]["content"]
+        if BATCH_DELIMITER in content:
+            return message("CUT GROUP", stop_reason="max_tokens")
+        if "First paragraph." in content:
+            caps.append(params["max_tokens"])
+            if caps.count(route.REPLY_TOKEN_CEILING) < 3:
+                return message("CUT SINGLE", stop_reason="max_tokens", tokens=(10, 777))
+        return message(translate_content(content))
+
+    fake = FakeAnthropic(answer)
+    monkeypatch.setattr(route, "Anthropic", lambda **kwargs: fake)
+    monkeypatch.setattr(
+        route, "request_attempts", lambda: request_attempts().copy(sleep=waits.append)
+    )
+    main(
+        [
+            "--book_name",
+            str(src),
+            "--api_format",
+            "anthropic",
+            "--model",
+            "claude-test",
+            "--key",
+            "test-key",
+            "--batch_size",
+            "2",
+        ]
+    )
+    book = output(tmp_path)
+    assert "ZH<First paragraph.>" in book and "ZH<Second paragraph.>" in book
+    assert len(fake.live) == len(caps) + 2  # one rejected group, one other single
+    assert caps == sorted(caps) and caps[0] < caps[-1] == route.REPLY_TOKEN_CEILING
+    assert waits == [1, 2]
+    assert caplog.text.count(f"cut at {caps[-1]} tokens, after 777 output tokens") == 2
+    assert all(b"CUT" not in f.read_bytes() for f in tmp_path.rglob("*") if f.is_file())

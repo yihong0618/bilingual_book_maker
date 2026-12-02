@@ -833,8 +833,8 @@ class TestTheAnthropicRoute:
         assert c.translate("one") == "译文"
         assert endpoint.thinking == [DISABLED, BETWEEN_TOOLS]
         bodies = [effective_body(call) for call in endpoint.calls]
-        # the refused body is the batch's own; the one that answered is new
-        assert request_key(bodies[0]) == key
+        # Apart from its live reply budget the first body is the batch's own.
+        assert request_key(dict(bodies[0], max_tokens=body["max_tokens"])) == key
         assert request_key(bodies[1]) not in queue.state["results"]
         assert bodies[1]["thinking"] == BETWEEN_TOOLS
 

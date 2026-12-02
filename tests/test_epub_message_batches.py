@@ -85,7 +85,11 @@ def book_text(path):
 
 
 def live_keys(fake):
-    return [request_key(effective_body(params)) for params in fake.live]
+    # A live reply gets a source-sized cap. Batch keys retain their original cap.
+    return [
+        request_key(effective_body(dict(params, max_tokens=4096)))
+        for params in fake.live
+    ]
 
 
 def batched_keys(fake):
@@ -116,7 +120,7 @@ def test_every_path_sends_the_live_runs_requests_in_one_batch(tmp_path, mode):
 
     assert len(fake.created) == 1
     assert fake.live == []
-    # The same requests, body for body: the replay found every one.
+    # Apart from the live reply budget the requests agree, and all replayed.
     assert batched_keys(fake) == list(dict.fromkeys(live_keys(live)))
     assert book_text(bilingual(batch_dir)) == book_text(bilingual(live_dir))
     assert "ZH<Chapter 2 paragraph 3 says something.>" in " ".join(

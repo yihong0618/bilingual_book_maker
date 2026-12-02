@@ -468,13 +468,16 @@ class TestHandoffCutWhileThinking:
         (handoff,) = self._calls(t, handoff=True)
         assert handoff["max_tokens"] == SEED_MAX_TOKENS + REASONING_ALLOWANCE_TOKENS
 
-    def test_translation_requests_keep_their_cap(self, tmp_path):
+    def test_translation_requests_budget_for_source_and_thinking(self, tmp_path):
         t = self._answering(tmp_path, lambda call: _message("Summary."))
         t.translate(self.UNIT)
         t.translate(self.UNIT)
 
         translations = self._calls(t, handoff=False)
-        assert [call["max_tokens"] for call in translations] == [4096, 4096]
+        from book_maker.session_context import estimate_tokens
+
+        expected = REASONING_ALLOWANCE_TOKENS + 2 * estimate_tokens(self.UNIT)
+        assert [call["max_tokens"] for call in translations] == [expected, expected]
 
     def test_a_reply_cut_while_thinking_says_so_with_its_numbers(
         self, tmp_path, capsys
@@ -546,9 +549,9 @@ class TestHandoffCutWhileThinking:
         assert "cut at max_tokens" not in out
         assert t._compact_failures == 1
 
-    def test_a_report_cut_after_its_text_is_still_a_report(self, tmp_path, capsys):
+    def test_a_cut_report_never_seeds_the_next_window(self, tmp_path, capsys):
         # The other shape seen live (Sonnet 5.5, 261201): no thinking, a text
-        # report the cap cut mid-sentence. It has text, so it is seeded.
+        # report the cap cut mid-sentence. Keep the complete window instead.
         t = self._answering(
             tmp_path,
             lambda call: _reply(
@@ -560,9 +563,10 @@ class TestHandoffCutWhileThinking:
         t.translate(self.UNIT)
         t.translate(self.UNIT)
 
-        assert t._compact_failures == 0
-        assert "handoff report failed" not in capsys.readouterr().out
-        assert not any(self.UNIT in m["content"] for m in t.session.messages())
+        assert t._compact_failures == 1
+        assert "handoff report failed" in capsys.readouterr().out
+        assert any(self.UNIT in m["content"] for m in t.session.messages())
+        assert not (tmp_path / "h.md").exists()
 
     def test_it_still_gives_up_after_the_usual_attempts(self, tmp_path, capsys):
         t = self._cut(tmp_path)
