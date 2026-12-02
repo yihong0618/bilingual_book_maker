@@ -112,9 +112,14 @@ class TestParsing:
 @pytest.mark.parametrize(
     "failure,status", [(KeyboardInterrupt(), 130), (ValueError("refused"), 1)]
 )
-def test_srt_partial_resume_keeps_one_line_cue(srt_file, monkeypatch, failure, status):
+@pytest.mark.parametrize("bom", [False, True])
+def test_srt_partial_resume_keeps_one_line_cue(
+    srt_file, monkeypatch, failure, status, bom
+):
     from make_book import main
     from pipeline_helpers import FakeTranslator, register_fake_format
+
+    srt_file.write_text(SRT, encoding="utf-8-sig" if bom else "utf-8")
 
     class Subtitles(FakeTranslator):
         replies = iter(
@@ -146,11 +151,14 @@ def test_srt_partial_resume_keeps_one_line_cue(srt_file, monkeypatch, failure, s
         main(argv)
     assert stopped.value.code == status
     partial = srt_file.with_name("subs_bilingual_temp.srt").read_text()
+    assert partial.startswith("\ufeff") == bom
     assert "Hello there.\nTranslated one." in partial and "Wrong order" not in partial
     assert len(Subtitles.instances[0].translated) == 3
     main([*argv, "--resume"])
     assert Subtitles.instances[-1].translated == ["2\nGeneral Kenobi."]
-    assert srt_file.with_name("subs_bilingual.srt").read_text() == SRT.strip().replace(
+    out = srt_file.with_name("subs_bilingual.srt").read_text()
+    assert out.startswith("\ufeff") == bom
+    assert out.removeprefix("\ufeff") == SRT.strip().replace(
         "there.", "there.\nTranslated one."
     ).replace("Kenobi.", "Kenobi.\nTranslated two.")
 
@@ -171,7 +179,7 @@ def test_bom_subtitles_accept_one_answer_per_cue(srt_file, monkeypatch):
     main(["--book_name", str(srt_file), "--api_format", fmt, "--accumulated_num", "1"])
     assert Answers.instances[-1].translated == ["1\nHello there.", "2\nGeneral Kenobi."]
     out = srt_file.with_name("subs_bilingual.srt").read_text()
-    assert "\ufeff" not in out and out.count("A line.\n\nAnother line.") == 2
+    assert out.startswith("\ufeff1") and out.count("A line.\n\nAnother line.") == 2
 
 
 @pytest.mark.parametrize("echo", [False, True])

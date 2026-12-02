@@ -11,6 +11,7 @@ class BaseBookLoader(ABC):
     # What `save_file` joins its content lines with. The text writers all
     # join with a newline; srt separates its blocks with a blank line.
     SAVE_FILE_SEPARATOR = "\n"
+    output_encoding = "utf-8"
 
     @staticmethod
     def _is_special_text(text):
@@ -18,7 +19,7 @@ class BaseBookLoader(ABC):
 
     def save_file(self, book_path, content):
         try:
-            with open(book_path, "w", encoding="utf-8") as f:
+            with open(book_path, "w", encoding=self.output_encoding) as f:
                 f.write(self.SAVE_FILE_SEPARATOR.join(content))
         except Exception as e:
             raise Exception("can not save file") from e

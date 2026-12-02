@@ -2,6 +2,7 @@
 inspired by: https://github.com/jesselau76/srt-gpt-translator, MIT License
 """
 
+import codecs
 import re
 import sys
 from pathlib import Path
@@ -216,6 +217,9 @@ class SRTBookLoader(BaseBookLoader):
 
         try:
             raw = Path(self.srt_name).read_bytes()
+            self.output_encoding = (
+                "utf-8-sig" if raw.startswith(codecs.BOM_UTF8) else "utf-8"
+            )
             self.blocks = self._parse_srt(
                 raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
             )
