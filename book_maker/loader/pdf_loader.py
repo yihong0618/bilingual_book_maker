@@ -351,37 +351,34 @@ class PDFBookLoader(BaseBookLoader):
             if create_bilingual_pdf(pairs, out_path, Path(self.pdf_name).stem, layout):
                 print(f"created pdf: {out_path.name}")
 
-    def make_bilingual_book(self):
-        index = 0
-        p_to_save_len = len(self.p_to_save)
+    def _source_batches(self):
+        requested_lines = 0
+        for offset in range(0, len(self.origin_book), self.batch_size):
+            text = "\n".join(self.origin_book[offset : offset + self.batch_size])
+            if text.strip():
+                yield text
+                requested_lines += self.batch_size
+                if self.is_test and requested_lines > self.test_num:
+                    break
 
+    def _render_batches(self, batches):
+        result = []
+        for index, text in enumerate(batches):
+            if not self.single_translate:
+                result.append(text)
+            if index < len(self.p_to_save):
+                result.append(self.p_to_save[index])
+        return result
+
+    def make_bilingual_book(self):
+        batches = list(self._source_batches())
         try:
-            sliced_list = [
-                self.origin_book[i : i + self.batch_size]
-                for i in range(0, len(self.origin_book), self.batch_size)
-            ]
-            with tqdm(total=len(sliced_list), desc="Translating", unit="b") as pbar:
-                for i in sliced_list:
-                    # fix the format thanks https://github.com/tudoujunha
-                    batch_text = "\n".join(i)
-                    if not batch_text.strip():
-                        pbar.update(1)
-                        continue
-                    if not self.resume or index >= p_to_save_len:
-                        try:
-                            temp = self.translate_model.translate(batch_text)
-                        except Exception as e:
-                            print(e)
-                            raise Exception("Something is wrong when translate") from e
-                        self.p_to_save.append(temp)
-                        if not self.single_translate:
-                            self.bilingual_result.append(batch_text)
-                        self.bilingual_result.append(temp)
-                        self._save_progress()
-                    index += self.batch_size
-                    pbar.update(1)
-                    if self.is_test and index > self.test_num:
-                        break
+            for index, text in enumerate(tqdm(batches, desc="Translating", unit="b")):
+                if index < len(self.p_to_save):
+                    continue
+                self.p_to_save.append(self.translate_model.translate(text))
+                self._save_progress()
+            self.bilingual_result = self._render_batches(batches)
 
             txt_out = (
                 f"{Path(self.pdf_name).parent}/{Path(self.pdf_name).stem}_bilingual.txt"
@@ -415,34 +412,8 @@ class PDFBookLoader(BaseBookLoader):
             sys.exit(0)
 
     def _save_temp_book(self):
-        index = 0
-        sliced_list = [
-            self.origin_book[i : i + self.batch_size]
-            for i in range(0, len(self.origin_book), self.batch_size)
-        ]
-
-        for i in range(len(sliced_list)):
-            batch_text = "".join(sliced_list[i])
-            self.bilingual_temp_result.append(batch_text)
-            if index < len(self.p_to_save):
-                self.bilingual_temp_result.append(self.p_to_save[index])
-            index += 1
-
+        self.bilingual_temp_result = self._render_batches(self._source_batches())
         self.save_file(
             f"{Path(self.pdf_name).parent}/{Path(self.pdf_name).stem}_bilingual_temp.txt",
             self.bilingual_temp_result,
         )
-
-    def _save_progress(self):
-        try:
-            with open(self.bin_path, "w", encoding="utf-8") as f:
-                f.write("\n".join(self.p_to_save))
-        except Exception as e:
-            raise Exception("can not save resume file") from e
-
-    def load_state(self):
-        try:
-            with open(self.bin_path, encoding="utf-8") as f:
-                self.p_to_save = f.read().splitlines()
-        except Exception as e:
-            raise Exception("can not load resume file") from e
