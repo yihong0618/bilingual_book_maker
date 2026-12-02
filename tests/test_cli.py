@@ -820,8 +820,9 @@ def test_orcarouter_needs_no_endpoint_and_reads_its_own_key(tmp_path):
     "run_override,classify_override",
     [(None, None), (None, "https://side.example/v1"), ("https://run.example/v1", None)],
 )
+@pytest.mark.parametrize("source", ["model", "provider"])
 def test_orcarouter_clients_bind_keys_after_resolving_the_address(
-    tmp_path, monkeypatch, run_override, classify_override
+    tmp_path, monkeypatch, run_override, classify_override, source
 ):
     from book_maker import cli
     from book_maker.pipeline import docling_parser
@@ -863,6 +864,27 @@ def test_orcarouter_clients_bind_keys_after_resolving_the_address(
         "--extra_headers",
         '{"X-Run": "run-only"}',
     ]
+    if source == "provider":
+        import json
+
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "bbm_providers.json").write_text(
+            json.dumps(
+                {
+                    "providers": {
+                        "implicit": {
+                            "api_style": "openai",
+                            "default_models": ["orcarouter"],
+                            "env_key": "KEY_3",
+                        }
+                    }
+                }
+            )
+        )
+        args[2:4] = ["--provider", "implicit"]
+        if not run_override:
+            del args[4:6]
+            monkeypatch.setenv("KEY_3", "run-key")
     if run_override:
         args += ["--api_base", run_override]
     if classify_override:
@@ -2340,3 +2362,31 @@ def test_a_srt_run_names_the_srt_it_wrote(tmp_path):
     output = tmp_path / "subs_bilingual.srt"
     assert output.exists(), proc.stdout
     assert f"Bilingual book saved: {output.resolve()}" in proc.stdout
+
+
+def test_jev_missing_key_does_not_print_url_credentials(tmp_path, capsys, monkeypatch):
+    from book_maker import endpoints
+
+    sidecar_calls = []
+    monkeypatch.setattr(
+        endpoints, "build_translator", lambda *args: sidecar_calls.append(args)
+    )
+    book = tmp_path / BOOK.name
+    book.write_bytes(BOOK.read_bytes())
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "--book_name",
+                str(book),
+                "--api_format",
+                "google",
+                "--classify-model",
+                "jev",
+                "--classify-base-url",
+                "https://user:password-sentinel@other.example/v1/systemone?token=query-sentinel",
+            ]
+        )
+    output = capsys.readouterr().out
+    assert "No API key for the jev classifier" in output and "other.example" in output
+    assert "password-sentinel" not in output and "query-sentinel" not in output
+    assert sidecar_calls == []

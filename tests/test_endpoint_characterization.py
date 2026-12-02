@@ -177,7 +177,7 @@ def provider_files(monkeypatch, tmp_path):
                 ["orcarouter"],
                 "BBM_ORCAROUTER_API_KEY",
                 [],
-                "c21176a6c6d58ae7bda64de5b39cf6438fc220e1119b2ac3263bbdf8ed2dcb26",
+                "a198dc5a07eba290ec0bc114f1a7d7c952df30c7b4bd568b51b5f3e53553ce5f",
             ),
         ),
         (

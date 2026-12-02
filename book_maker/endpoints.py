@@ -158,6 +158,7 @@ class EndpointChoice:
 
     models: tuple = ()
     provider_keys: tuple = ()
+    implicit_gateway: bool = False
 
     @property
     def named_route(self):
@@ -179,7 +180,7 @@ class EndpointChoice:
         if (
             self.api_format in LLM_FORMATS and self.api_format != "codex"
         ) or self.api_format == "customapi":
-            endpoint["api_base"] = self.api_base
+            endpoint["api_base"] = "" if self.implicit_gateway else self.api_base
         if self.api_format in FORMAT_ENV_KEYS and not explicit_key:
             endpoint["key_variables"] = list(
                 self.provider_keys + _format_env_keys(self.api_format)
@@ -431,6 +432,12 @@ def _entry_address(api_base, api_format):
     return base or f"the {api_format} endpoint's own host"
 
 
+def _named_base(models):
+    if len(models) == 1 and models[0].lower() in ROUTE_DICT:
+        return ORCAROUTER_API_BASE
+    return ""
+
+
 def apply_provider(options):
     """Fill in the endpoint flags `--provider` covers, and name its key variable.
 
@@ -454,9 +461,12 @@ def apply_provider(options):
     # own, because then the format is what supplies the address. Asking for
     # another wire format at the entry's own gateway moves nothing, and
     # there the key is still the right one.
-    entry_address = _entry_address(route.api_base, route.api_format)
+    entry_base = route.api_base or _named_base(route.models)
+    models = named_models(options) or route.models
+    entry_address = _entry_address(entry_base, route.api_format)
     run_address = _entry_address(
-        options.api_base or route.api_base, options.api_format or route.api_format
+        options.api_base or route.api_base or _named_base(models),
+        options.api_format or route.api_format,
     )
     entry_endpoint_kept = run_address == entry_address
     options.api_format = options.api_format or route.api_format
@@ -534,15 +544,9 @@ def resolve_run_endpoint(options):
     # provider entry must not capture it. `--model orcarouter` is upstream's
     # OrcaRouter route: its class carries the gateway's address and its
     # smart-routing model, and the key comes from BBM_ORCAROUTER_API_KEY.
-    if len(model_names) == 1 and model_names[0].lower() in ROUTE_DICT:
-        options.api_base = normalize_api_base(
-            options.api_base or ORCAROUTER_API_BASE, "openai"
-        )
+    if _named_base(model_names):
         return _run_endpoint(
-            [model_names[0].lower()],
-            options.api_base,
-            "openai",
-            ("BBM_ORCAROUTER_API_KEY",),
+            options, [model_names[0].lower()], "openai", ("BBM_ORCAROUTER_API_KEY",)
         )
     # `--model codex` is rewritten to `--api_format codex` by the legacy shim;
     # `--model_list` is not, so a bare `codex` here came from --model_list and
@@ -571,17 +575,22 @@ def resolve_run_endpoint(options):
     # to the translator, so everything downstream — the local-endpoint check
     # that skips the key, and the record the output file keeps — sees the
     # address the run will actually call.
-    options.api_base = options.api_base or FORMAT_DEFAULT_BASES.get(api_format, "")
-    options.api_base = normalize_api_base(options.api_base, api_format)
     if not model_names and api_format in DEFAULT_MODELS:
         model_names = [DEFAULT_MODELS[api_format]]
-    return _run_endpoint(model_names, options.api_base, api_format, provider_env_keys)
+    return _run_endpoint(options, model_names, api_format, provider_env_keys)
 
 
-def _run_endpoint(models, base, api_format, provider_keys):
+def _run_endpoint(options, models, api_format, provider_keys):
+    gateway = _named_base(models)
+    implicit = bool(gateway and not options.api_base)
+    options.api_base = normalize_api_base(
+        options.api_base or gateway or FORMAT_DEFAULT_BASES.get(api_format, ""),
+        api_format,
+    )
     return EndpointChoice(
         model=next(iter(models), ""),
-        api_base=base or "",
+        api_base=options.api_base or "",
+        implicit_gateway=implicit,
         key=None,
         api_format=api_format,
         source=SOURCE_RUN,
@@ -624,7 +633,11 @@ def _bound_env_key(provider, model, sidecar_base, env_key):
     default = jev_default_base(model)
     if default:
         return env_key, default, JEV_FORMAT
-    return env_key, provider.api_base, provider.api_format
+    return (
+        env_key,
+        provider.api_base or _named_base(getattr(provider, "models", ())),
+        provider.api_format,
+    )
 
 
 def _key(explicit, bound, choice, run, with_key, flag):
@@ -662,7 +675,7 @@ def _key(explicit, bound, choice, run, with_key, flag):
         where = (
             f"Pass {flag}, or set one of: {', '.join(names)}."
             if names
-            else f"Pass {flag}: {choice.api_base} is not a typesafe.ai "
+            else f"Pass {flag}: {choice.where()} is not a typesafe.ai "
             f"address, so {' and '.join(JEV_ENV_KEYS)} are not sent there."
         )
         if _host(choice.api_base) == CF_AIG_HOST:
@@ -671,7 +684,7 @@ def _key(explicit, bound, choice, run, with_key, flag):
                 "to the gateway's token."
             )
         raise SystemExit(
-            f"No API key for the jev classifier at {choice.api_base}. {where}"
+            f"No API key for the jev classifier at {choice.where()}. {where}"
         )
     if run.key and _same_address(
         choice.api_base, choice.api_format, run.api_base, run.api_format

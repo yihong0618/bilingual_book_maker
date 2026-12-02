@@ -479,3 +479,42 @@ def test_settings_refusal_precedes_preflight_and_any_manifest_write(
     assert main(["translate", str(bundle.root), "--", *SECOND, "--language", "ja"]) == 1
     assert SETTINGS_CHANGED in " ".join(capsys.readouterr().out.split())
     assert manifest_text(bundle) == before and not OtherTranslator.instances
+
+
+def test_finished_implicit_gateway_bundle_reuses_the_historical_digest(
+    tmp_path, pandoc, monkeypatch
+):
+    from book_maker.endpoints import ROUTE_DICT
+    from book_maker.pipeline.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bbm_providers.json").write_text(
+        json.dumps(
+            {
+                "providers": {
+                    "implicit": {
+                        "api_style": "openai",
+                        "default_models": ["orcarouter"],
+                        "env_key": "KEY_3",
+                    }
+                }
+            }
+        )
+    )
+    monkeypatch.setitem(ROUTE_DICT, "orcarouter", ModelTranslator)
+    monkeypatch.setenv("KEY_3", "fixture")
+    bundle = prepared(tmp_path, pandoc)
+    args = ["translate", str(bundle.root), "--", "--provider", "implicit"]
+    assert main(args) == 0
+    manifest = bundle.read_manifest()
+    options = dict(manifest["translation"]["options"])
+    assert (
+        options["provider_config"]
+        == "10de36a613ca29ca970004be6162c0353d3328cc226403ade8dbb5601cc04770"
+    )
+    before = list(translated(ModelTranslator))
+    assert before
+    monkeypatch.delenv("KEY_3")
+    assert main(args) == 0
+    assert translated(ModelTranslator) == before
+    assert bundle.read_manifest()["translation"] == manifest["translation"]
