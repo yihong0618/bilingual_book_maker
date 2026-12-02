@@ -624,3 +624,42 @@ def test_derived_cap_exceeds_an_explicit_thinking_budget(tmp_path, fake, batched
     loader.make_bilingual_book()
     requests = [r["params"] for r in fake.created[0]] if batched else fake.live
     assert requests and all(r["max_tokens"] > 9000 for r in requests)
+
+
+def test_grown_cap_survives_a_transient_error_and_learns_the_gateway_limit(
+    tmp_path, monkeypatch, capsys
+):
+    from anthropic import APIStatusError
+    from book_maker.translator import claude_translator as route
+    from book_maker.request_retry import request_attempts
+
+    waits = []
+    monkeypatch.setattr(
+        route, "request_attempts", lambda: request_attempts().copy(sleep=waits.append)
+    )
+    actions = iter(["cut", 503, 400, "ok", "cut", "ok"])
+
+    def answer(params):
+        action = next(actions)
+        if isinstance(action, int):
+            response = httpx.Response(
+                action, request=httpx.Request("POST", "https://gateway.invalid")
+            )
+            raise APIStatusError(
+                "cap rejected or unavailable", response=response, body=None
+            )
+        return message(
+            "partial" if action == "cut" else "complete",
+            stop_reason="max_tokens" if action == "cut" else "end_turn",
+        )
+
+    fake = FakeAnthropic(answer)
+    loader = make_loader(tmp_path, fake, text="First.\n\nSecond.")
+    loader.batch_size = 1
+    loader.translate_model.batch_queue = None
+    loader.make_bilingual_book()
+    assert [p["max_tokens"] for p in fake.live] == [4096, 8192, 8192, 4096, 4096, 4096]
+    assert all(p["timeout"] == route.reply_timeout(p["max_tokens"]) for p in fake.live)
+    assert waits == [1, 1]
+    assert "last accepted cap of 4096" in capsys.readouterr().out
+    assert "partial" not in output(tmp_path)

@@ -28,6 +28,9 @@ from ..session_context import (
 from ..redaction import public_address, redact, remember
 
 REPLY_TOKEN_CEILING = 8192
+# Slow gateways may produce only four output tokens per second, including thinking.
+SECONDS_PER_REPLY_TOKEN = 0.25
+CAP_REJECTED = "The endpoint rejected a reply cap of {cap}; using its last accepted cap of {accepted} for {model} for this run."
 INITIAL_REPLY_FLOOR = 4096
 BATCH_REPLY_TOKENS = (
     INITIAL_REPLY_FLOOR  # Part of the durable Message Batch request key.
@@ -39,6 +42,10 @@ WRONG_WIRE = (
 )
 EXPLICIT_CUT = CUT_REPLY + " (cap from --extra_body)"
 REFUSED_REPLY = "The endpoint refused the request."
+
+
+def reply_timeout(cap):
+    return max(20, cap * SECONDS_PER_REPLY_TOKEN)
 
 
 def thinking_floor(extra_body):
@@ -669,7 +676,17 @@ class Claude(Base):
         model = params["model"]
         explicit_cap = (self.extra_body or {}).get("max_tokens")
         override_cap = type(explicit_cap) is int and explicit_cap > 0
-        cap = explicit_cap if override_cap else reply_budget(source, self.extra_body)
+        ceilings = self.__dict__.setdefault("_reply_ceilings", {})
+        ceiling = ceilings.get(model, REPLY_TOKEN_CEILING)
+        cap = (
+            explicit_cap
+            if override_cap
+            else max(
+                thinking_floor(self.extra_body),
+                min(ceiling, reply_budget(source, self.extra_body)),
+            )
+        )
+        last_accepted = None
 
         def send(extra_body):
             if queue is not None:
@@ -685,12 +702,31 @@ class Claude(Base):
             extras = dict(extra_body or {})
             if override_cap:
                 extras.pop("max_tokens", None)
-            live = dict(params, max_tokens=cap, extra_body=extras or None)
+            live = dict(
+                params,
+                max_tokens=cap,
+                timeout=reply_timeout(cap),
+                extra_body=extras or None,
+            )
             return self.client.messages.create(**live), False
 
         for attempt in request_attempts():
             while True:
-                reply, replayed = self._negotiating(send, model)
+                try:
+                    reply, replayed = self._negotiating(send, model)
+                except APIStatusError as error:
+                    if error.status_code != 400 or last_accepted is None:
+                        raise
+                    ceiling = ceilings.setdefault(model, last_accepted)
+                    print(
+                        CAP_REJECTED.format(
+                            cap=cap, accepted=ceiling, model=redact(model)
+                        )
+                    )
+                    cap = min(ceiling, last_accepted)
+                    last_accepted = None
+                    continue
+                last_accepted = None
                 if not replayed:
                     self._note_usage(reply, model)
                 reason = getattr(reply, "stop_reason", "end_turn")
@@ -712,11 +748,12 @@ class Claude(Base):
                 if grouped:
                     raise BatchMismatch(detail)
                 queue = None
-                if override_cap or cap >= REPLY_TOKEN_CEILING:
+                if override_cap or cap >= ceiling:
                     with attempt:
                         raise ValueError(detail)
                     break
-                cap = min(2 * cap, REPLY_TOKEN_CEILING)
+                last_accepted = cap
+                cap = min(2 * cap, ceiling)
 
     def translate(self, text, *, batch=None):
         self.rotate_key()
