@@ -774,3 +774,47 @@ def test_earlier_prompt_without_checkpoint_starts_fresh_unless_batches_pending(
             dict(bundle.read_manifest()["translation"]["options"])["identity_version"]
             == 2
         )
+
+
+@pytest.mark.parametrize("finished", [False, True])
+@pytest.mark.parametrize("choice", ["file", "variables", "google"])
+def test_version_upgrade_leaves_custom_or_promptless_work_unchanged(
+    tmp_path, pandoc, formats, monkeypatch, capsys, choice, finished
+):
+    from book_maker.pipeline.cli import main
+    from book_maker.translator import FORMAT_DICT
+
+    fmt = "google" if choice == "google" else "openai"
+    StandIn = ModelTranslator
+    monkeypatch.setattr(
+        FORMAT_DICT[fmt],
+        "__new__",
+        staticmethod(lambda cls, *a, **kw: StandIn(*a, **kw)),
+    )
+    options = ["--api_format", fmt, "--key", "fixture", *COMMON]
+    if choice == "file":
+        prompt = tmp_path / "pair.json"
+        prompt.write_text(
+            json.dumps({"user": "Custom: {text}", "system": "Custom system."})
+        )
+        options += ["--prompt", str(prompt)]
+    elif choice == "variables":
+        monkeypatch.setenv("BBM_CHATGPTAPI_USER_MSG_TEMPLATE", "Render: {text}")
+        monkeypatch.setenv("BBM_CHATGPTAPI_SYS_MSG", "Fixture context.")
+    bundle = prepared(tmp_path, pandoc)
+    with monkeypatch.context() as older:
+        older.setattr("book_maker.pipeline.translate.IDENTITY_VERSION", 1)
+        if finished:
+            translate_bundle(bundle, options, pandoc=pandoc)
+        else:
+            interrupted(bundle, options, pandoc, StandIn, after=2)
+    before = list(translated(StandIn))
+    capsys.readouterr()
+    assert main(["translate", str(bundle.root), "--", *options]) == 0
+    output = capsys.readouterr().out
+    assert (
+        "earlier built-in prompt" not in output
+        and "Resuming on another endpoint" not in output
+    )
+    after = translated(StandIn)[len(before) :]
+    assert bool(after) != finished and not set(before) & set(after)

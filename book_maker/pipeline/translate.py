@@ -551,7 +551,7 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         "options": identity,
         "sample": sample,
     }
-    if resume and change:
+    if resume and change and change.endpoint_changes:
         print(
             TRANSLATION_ENDPOINT_CHANGED.format(
                 changes="; ".join(change.endpoint_changes)
@@ -704,7 +704,9 @@ def _resume_decision(bundle, manifest, stages, fingerprint, change):
         # No interrupted run's progress: if this book was reusable the
         # caller already returned it, otherwise begin a fresh translation.
         return False
-    if recorded == fingerprint:
+    if recorded == fingerprint or (
+        change and not change.earlier_prompt and not change.endpoint_changes
+    ):
         return state.is_file()
 
     batches = state_path_beside(state)
@@ -750,10 +752,52 @@ def _matching_change(bundle, translation, identity, assets=None):
         return None
     endpoint = _endpoint(options)
     changes = _endpoint_changes(endpoint, _endpoint(identity))
-    return (
-        _TranslationChange(changes, earlier_prompt)
-        if changes or earlier_prompt
-        else None
+    if not (changes or earlier_prompt):
+        return None
+    return _TranslationChange(
+        changes, earlier_prompt and _used_builtin_system(dict(options))
+    )
+
+
+def _used_builtin_system(options):
+    """Only exempt an older recording that proves the changed default was unused."""
+    from book_maker.endpoints import infer_api_format
+    from book_maker.prompt_options import CHATGPT_PROMPT_ENV_MAP, GEMINI_PROMPT_ENV_MAP
+    from book_maker.translator import ChatGPTAPI, Codex, FORMAT_DICT, Gemini, ROUTE_DICT
+    from book_maker.translator.base_translator import NO_PROMPT_SECTIONS
+
+    if options.get("prompt_arg"):
+        # A valid explicit prompt always supplies a user section. Even when
+        # it supplies no system section, resolve_prompt does not send stock system text.
+        return False
+    model = options.get("model_list") or options.get("model") or ""
+    route = ROUTE_DICT.get(model.lower())
+    if route is None:
+        if options.get("provider"):
+            return True  # The old entry's settings are a digest, not a route.
+        base = options.get("api_base") or ""
+        if base.startswith("secret:") and not options.get("api_format"):
+            return True
+        fmt = options.get("api_format") or infer_api_format(base, model.split(",")[0])
+        route = FORMAT_DICT.get(fmt)
+    if route is None:
+        return True
+    if getattr(route, "PROMPT_SECTION_SLOTS", None) == NO_PROMPT_SECTIONS or issubclass(
+        route, Codex
+    ):
+        return False
+    if issubclass(route, ChatGPTAPI):
+        variables = CHATGPT_PROMPT_ENV_MAP
+        if "env:OPENAI_API_SYS_MSG" in options:
+            return False
+    elif issubclass(route, Gemini):
+        variables = GEMINI_PROMPT_ENV_MAP
+    else:
+        return True
+    user = options.get("env:" + variables["user"])
+    return "env:" + variables["system"] not in options and user in (
+        None,
+        "sha256:" + sha256_text(""),
     )
 
 
