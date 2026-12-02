@@ -146,6 +146,9 @@ PROMPT_ENV_MAP = {
 }
 
 
+BATCH_REPLY_SHAPE = "the reply did not contain a list of translated paragraphs"
+
+
 class TranslationResponse(typing.TypedDict):
     """Schema for batch translation response."""
 
@@ -638,29 +641,22 @@ class Gemini(Base):
     def _parse_batch_response(
         self, response_text: str, expected_count: int
     ) -> list[str]:
-        """Parse and validate batch translation response.
-
-        Raises `BatchMismatch` when the reply cannot be aligned — not a
-        retry, and not a per-line fallback: the loader's ladder halves the
-        chunk, which costs about twice the batch instead of N singles. A
-        reply that is not a JSON object at all raises ValueError, which the
-        shared policy asks again.
-        """
+        """Only a list of strings in the requested object can align to the book."""
         try:
             result = json.loads(response_text)
-        except json.JSONDecodeError as e:
-            raise ValueError(
-                f"the batch reply is not JSON ({e}): {response_text[:200]!r}"
-            ) from e
-        if not isinstance(result, dict):
-            raise ValueError(
-                f"the batch reply is not a JSON object: {response_text[:200]!r}"
-            )
-        translated = result.get("translated_paragraphs", [])
+        except json.JSONDecodeError:
+            raise BatchMismatch(BATCH_REPLY_SHAPE) from None
+        translated = (
+            result.get("translated_paragraphs") if isinstance(result, dict) else None
+        )
+        if not isinstance(translated, list) or not all(
+            isinstance(text, str) for text in translated
+        ):
+            raise BatchMismatch(BATCH_REPLY_SHAPE)
 
         if len(translated) != expected_count:
             raise BatchMismatch(
                 f"expected {expected_count} translations, " f"got {len(translated)}"
             )
 
-        return [str(t) for t in translated]
+        return translated

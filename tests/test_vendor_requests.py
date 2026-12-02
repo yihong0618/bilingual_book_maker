@@ -643,6 +643,8 @@ def test_a_failed_gemini_request_leaves_nothing_in_the_chat(monkeypatch, waits):
 
     assert model.translate("zero") == "Zero"
     before = gemini_contents(seen[0]) + ["Zero"]
+    with pytest.raises(BatchMismatch):
+        model.translate_list(["a", "b"])
     assert model.translate_list(["a", "b"]) == ["A", "B"]
 
     batch_prompt = gemini_contents(seen[1])[-1]
@@ -942,3 +944,27 @@ def test_translation_retry_does_not_repeat_transmart_analysis(
     assert translation.sent == analysis.sent * 2
     assert [wait for wait in waits if wait] == [1]
     assert "Translated." in (tmp_path / "book_bilingual.txt").read_text()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "not json",
+        '```json\n{"translated_paragraphs":["A","B"]}\n```',
+        '["A","B"]',
+        '{"translated_paragraphs":[null,"B"]}',
+        '{"translated_paragraphs":"AB"}',
+    ],
+)
+def test_unaligned_gemini_book_group_goes_to_singles(
+    tmp_path, monkeypatch, waits, reply
+):
+    source = tmp_path / "book.md"
+    source.write_text("First paragraph.\n\nSecond paragraph.\n")
+    wire = Wire([ok(reply), ok("First answer."), ok("Second answer.")])
+    install_gemini(monkeypatch, wire)
+    cli.main(["--book_name", str(source), "--key", KEY, *VENDORS["gemini"].argv])
+    book = (tmp_path / "book_bilingual.md").read_text()
+    assert book.index("First answer.") < book.index("Second answer.")
+    assert len(wire.sent) == 3
+    assert not any(waits)
