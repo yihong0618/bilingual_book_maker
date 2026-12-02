@@ -274,6 +274,7 @@ def no_pandoc_lookup(monkeypatch):
 
 def _fake_stages(handed):
     def prepare_stage(bundle, source, **kwargs):
+        bundle.create()
         handed.append(kwargs)
         bundle.source.write_text("# Title\n\nProse.\n", encoding="utf-8")
 

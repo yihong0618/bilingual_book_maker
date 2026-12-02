@@ -160,7 +160,9 @@ def test_the_translate_stage_is_handed_both_flags(tmp_path, monkeypatch):
         formula_images=True,
         progress=True,
         structure=None,
+        before_extract=None,
     ):
+        bundle.create()
         bundle.source.write_text(SOURCE, encoding="utf-8")
 
     def translate_stage(bundle, options, *, pandoc):

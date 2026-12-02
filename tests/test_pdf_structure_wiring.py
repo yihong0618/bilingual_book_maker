@@ -554,6 +554,7 @@ def test_the_image_usage_is_its_own_line(fake_pdf, monkeypatch, capsys):
     monkeypatch.setattr(to_epub, "find_pandoc", lambda explicit=None: "pandoc")
 
     def prepare_stage(bundle, source, **kwargs):
+        bundle.create()
         meter.note(prompt=3000, completion=40)
 
     def translate_stage(bundle, options, *, pandoc):
@@ -643,6 +644,7 @@ def test_without_the_flag_nothing_of_the_pass_is_loaded_or_probed(
     seen = {}
 
     def prepare_stage(bundle, source, **kwargs):
+        bundle.create()
         seen.update(kwargs)
 
     def translate_stage(bundle, options, *, pandoc):
