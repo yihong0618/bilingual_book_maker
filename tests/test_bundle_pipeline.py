@@ -1507,3 +1507,103 @@ def test_a_sample_stays_a_sample_through_the_harness_export(
     assert "手工修订的标题" in book
     assert "(sample)" in book
     assert not (tmp_path / "paper_bilingual.epub").exists()
+
+
+# Recorded by the earlier formatter for these exact source bytes, settings
+# and empty asset directory, not calculated by the implementation under test.
+@pytest.mark.parametrize(
+    "sample,old_quiet,fingerprint",
+    [
+        (
+            False,
+            False,
+            "480118a1cfc12b571e8d88a6d341ace67d12ce7a098c2eacfa18b854d5635f91",
+        ),
+        (
+            False,
+            True,
+            "1a571d078bb86291ace468879d34b4732969bef0eb5e6b81f01d001a34260235",
+        ),
+        (
+            True,
+            False,
+            "29566245d49d5dc2ddbf3fb3febc58d3ae5cf53cb72b216088d57676cf9e2f19",
+        ),
+        (
+            True,
+            True,
+            "fae2c4f210513ebd7bbb09fefef31e25c36b698190fb70fda918ee26aa8e187f",
+        ),
+    ],
+)
+@pytest.mark.parametrize("finished", [True, False])
+def test_quiet_keeps_preexisting_translation(
+    tmp_path, monkeypatch, pandoc, sample, old_quiet, fingerprint, finished
+):
+    register_fake_format(monkeypatch, "fake")
+    bundle = Bundle(tmp_path / "bundle").create()
+    bundle.source.write_text("# Sample\n\nA short paragraph.\n", encoding="utf-8")
+    bundle.set_stage("import", "completed")
+    options = ["--api_format", "fake", "--language", "ja"]
+    if sample:
+        options.append("--test")
+    harness = load_harness()
+    command = ["translate", str(bundle.root), "--", *options]
+    assert harness.main(command) == 0
+    expected = bundle.bilingual_markdown.read_bytes()
+    saved = bundle.read_manifest()["translation"]
+    assert "quiet" not in dict(saved["options"])
+    saved["fingerprint"] = fingerprint
+    if old_quiet:
+        saved["options"].insert(2, ["quiet", True])
+    # A stop after the final group was durably saved but before publication.
+    if not finished:
+        bundle.bilingual_markdown.unlink()
+    bundle.set_stage(
+        "translate",
+        "completed" if finished else "running",
+        sections={"translation": saved},
+    )
+    calls = [
+        text for instance in FakeTranslator.instances for text in instance.translated
+    ]
+    assert calls
+    assert harness.main(command + ([] if old_quiet else ["--quiet"])) == 0
+    assert [
+        text for instance in FakeTranslator.instances for text in instance.translated
+    ] == calls
+    assert bundle.bilingual_markdown.read_bytes() == expected
+    assert bundle.stage_status("translate") == "completed"
+
+
+@pytest.mark.parametrize("change", ["source", "language", "prompt", "glossary"])
+def test_old_quiet_checkpoint_does_not_hide_another_change(
+    tmp_path, pandoc, monkeypatch, change, capsys
+):
+    register_fake_format(monkeypatch, "fake")
+    bundle = Bundle(tmp_path / "bundle").create()
+    bundle.source.write_text("# Sample\n\nA short paragraph.\n", encoding="utf-8")
+    bundle.set_stage("import", "completed")
+    options = ["--api_format", "fake", "--language", "ja"]
+    translate_bundle(bundle, options, pandoc=pandoc)
+    saved = bundle.read_manifest()["translation"]
+    saved["fingerprint"] = (
+        "1a571d078bb86291ace468879d34b4732969bef0eb5e6b81f01d001a34260235"
+    )
+    saved["options"].insert(2, ["quiet", True])
+    bundle.bilingual_markdown.unlink()
+    bundle.set_stage("translate", "running", sections={"translation": saved})
+    if change == "source":
+        bundle.source.write_text("# Sample\n\nDifferent text.\n", encoding="utf-8")
+    elif change == "language":
+        options[-1] = "de"
+    elif change == "prompt":
+        options += ["--prompt", "Please translate: {text}"]
+    else:
+        path = tmp_path / "glossary.txt"
+        path.write_text("Example → Sample\n", encoding="utf-8")
+        options += ["--glossary", str(path)]
+    capsys.readouterr()
+    assert load_harness().main(["translate", str(bundle.root), "--", *options]) == 1
+    assert SETTINGS_CHANGED in capsys.readouterr().out
+    assert len(FakeTranslator.instances) == 1

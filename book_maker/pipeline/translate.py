@@ -232,7 +232,7 @@ def check_options(bbm_options):
     return list(bbm_options)
 
 
-def option_identity(options):
+def option_identity(options, *, legacy_quiet=False):
     """The parsed settings, as a list safe to hash and to write down.
 
     Built from the namespace so that last-value wins exactly as it does in
@@ -244,6 +244,12 @@ def option_identity(options):
     identity = []
     defaults = _parser_defaults()
     for name, value in sorted(vars(options).items()):
+        if name == "quiet":
+            # The old identity included only a typed --quiet. Reproduce that
+            # exact sorted entry solely when checking a pre-existing bundle.
+            if not legacy_quiet:
+                continue
+            value = True
         if name in IGNORED_FIELDS:
             continue
         # A value the parser would have supplied anyway says nothing about
@@ -460,13 +466,19 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
 
     identity = option_identity(options)
     fingerprint = _fingerprint(bundle, identity)
-    if _already_translated(bundle, manifest, stages, fingerprint):
+    recorded = (manifest.get("translation") or {}).get("fingerprint")
+    accepted = fingerprint
+    if recorded and recorded != fingerprint:
+        legacy = _fingerprint(bundle, option_identity(options, legacy_quiet=True))
+        if recorded == legacy:
+            accepted = legacy
+    if _already_translated(bundle, manifest, stages, accepted):
         # Same source, same settings, the recorded output still in place:
         # running the translation again would buy the same book twice. A
         # rerun after a failed export, or to rebuild the EPUB, lands here.
         print(TRANSLATION_REUSED.format(path=bundle.bilingual_markdown))
         return bundle.bilingual_markdown
-    resume, switch = _resume_decision(bundle, manifest, stages, fingerprint, identity)
+    resume, switch = _resume_decision(bundle, manifest, stages, accepted, identity)
 
     tag = language_tag(options)
     sample = bool(options.test)
@@ -692,7 +704,11 @@ def _canonical(value):
 
 
 def _without_endpoint(identity):
-    return [entry for entry in identity if entry[0] not in ENDPOINT_FIELDS]
+    return [
+        entry
+        for entry in identity
+        if entry[0] not in ENDPOINT_FIELDS and entry[0] != "quiet"
+    ]
 
 
 def _endpoint(identity):
