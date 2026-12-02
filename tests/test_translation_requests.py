@@ -482,6 +482,11 @@ def test_parallel_run_wakes_a_waiting_sibling(
     if not interrupt:
         capture = capsys.readouterr()
         assert capture.out.count("refused [red]") == 1
+        if route == "bundle":
+            assert any(
+                "Error:" in line and "refused [red]" in line
+                for line in capture.out.splitlines()
+            )
         assert "offline-secret" not in capture.out and "Traceback" not in capture.err
     assert sorted(sent) == sorted(words[:3])
     if route == "epub":
