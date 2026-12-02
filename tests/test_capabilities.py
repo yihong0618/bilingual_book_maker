@@ -545,3 +545,15 @@ class TestProbesCarryTheRunsExtraBody:
         probe_model_route(_route_client(create), "m")
 
         assert create.call_args.kwargs["extra_body"] is None
+
+
+def test_persistent_gateway_outage_settles_the_optional_probe(capsys):
+    create = Mock(side_effect=_api_error(InternalServerError, 503))
+    client = _client(create)
+    ledger = CapabilityLedger()
+    for _ in range(10):
+        assert not ledger.ensure_verdict(
+            "model", lambda model: probe_structured_output(client, model)
+        )
+    assert create.call_count == 4
+    assert "using delimiter method" in " ".join(capsys.readouterr().out.split())

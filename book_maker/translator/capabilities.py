@@ -128,6 +128,9 @@ PROBE_FATAL_ERRORS = (
 # records no verdict, uses the delimiter method for this one call, and probes
 # again on the next paragraph. The real request behind it hits the same outage
 # and gets tenacity's retries, which is where transient failures belong.
+MAX_GATEWAY_DEFERRALS = 3
+GATEWAY_STATUSES = (502, 503, 504)
+PROBE_REJECTED = "request rejected: {reason}"
 PROBE_TRANSIENT_ERRORS = (
     APIConnectionError,
     APITimeoutError,
@@ -274,13 +277,13 @@ def probe_structured_output(client, model, extra_body=None):
     except Exception as e:
         if refused_by_provider(e) and getattr(e, "status_code", None) not in (400, 422):
             raise
-        if getattr(e, "status_code", None) in (408, 409, 502, 503, 504):
+        if getattr(e, "status_code", None) in (408, 409, *GATEWAY_STATUSES):
             raise ProbeDeferred(str(e)) from e
         # Ambiguous (400 for an unknown param, 500 from a local server, ...):
         # not a usable endpoint for schemas either way, so degrade loudly.
         # redact: this request carries the client's --extra_headers, and a
         # refusal routinely quotes what it objected to.
-        return f"request rejected: {redact(e)}"
+        return PROBE_REJECTED.format(reason=redact(e))
 
     return grade_probe_response(completion)
 
@@ -404,6 +407,7 @@ class CapabilityLedger:
         # postponed by an outage (tracked only to keep the log to one line).
         self.failures = {}
         self.deferred = set()
+        self.gateway_deferrals = {}
         # Image support, a separate question: "verified" | "unsupported".
         # Its own dict and no streak — a schema demotion says nothing about
         # images, and an image refusal never touches `verdicts`.
@@ -427,7 +431,17 @@ class CapabilityLedger:
                     try:
                         self.record(model, probe(model))
                     except ProbeDeferred as e:
-                        self.defer(model, e)
+                        gateway = (
+                            getattr(e.__cause__, "status_code", None)
+                            in GATEWAY_STATUSES
+                        )
+                        count = self.gateway_deferrals.get(model, 0)
+                        if gateway and count >= MAX_GATEWAY_DEFERRALS:
+                            self.record(model, PROBE_REJECTED.format(reason=redact(e)))
+                        else:
+                            if gateway:
+                                self.gateway_deferrals[model] = count + 1
+                            self.defer(model, e)
             return self.verdicts.get(model, False)
 
     def ensure_vision(self, model, probe=None):
