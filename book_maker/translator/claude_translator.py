@@ -42,7 +42,10 @@ WRONG_WIRE = (
 )
 CUT_GROWING = "{detail}; asking again with a reply cap of {cap}."
 EXPLICIT_CUT = CUT_REPLY + " (cap from --extra_body)"
-REFUSED_REPLY = "The endpoint refused the request."
+REFUSED_REPLY = (
+    "The model declined this text (stop reason: refusal), so the run stops here. "
+    "Run again to try it once more, or continue with another model."
+)
 
 
 def reply_timeout(cap):
