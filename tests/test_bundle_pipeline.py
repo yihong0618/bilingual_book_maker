@@ -206,8 +206,10 @@ BROKEN = {
 def test_unsupported_or_broken_markdown_is_refused_at_import(tmp_path, pandoc, label):
     book = write_fixture(tmp_path / "src", BROKEN[label])
     bundle = Bundle(tmp_path / "bundle").create()
-    with pytest.raises(PipelineError):
+    with pytest.raises(PipelineError) as refused:
         import_markdown(bundle, book, pandoc=pandoc)
+    if label == "html image":
+        assert "HTML image at line 5" in refused.value.detail
     assert bundle.stage_status("import") == "failed"
     assert not bundle.bilingual_markdown.exists()
     assert not bundle.epub.exists()

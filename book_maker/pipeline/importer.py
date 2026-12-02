@@ -35,7 +35,7 @@ from .messages import (
 )
 from .pdf_common import PAGE_MARKER, heading_for_top, pdf_heading_title
 from .pdf_furniture import repetition_summary
-from .preflight import inspect, parse_markdown
+from .preflight import inspect, parse_markdown, place_problems
 
 STAGE = "import"
 
@@ -122,6 +122,7 @@ def import_markdown(
         # the tool's own text, and a rerun may replace it.
         bundle.update_manifest(source={"working_sha256": sha256_text(rewritten)})
         report = inspect(rewritten, root=bundle.root, pandoc=pandoc)
+        place_problems(rewritten, report, root=bundle.root, pandoc=pandoc)
         report.raise_if_problems(stage)
     except PipelineError:
         # The manifest is the only record a later stage reads; a refusal

@@ -82,7 +82,7 @@ class Problem:
     line: int = None
 
     def __str__(self):
-        return UNSUPPORTED_STRUCTURE.format(kind=self.kind, location=self.location)
+        return UNSUPPORTED_STRUCTURE.format(kind=self.kind, location=self.where)
 
     @property
     def where(self):
