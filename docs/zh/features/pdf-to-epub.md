@@ -152,6 +152,7 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 - **`Error: translate failed: The endpoint refused the request: …`** key 被拒、账户没有余额、端点不提供这个模型。运行立刻停止，已保存的部分会保留；排除原因后重跑即可继续。
 - **`Error: … Bilingual Markdown was edited; rebuild the EPUB from it with: python -m book_maker.pipeline export <name>_book, then copy <name>_book/book_bilingual.epub over <name>_bilingual.epub.`** 你手工编辑了 `book_bilingual.md`。这是允许的，但运行不会覆盖它。按这行信息说的做两步（信息里带有完整路径）：导出会根据你的修改在工作目录里重新生成成书，复制则把它放到 PDF 旁边；见[手工修补译文](#手工修补译文)。如果想重新翻译，删除 `book_bilingual.md`。
 - **`Error: export failed: The translation is complete and saved, but the EPUB cannot be built from it: missing link target '…' at line N of <name>_book/book_bilingual.md. Edit that line, then rebuild with: python -m book_maker.pipeline export <name>_book, then copy <name>_book/book_bilingual.epub over <name>_bilingual.epub.`** 某段译文写出了 EPUB 生成器会当作 Markdown 结构来读的内容：这里 `[PEAA] (…)` 回来时成了 `[PEAA](…)`，即指向一个不存在的文件的链接。每个问题一句；找不到行号时，给出的是检查自己的位置（`block N under heading "…"`）。不会重新翻译：改好 `book_bilingual.md` 的那一行，再按这行信息做两步；见[手工修补译文](#手工修补译文)。
+- **`Error: export failed: The translation is complete and saved, but the EPUB was not written: it would carry …, which is not one of the book's own files. …`** 生成的归档里有一个不属于这本书的文件：`book_bilingual.md` 里的原始 HTML 指向了书所在文件夹之外的文件。EPUB 没有发布。删掉那处引用，再运行这行信息给出的导出命令。
 - **`EPUB navigation is invalid: …`** 这些标题构不成可用的目录。在 `source.md` 里修正标题层级（一个 `#` 文档标题，然后是 `##`、`###`）后重跑。
 - **`Interrupted. Rerun the same command to resume.`** 按了 Ctrl+C。重跑即可；已完成的阶段不会重复。
 
