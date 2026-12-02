@@ -671,7 +671,13 @@ def test_extracted_repetition_is_reported_but_not_edited(
 
 @pytest.mark.parametrize(
     "suffix,title",
-    [(" (one.example, two.test)", "Novel"), (" (A Writer)", "Novel (A Writer)")],
+    [
+        (" (one.example, two.test)", "Novel"),
+        *[
+            (f" ({name})", f"Novel ({name})")
+            for name in ("A Writer", "H.G.Wells", "J.R.R.Tolkien", "Node.js", "ASP.NET")
+        ],
+    ],
 )
 def test_only_site_names_are_removed_from_a_new_pdf_title(
     tmp_path, bundle, pandoc, suffix, title

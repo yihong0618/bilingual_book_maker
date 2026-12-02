@@ -311,7 +311,7 @@ TOP_HEADING = re.compile(r"^#\s+\S")
 
 
 SITE_NAME = r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}"
-SITE_SUFFIX = re.compile(rf"\s*\(\s*{SITE_NAME}(?:\s*,\s*{SITE_NAME})*\s*\)\s*$", re.I)
+SITE_SUFFIX = re.compile(rf"\s*\(\s*{SITE_NAME}(?:\s*,\s*{SITE_NAME})+\s*\)\s*$", re.I)
 
 
 def pdf_heading_title(bundle, origin):
