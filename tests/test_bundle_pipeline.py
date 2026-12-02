@@ -1630,3 +1630,37 @@ def test_old_quiet_checkpoint_does_not_hide_another_change(
     assert harness.main(["translate", str(bundle.root), "--", *options]) == 1
     assert SETTINGS_CHANGED in capsys.readouterr().out
     assert len(FakeTranslator.instances) == 1
+
+
+@pytest.mark.parametrize(
+    "tag,attribute",
+    [
+        ("video", "src"),
+        ("audio", "src"),
+        ("source", "src"),
+        ("track", "src"),
+        ("embed", "src"),
+        ("object", "data"),
+        ("iframe", "src"),
+        ("video", "poster"),
+    ],
+)
+def test_raw_table_assets_stay_inside_the_bundle(
+    tmp_path, pandoc, fake_format, capsys, tag, attribute
+):
+    source = tmp_path / "book.md"
+    sentinel = tmp_path / "fixture.txt"
+    sentinel.write_bytes(b"outside fixture bytes")
+    source.write_text(
+        f'# Book\n\n<table><tr><td><{tag} {attribute}="{sentinel}" /></td></tr></table>'
+    )
+    bundle = Bundle(tmp_path / "bundle")
+    argv = ["run", str(source), "--output", str(bundle.root), "--", *OPTIONS]
+    assert harness.main(argv) == 1 and "HTML image" in capsys.readouterr().out
+    assert not FakeTranslator.instances and not bundle.epub.exists()
+    source.write_text("# Book\n\nOrdinary content.")
+    assert harness.main(argv) == 0
+    with zipfile.ZipFile(bundle.epub) as result:
+        assert all(
+            sentinel.read_bytes() not in result.read(name) for name in result.namelist()
+        )

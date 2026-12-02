@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -219,6 +220,45 @@ def _with_lines(text, pattern):
         yield match, last_line
 
 
+class _RawResources(HTMLParser):
+    """Check the local files named in markup Pandoc can carry through unchanged."""
+
+    def __init__(self, root, problem):
+        super().__init__()
+        self.root = root
+        self.problem = problem
+
+    def handle_starttag(self, tag, attrs):
+        for name, value in attrs:
+            if not value:
+                continue
+            if (
+                name in ("src", "poster")
+                or (tag == "object" and name == "data")
+                or (name in ("href", "xlink:href") and tag not in ("a", "area"))
+            ):
+                self.check(value)
+            elif name == "srcset":
+                for candidate in value.split(","):
+                    if candidate.strip():
+                        self.check(candidate.split()[0])
+
+    def check(self, value):
+        if value.startswith("#"):
+            return
+        url = urlparse(value.strip())
+        try:
+            if url.scheme not in ("", "file") or url.netloc:
+                raise ValueError
+            path = contained_path(self.root, unquote(url.path))
+            if path.is_file():
+                return
+        except (OSError, PipelineError, ValueError):
+            pass
+        line = self.getpos()[0]
+        self.problem("HTML image", f"line {line}", line)
+
+
 class _Walker:
     def __init__(self, report, root, *, for_translation=False):
         self.report = report
@@ -255,6 +295,9 @@ class _Walker:
                 f"control character U+{ord(match.group()):04X}", f"line {line}", line
             )
         text = blank_out_code(text)
+        resources = _RawResources(self.root, self.problem)
+        resources.feed(text)
+        resources.close()
         for match, line in _with_lines(text, REFERENCE_IMAGE):
             self.problem("reference-style image", f"line {line}", line)
         for match, line in _with_lines(text, HTML_IMAGE):
