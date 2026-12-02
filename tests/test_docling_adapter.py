@@ -33,7 +33,7 @@ from pipeline_helpers import (  # noqa: E402
 )
 
 from book_maker.pipeline import docling_parser, pdf_common, stages  # noqa: E402
-from book_maker.pipeline.bundle import EXTRACTION_JOB, Bundle  # noqa: E402
+from book_maker.pipeline.bundle import DOCLING_PROVENANCE, Bundle  # noqa: E402
 from book_maker.pipeline.epub_export import export_epub  # noqa: E402
 from book_maker.pipeline.errors import PipelineError  # noqa: E402
 from book_maker.pipeline.messages import (  # noqa: E402
@@ -363,7 +363,7 @@ def test_a_conversion_produces_the_same_bundle_contract(bundle, pdf, pandoc, dev
     assert extraction["page_range"] == "1-2"
     # Nothing was bought: the local parser has no provider charge.
     assert extraction["cost_cents"] is None
-    job = json.loads(bundle.work_file(EXTRACTION_JOB).read_text(encoding="utf-8"))
+    job = json.loads(bundle.work_file(DOCLING_PROVENANCE).read_text(encoding="utf-8"))
     assert job["parser"] == "docling"
     assert job["device"] == "mps"
 
@@ -860,7 +860,7 @@ def test_a_page_with_no_text_layer_is_read_by_the_models_and_recorded(
     assert extraction["pages_without_text_layer"] == [2]
     assert extraction["pages_read_by_ocr"] == [2]
     assert extraction["ocr"] is True
-    job = json.loads(bundle.work_file(EXTRACTION_JOB).read_text(encoding="utf-8"))
+    job = json.loads(bundle.work_file(DOCLING_PROVENANCE).read_text(encoding="utf-8"))
     assert job["ocr"] is True
 
 
@@ -945,7 +945,7 @@ def test_named_languages_reach_the_parser_and_the_manifest(
     manifest = bundle.read_manifest()
     assert manifest["extraction"]["ocr_lang"] == ["zh", "en"]
     assert not [n for n in manifest["limitations"] if n.startswith("OCR engine:")]
-    job = json.loads(bundle.work_file(EXTRACTION_JOB).read_text(encoding="utf-8"))
+    job = json.loads(bundle.work_file(DOCLING_PROVENANCE).read_text(encoding="utf-8"))
     assert job["ocr_lang"] == ["zh", "en"]
 
 
@@ -2235,7 +2235,7 @@ def test_the_raw_document_is_named_in_the_manifest(tmp_path, pdf, pandoc, device
     extraction = bundle.read_manifest()["extraction"]
     assert extraction["raw_document"] == ".work/extraction/docling.json"
     assert (bundle.root / extraction["raw_document"]).is_file()
-    job = json.loads(bundle.work_file(EXTRACTION_JOB).read_text(encoding="utf-8"))
+    job = json.loads(bundle.work_file(DOCLING_PROVENANCE).read_text(encoding="utf-8"))
     assert job["raw_document"] == ".work/extraction/docling.json"
 
 
@@ -2276,7 +2276,7 @@ def test_the_engine_docling_chose_is_named_and_recorded(
     assert extraction["ocr_engine_requested"] == "auto"
     assert extraction["ocr_mode"] == "default"
     assert extraction["table_mode"] == "accurate"
-    job = json.loads(bundle.work_file(EXTRACTION_JOB).read_text(encoding="utf-8"))
+    job = json.loads(bundle.work_file(DOCLING_PROVENANCE).read_text(encoding="utf-8"))
     assert job["ocr_engine"] == "rapidocr"
     assert job["ocr_engine_requested"] == "auto"
 

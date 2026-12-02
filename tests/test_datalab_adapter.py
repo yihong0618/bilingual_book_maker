@@ -160,8 +160,12 @@ def test_conversion_writes_the_bundle_and_records_what_was_charged(bundle, pdf, 
 
 
 def test_a_polling_timeout_keeps_the_job_and_resumes_without_a_second_post(
-    bundle, pdf, pandoc
+    bundle, pdf, pandoc, monkeypatch
 ):
+    from pipeline_helpers import write_pdf
+    from book_maker.pipeline import docling_parser, pdf_common
+
+    write_pdf(pdf)
     session = FakeSession(post=[accepted()])
     with pytest.raises(PipelineError) as timed_out:
         extract(bundle, pdf, session, pandoc, wait_timeout=0)
@@ -172,6 +176,23 @@ def test_a_polling_timeout_keeps_the_job_and_resumes_without_a_second_post(
     job = json.loads(bundle.work_file(EXTRACTION_JOB).read_text(encoding="utf-8"))
     assert job["check_url"] == CHECK_URL
     assert job["request_id"] == "job-abc123"
+
+    handle = bundle.work_file(EXTRACTION_JOB)
+    before = handle.read_bytes()
+    monkeypatch.setattr(docling_parser, "resolve_device", lambda _: ("cpu", "cpu"))
+    monkeypatch.setattr(
+        docling_parser,
+        "text_layer_report",
+        lambda *args: pdf_common.TextLayerReport([], 1, []),
+    )
+    docling_parser.extract_pdf(
+        bundle,
+        pdf,
+        pandoc=pandoc,
+        convert=lambda *args, **kwargs: "# Local chapter\n\nLocal prose.",
+    )
+    assert handle.read_bytes() == before
+    assert bundle.read_manifest()["extraction"]["provider"] == "docling"
 
     # A second run polls the handle it already has.
     session._get = [

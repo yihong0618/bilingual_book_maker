@@ -80,7 +80,7 @@ def test_the_image_base_is_identity():
 def test_private_image_addresses_do_not_escape_and_still_distinguish_bundles(
     tmp_path, capsys
 ):
-    from book_maker.pipeline.bundle import EXTRACTION_JOB, sha256_file
+    from book_maker.pipeline.bundle import DOCLING_PROVENANCE, sha256_file
 
     public = "https://image.example:8443/v1"
     private = "https://user-sentinel:pass-sentinel@image.example:8443/v1?query-sentinel"
@@ -110,7 +110,7 @@ def test_private_image_addresses_do_not_escape_and_still_distinguish_bundles(
     )
     to_epub._print_image_usage(image)
     for text in (
-        bundle.work_file(EXTRACTION_JOB).read_text(),
+        bundle.work_file(DOCLING_PROVENANCE).read_text(),
         bundle.manifest_path.read_text(),
         capsys.readouterr().out,
     ):

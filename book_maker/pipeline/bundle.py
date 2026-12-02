@@ -39,6 +39,7 @@ WORK_DIR = ".work"
 TRANSLATE_STATE = "translate.state.json"
 TRANSLATE_RESULT = "translate.result.json"
 TRANSLATE_TEMP = "translate.partial.txt"
+DOCLING_PROVENANCE = "docling.provenance.json"
 EXTRACTION_JOB = "extraction.job.json"
 SUBMIT_UNKNOWN = "extraction.submit-unknown.json"
 

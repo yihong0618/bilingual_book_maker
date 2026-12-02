@@ -29,7 +29,7 @@ from pathlib import Path
 from book_maker.redaction import public_address
 
 from .bundle import (
-    EXTRACTION_JOB,
+    DOCLING_PROVENANCE,
     one_based_pages,
     parse_ocr_lang,
     parse_pages,
@@ -1487,7 +1487,7 @@ def _write_provenance(
     }
     version = _installed_version()
     bundle.work.mkdir(parents=True, exist_ok=True)
-    bundle.work_file(EXTRACTION_JOB).write_text(
+    bundle.work_file(DOCLING_PROVENANCE).write_text(
         json.dumps(
             {
                 "parser": PARSER,
