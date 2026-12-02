@@ -582,3 +582,16 @@ def test_a_full_claude_id_sends_only_the_claude_key(tmp_path, monkeypatch):
     assert client.call_args.kwargs["api_key"] == "chosen-key"
     assert send.call_count == 1
     assert "Translated." in (tmp_path / "book_bilingual.txt").read_text()
+
+
+@pytest.mark.parametrize(
+    ("model", "base", "key"),
+    [
+        ("claude-sonnet-4-6", [], "C"),
+        ("claude-sonnet-4-6", ["--api_base", "https://gw.example/v1"], "C"),
+        ("gpt-5", [], "O"),
+    ],
+)
+def test_old_key_flags_follow_the_named_family(model, base, key):
+    argv = rewrite("--model", model, *base, "--openai_key", "O", "--claude_key", "C")
+    assert argv[argv.index("--key") + 1] == key

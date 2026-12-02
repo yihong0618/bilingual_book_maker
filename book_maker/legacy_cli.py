@@ -319,13 +319,18 @@ def translate_legacy_argv(argv):
         if not route and not _value_of(rest, "--provider"):
             # These aliases supply a model, not a wire format. An explicit
             # base or model list may change which format will actually run.
-            route = infer_api_format(
-                _value_of(rest, "--api_base"),
-                (
-                    _value_of(rest, "--model_list") or model or passthrough_model or ""
-                ).split(",")[0],
-                default="openai" if model_alias else None,
-            )
+            name = (
+                _value_of(rest, "--model_list") or model or passthrough_model or ""
+            ).split(",")[0]
+            if passthrough_model and name.lower().startswith(("claude-", "gpt-")):
+                # The old key flags named the model family, not the gateway's wire.
+                route = infer_api_format(None, name)
+            else:
+                route = infer_api_format(
+                    _value_of(rest, "--api_base"),
+                    name,
+                    default="openai" if model_alias else None,
+                )
         effective_model = _value_of(rest, "--model_list") or passthrough_model or ""
         # This model selects a gateway regardless of the requested format.
         if effective_model.strip().lower() == "orcarouter":
