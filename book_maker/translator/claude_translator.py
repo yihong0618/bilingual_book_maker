@@ -34,13 +34,23 @@ WRONG_WIRE = (
     "{address} does not answer the anthropic shape at /v1/messages ({reason}). "
     "If it is an OpenAI-compatible endpoint, pass --api_format openai."
 )
+EXPLICIT_CUT = CUT_REPLY + " (cap from --extra_body)"
 REFUSED_REPLY = "The endpoint refused the request."
 
 
-def reply_budget(source):
-    return min(
-        REPLY_TOKEN_CEILING, 2 * estimate_tokens(source) + REASONING_ALLOWANCE_TOKENS
-    )
+def thinking_floor(extra_body):
+    thinking = (extra_body or {}).get("thinking")
+    budget = thinking.get("budget_tokens") if isinstance(thinking, dict) else None
+    return budget + 1 if type(budget) is int and budget > 0 else 1
+
+
+def batch_budget(extra_body):
+    return max(BATCH_REPLY_TOKENS, thinking_floor(extra_body))
+
+
+def reply_budget(source, extra_body=None):
+    estimated = 2 * estimate_tokens(source) + REASONING_ALLOWANCE_TOKENS
+    return max(thinking_floor(extra_body), min(REPLY_TOKEN_CEILING, estimated))
 
 
 # The window this route falls back to when the CLI hands it a limit of 0.
@@ -652,16 +662,16 @@ class Claude(Base):
         model = params["model"]
         explicit_cap = (self.extra_body or {}).get("max_tokens")
         override_cap = type(explicit_cap) is int and explicit_cap > 0
-        cap = (
-            min(explicit_cap, REPLY_TOKEN_CEILING)
-            if override_cap
-            else reply_budget(source)
-        )
+        cap = explicit_cap if override_cap else reply_budget(source, self.extra_body)
 
         def send(extra_body):
             if queue is not None:
                 stored = queue.request(
-                    dict(params, max_tokens=BATCH_REPLY_TOKENS, extra_body=extra_body)
+                    dict(
+                        params,
+                        max_tokens=batch_budget(extra_body),
+                        extra_body=extra_body,
+                    )
                 )
                 if stored is not None:
                     return stored, True
@@ -689,11 +699,13 @@ class Claude(Base):
                         _reply_text(reply)
                     break
                 output = getattr(getattr(reply, "usage", None), "output_tokens", "?")
-                detail = CUT_REPLY.format(cap=cap, output=output)
+                detail = (EXPLICIT_CUT if override_cap else CUT_REPLY).format(
+                    cap=cap, output=output
+                )
                 if grouped:
                     raise BatchMismatch(detail)
                 queue = None
-                if cap >= REPLY_TOKEN_CEILING:
+                if override_cap or cap >= REPLY_TOKEN_CEILING:
                     with attempt:
                         raise ValueError(detail)
                     break
@@ -723,7 +735,9 @@ class Claude(Base):
         # store already holds. A grouped request's source is the joined
         # segments, which split back into exactly the segments sent.
         if self.batch_queue is not None and self.batch_queue.stand_in:
-            self.batch_queue.collect(dict(params, max_tokens=BATCH_REPLY_TOKENS))
+            self.batch_queue.collect(
+                dict(params, max_tokens=batch_budget(params["extra_body"]))
+            )
             return text
 
         # `--no-thinking` is negotiated here, request by request, live or

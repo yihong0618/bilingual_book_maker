@@ -586,3 +586,39 @@ def test_gateway_text_is_usable_without_end_turn(tmp_path, reason, batched):
     loader.make_bilingual_book()
     assert all(f"ZH<{paragraph}>" in output(tmp_path) for paragraph in PARAGRAPHS)
     assert bool(fake.live) != batched
+
+
+@pytest.mark.parametrize("cap", [32, 10000])
+def test_explicit_cap_remains_in_force_after_a_cut(tmp_path, monkeypatch, caplog, cap):
+    from book_maker.translator import claude_translator as route
+    from book_maker.request_retry import request_attempts
+
+    fake = FakeAnthropic()
+    loader = make_loader(tmp_path, fake, text="A short paragraph.")
+    loader.translate_model.batch_queue = None
+    loader.translate_model.extra_body = {"max_tokens": cap}
+    waits = []
+    monkeypatch.setattr(
+        route, "request_attempts", lambda: request_attempts().copy(sleep=waits.append)
+    )
+    fake.answer = lambda params: message(
+        "partial" if len(fake.live) == 1 else "complete",
+        stop_reason="max_tokens" if len(fake.live) == 1 else "end_turn",
+    )
+    loader.make_bilingual_book()
+    assert [p["max_tokens"] for p in fake.live] == [cap, cap]
+    assert waits == [1] and "cap from --extra_body" in caplog.text
+    assert "complete" in output(tmp_path) and "partial" not in output(tmp_path)
+
+
+@pytest.mark.parametrize("batched", [True, False])
+def test_derived_cap_exceeds_an_explicit_thinking_budget(tmp_path, fake, batched):
+    loader = make_loader(tmp_path, fake)
+    loader.translate_model.extra_body = {
+        "thinking": {"type": "enabled", "budget_tokens": 9000}
+    }
+    if not batched:
+        loader.translate_model.batch_queue = None
+    loader.make_bilingual_book()
+    requests = [r["params"] for r in fake.created[0]] if batched else fake.live
+    assert requests and all(r["max_tokens"] > 9000 for r in requests)
