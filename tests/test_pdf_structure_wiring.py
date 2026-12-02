@@ -939,3 +939,49 @@ def test_a_timed_out_or_refused_question_is_lost_not_the_run(error):
     schema = {"schema": {"properties": {"1": {"enum": ["text", "abstain"]}}}}
     with pytest.raises(decisions.AskFailed):
         structure.ask("prompt", schema, b"png")
+
+
+def test_refused_image_probe_stops_before_conversion(
+    real_pdf, device, monkeypatch, capsys
+):
+    import httpx
+    from test_translation_requests import reply
+
+    pandoc_or_skip()
+    images = []
+
+    def send(_client, request, **kwargs):
+        prompt = json.loads(request.content)["messages"][-1]["content"]
+        if isinstance(prompt, list):
+            images.append(prompt)
+            return httpx.Response(
+                402,
+                request=request,
+                json={"error": {"message": "declined offline-secret"}},
+            )
+        assert not images, "another request after the image probe was refused"
+        response = reply("ok")
+        response.request = request
+        return response
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    with pytest.raises(SystemExit) as caught:
+        cli.main(
+            [
+                "--book_name",
+                str(real_pdf),
+                "--to-epub",
+                "--pdf-parser",
+                "docling",
+                "--api_format",
+                "openai",
+                "--img-model",
+                "vision",
+                "--key",
+                "offline-secret",
+            ]
+        )
+    output = capsys.readouterr().out
+    assert caught.value.code == 1 and len(images) == 1
+    assert "declined" in output and "offline-secret" not in output
+    assert not real_pdf.with_name("paper_bilingual.epub").exists()

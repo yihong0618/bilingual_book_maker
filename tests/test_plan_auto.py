@@ -669,6 +669,7 @@ def test_command_can_still_fall_back_from_a_fresh_automatic_plan(tmp_path):
     [
         ["--api_format", "groq", "--model", "fixture"],
         ["--plan-classify", "model"],
+        ["--plan-classify", "all"],
         ["--provider", "fixture"],
     ],
 )

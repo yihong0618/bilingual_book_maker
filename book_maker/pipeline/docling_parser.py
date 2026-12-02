@@ -27,6 +27,7 @@ from collections import deque
 from pathlib import Path
 
 from book_maker.redaction import public_address
+from book_maker.request_retry import refusal_message, refused_by_provider
 
 from .bundle import (
     DOCLING_PROVENANCE,
@@ -1013,6 +1014,8 @@ def extract_pdf(
             raise
         except Exception as err:
             bundle.set_stage(STAGE, "failed", parser=PARSER, device=resolved)
+            if refused_by_provider(err):
+                raise PipelineError(refusal_message(err), stage=STAGE) from None
             raise PipelineError(
                 STRUCTURE_FAILED.format(
                     model=structure.model, detail=f"{type(err).__name__}: {err}"

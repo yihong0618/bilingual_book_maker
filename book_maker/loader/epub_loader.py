@@ -1199,7 +1199,9 @@ class EPUBBookLoader(BaseBookLoader):
             return None
         try:
             return verdict()
-        except Exception:
+        except Exception as error:
+            if refused_by_provider(error):
+                raise
             # a probe that cannot answer is not a reason to stop; the real
             # request behind it reports its own failure
             return None
