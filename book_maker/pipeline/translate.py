@@ -30,6 +30,8 @@ import time
 from pathlib import Path
 
 from book_maker.loader.md_loader import MarkdownCheckpointRefused
+from book_maker.redaction import redact
+from book_maker.translator.claude_batch import state_path_beside
 
 from .bundle import TRANSLATE_RESULT, TRANSLATE_STATE, sha256_file, sha256_text
 from .errors import PipelineError
@@ -45,6 +47,7 @@ from .messages import (
     STAGE_COMPLETE,
     TRANSLATION_ENDPOINT_CHANGED,
     TRANSLATION_REUSED,
+    FINISHED_ENDPOINT_REUSED,
 )
 from .preflight import inspect
 from .reading_edition import reading_edition_loader_class
@@ -134,7 +137,7 @@ IGNORED_FIELDS = (
 # the key, a proxy, the headers (where a key may go; hashed as a secret), a
 # named provider and the endpoint it resolves to (`provider_endpoint_digest`
 # holds exactly that). They stay in the identity -- a finished bundle is not
-# reused on another model, which is another book -- but an interrupted one
+# repaid on another model, and an interrupted one
 # resumes when only these changed (lead 261130: a quota spent on one
 # endpoint, the rest of the book on another). Its saved batches are cut from
 # the source alone (the Markdown loader's batch size and character budget)
@@ -467,13 +470,40 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         legacy = _fingerprint(bundle, option_identity(options, legacy_quiet=True))
         if recorded == legacy:
             accepted = legacy
-    if _already_translated(bundle, manifest, stages, accepted):
-        # Same source, same settings, the recorded output still in place:
-        # running the translation again would buy the same book twice. A
-        # rerun after a failed export, or to rebuild the EPUB, lands here.
-        print(TRANSLATION_REUSED.format(path=bundle.bilingual_markdown))
+    finished = (stages.get(STAGE) or {}).get("status") == "completed"
+    switch = None
+    if recorded and accepted != recorded:
+        switch = _matching_endpoint_switch(bundle, manifest["translation"], identity)
+    if (
+        finished
+        and bundle.bilingual_markdown.is_file()
+        and (accepted == recorded or switch)
+    ):
+        # The edit guard verified the producer's output hash.
+        if switch:
+            previous = dict(switch[0])
+            producer = ", ".join(
+                str(previous[k]) for k in ENDPOINT_SHOWN if previous.get(k)
+            )
+            if not producer:
+                # Old sparse identities omit default routes. Use what the completed
+                # book actually recorded, never resolve old defaults against today.
+                try:
+                    completion = json.loads(
+                        bundle.work_file(TRANSLATE_RESULT).read_text(encoding="utf-8")
+                    )
+                    producer = completion.get("translator")
+                except (OSError, ValueError):
+                    pass
+            print(
+                FINISHED_ENDPOINT_REUSED.format(
+                    endpoint=redact(producer or ENDPOINT_DEFAULT)
+                )
+            )
+        else:
+            print(TRANSLATION_REUSED.format(path=bundle.bilingual_markdown))
         return bundle.bilingual_markdown
-    resume, switch = _resume_decision(bundle, manifest, stages, accepted, identity)
+    resume = _resume_decision(bundle, manifest, stages, accepted, switch)
 
     tag = language_tag(options)
     sample = bool(options.test)
@@ -484,7 +514,7 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         "options": identity,
         "sample": sample,
     }
-    if switch is not None:
+    if resume and switch is not None:
         replaced, changes = switch
         print(TRANSLATION_ENDPOINT_CHANGED.format(changes="; ".join(changes)))
         # Each endpoint a resume left behind, oldest first: the book's
@@ -500,7 +530,14 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         # Retire a clean finish's terminal checkpoint *before* attributing
         # any state to the new attempt. A kill before its first request
         # must not make the old translations look like progress on this run.
-        bundle.work_file(TRANSLATE_STATE).unlink(missing_ok=True)
+        state = bundle.work_file(TRANSLATE_STATE)
+        state.unlink(missing_ok=True)
+        batches = state_path_beside(state)
+        if finished and batches.is_file():
+            # A deliberate redo buys fresh requests; keep the old batch receipts.
+            batches.replace(
+                batches.with_suffix(f".finished-{sha256_file(batches)}.json")
+            )
     bundle.set_stage(
         STAGE, "running", sections={"translation": translation}, resumed=resume
     )
@@ -611,62 +648,21 @@ def _refuse_to_clobber_edits(bundle, manifest):
     raise BilingualEdited(bundle)
 
 
-def _already_translated(bundle, manifest, stages, fingerprint):
-    """Whether the bundle already holds this exact translation, finished.
-
-    Three things must agree: the stage completed, the recorded fingerprint
-    is this run's (source, options, formatter), and the bilingual file is
-    the one that run wrote (`_refuse_to_clobber_edits` has already refused
-    an edited one, so a hash match here means untouched). Deleting the
-    bilingual file is how a translation is redone on purpose.
-    """
-    if (stages.get(STAGE) or {}).get("status") != "completed":
-        return False
-    if (manifest.get("translation") or {}).get("fingerprint") != fingerprint:
-        return False
-    if not bundle.bilingual_markdown.is_file():
-        return False
-    recorded = ((manifest.get("outputs") or {}).get("bilingual_markdown") or {}).get(
-        "sha256"
-    )
-    return bool(recorded) and recorded == sha256_file(bundle.bilingual_markdown)
-
-
-def _resume_decision(bundle, manifest, stages, fingerprint, identity):
-    """Whether the saved batches still belong to this source and settings.
-
-    `(resume, switch)`: `switch` is `(replaced, changes)` when the saved
-    batches are resumed on another endpoint -- the recorded endpoint entries
-    and the `name: before -> after` lines naming what moved -- else None.
-
-    Another endpoint is accepted only when everything else is provably the
-    same: the recorded options, hashed with today's source, assets and
-    formatter, give the recorded fingerprint (so none of those moved and the
-    options are the ones that fingerprint was made of), they equal today's
-    options once the endpoint entries are left out of both -- compared as
-    the fingerprint serializes them -- and an endpoint entry did change.
-    Options missing or malformed in the manifest prove nothing and are
-    refused. A finished translation is not resumed on another endpoint: its
-    leftover state is not this book's progress, and a new model there is a
-    new book.
-
-    Before any of that, an unfinished bundle holding Message Batches refuses
-    every change by name: they were submitted under the recorded settings
-    and can be collected only with them. Checked apart from the Markdown
-    checkpoint, which a kill during the batch wait does not write.
-    """
+def _resume_decision(bundle, manifest, stages, fingerprint, switch):
+    """An unfinished checkpoint may change endpoint, but never other settings."""
     state = bundle.work_file(TRANSLATE_STATE)
     translation = manifest.get("translation") or {}
     recorded = translation.get("fingerprint")
     stage = stages.get(STAGE) or {}
     finished = stage.get("status") == "completed"
-    if finished and stage.get("resumed") is False:
+    if finished and (
+        stage.get("resumed") is False or switch or recorded == fingerprint
+    ):
         # No interrupted run's progress: if this book was reusable the
         # caller already returned it, otherwise begin a fresh translation.
-        return False, None
+        return False
     if recorded == fingerprint:
-        return state.is_file(), None
-    from book_maker.translator.claude_batch import state_path_beside
+        return state.is_file()
 
     batches = state_path_beside(state)
     if batches.is_file() and not finished:
@@ -675,22 +671,25 @@ def _resume_decision(bundle, manifest, stages, fingerprint, identity):
             stage=STAGE,
         )
     if not state.is_file():
-        return False, None
+        return False
+    if finished or not switch:
+        raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
+    return True
+
+
+def _matching_endpoint_switch(bundle, translation, identity):
     options = translation.get("options")
     if (
-        finished
-        or not isinstance(options, list)
+        not isinstance(options, list)
         or not all(isinstance(entry, list) and len(entry) == 2 for entry in options)
-        or _fingerprint(bundle, options) != recorded
         or _canonical(_without_endpoint(options))
         != _canonical(_without_endpoint(identity))
+        or _fingerprint(bundle, options) != translation.get("fingerprint")
     ):
-        raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
+        return None
     replaced = _endpoint(options)
     changes = _endpoint_changes(replaced, _endpoint(identity))
-    if not changes:
-        raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
-    return True, (replaced, changes)
+    return (replaced, changes) if changes else None
 
 
 def _canonical(value):

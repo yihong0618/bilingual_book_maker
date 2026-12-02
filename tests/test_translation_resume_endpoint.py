@@ -5,7 +5,7 @@ A quota spent on one endpoint, the rest of the book on another (lead
 window starts fresh on every resume, so an interrupted bundle resumes when
 only the endpoint -- format, model, address, key, proxy, headers, provider
 -- changed. Everything the model is asked must still match, a finished
-translation is still not reused on another model, and a credential is never
+translation is reused even on another model, and a credential is never
 shown. The real bundle, CLI, Markdown loader and Pandoc; only the two
 models are fixed, each answering in its own words so a book shows which one
 translated each block.
@@ -201,11 +201,15 @@ def test_a_second_interruption_keeps_the_history_and_repays_nothing(
     assert [dict(e["endpoint"])["model"] for e in history] == ["model-a", "model-b"]
 
 
-def test_a_mixed_book_is_reused_on_its_last_endpoint_and_not_on_another(
-    tmp_path, pandoc, formats, capsys
+@pytest.mark.parametrize("mixed", [False, True])
+def test_finished_endpoint_reuse_and_explicit_redo(
+    tmp_path, pandoc, formats, capsys, mixed, monkeypatch
 ):
+    from tools.pdf_to_book import main
+
     bundle = prepared(tmp_path, pandoc)
-    interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
+    if mixed:
+        interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
     translate_bundle(bundle, SECOND, pandoc=pandoc)
     finished = bundle.bilingual_markdown.read_text(encoding="utf-8")
     OtherTranslator.instances = []
@@ -216,12 +220,23 @@ def test_a_mixed_book_is_reused_on_its_last_endpoint_and_not_on_another(
     assert not translated(OtherTranslator)
     assert bundle.bilingual_markdown.read_text(encoding="utf-8") == finished
 
-    # Another model on the finished book is another book: never a resume of
-    # the leftover state into a third mixture.
-    with pytest.raises(PipelineError) as refused:
-        translate_bundle(bundle, THIRD, pandoc=pandoc)
-    assert refused.value.detail == SETTINGS_CHANGED
-    assert not translated(ThirdTranslator)
+    before = manifest_text(bundle)
+    with monkeypatch.context() as patch:
+
+        def no_key(*args, **kwargs):
+            pytest.fail("a finished book asked for a key")
+
+        patch.setattr("book_maker.endpoints.resolve_api_key", no_key)
+        assert main(["translate", str(bundle.root), "--", *THIRD]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "model-b" in out and "delete book_bilingual.md to translate again" in out
+    assert manifest_text(bundle) == before
+    assert not ThirdTranslator.instances
+    bundle.bilingual_markdown.unlink()
+    assert main(["translate", str(bundle.root), "--", *THIRD]) == 0
+    saved = json.loads(bundle.work_file(TRANSLATE_STATE).read_text())["results"]
+    assert len(translated(ThirdTranslator)) == sum(map(len, saved))
+    assert "三：" in bundle.bilingual_markdown.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
