@@ -606,9 +606,9 @@ def test_a_docling_extraction_before_it_leaves_nothing_behind(bundle, pdf, pando
 @pytest.mark.parametrize(
     "case,expected",
     [
-        ("page labels", "1 recurring page-edge labels"),
-        ("copy of heading", "1 page-edge copies of headings"),
-        ("repeated passage", "1 repeated-line pages or passages"),
+        ("page labels", "1 short lines that repeat"),
+        ("copy of heading", "1 copies of a heading"),
+        ("repeated passage", "1 places where one line repeats"),
         ("clean", None),
         ("verse table and subheadings", None),
     ],
@@ -655,7 +655,7 @@ def test_extracted_repetition_is_reported_but_not_edited(
     summaries = [
         line
         for line in bundle.read_manifest()["limitations"]
-        if "Possible page furniture" in line
+        if "The extraction may hold text" in line
     ]
     if expected:
         assert len(summaries) == 1 and expected in summaries[0]
@@ -667,6 +667,14 @@ def test_extracted_repetition_is_reported_but_not_edited(
         assert not summaries and "Headings: H1" not in output
     assert bundle.raw_source.read_text().strip() == markdown.strip()
     assert bundle.source.read_text().strip() == markdown.strip()
+    if expected:
+        bundle.add_limitations(["A note from another stage."])
+        session._get = [completed("# New title\n\nClean text.", images={})]
+        extract(bundle, pdf, session, pandoc)
+        remaining = bundle.read_manifest()["limitations"]
+        assert (
+            summaries[0] not in remaining and "A note from another stage." in remaining
+        )
 
 
 @pytest.mark.parametrize(

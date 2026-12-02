@@ -591,14 +591,13 @@ HELP_PUNCTUATION = (
 )
 HELP_DRY_RUN = "Count the marks that would change, and change nothing."
 
-OUTSIDE_ASSET = "{path} is outside the book’s folder. Its reference was kept as text."
+OUTSIDE_ASSET = "{path} is outside the book's folder, so it was not copied; the reference stays as text."
 PAGES_OUT_OF_ORDER = (
     "The page selection is out of order. List pages from first to last."
 )
 
 EXTRACTION_REPETITION = (
-    "Possible page furniture or repeated text: {labels} recurring page-edge labels, "
-    "{echoes} page-edge copies of headings, {runs} repeated-line pages or passages "
-    "({examples}). Headings: {headings}. Inspect source.md before translating; "
-    "nothing was removed."
+    "The extraction may hold text that is not the book's: {labels} short lines that repeat "
+    "beside page breaks, {echoes} copies of a heading beside a page break, {runs} places where one line repeats many "
+    "times ({examples}). Headings: {headings}. Read source.md before translating; nothing was removed."
 )

@@ -24,6 +24,7 @@ from .errors import PipelineError
 from .messages import (
     DATALAB_FIGURE_DESCRIPTIONS,
     OUTSIDE_ASSET,
+    PRESERVED_WITHOUT_TRANSLATION,
     SOURCE_BASELINE_UNKNOWN,
     SOURCE_EDITED,
     SOURCE_REASON_IMPORT,
@@ -130,8 +131,39 @@ def import_markdown(
 
     ast = parse_markdown(pandoc, rewritten)
     meta = _document_metadata(ast, report)
+    normalized = bool(notes)
+    notes = notes[1:] + report.preserved_lines()
+    if kind == "pdf":
+        summary = repetition_summary(ast["blocks"], report.headings)
+        if summary:
+            print(summary)
+            notes.append(summary)
+    manifest = bundle.read_manifest()
+    previous = manifest.get("source", {}).get("limitations")
+    existing = manifest.get("limitations", [])
+    if previous is None:
+        # Older imports recorded these sentences without listing their owner.
+        previous = [
+            line
+            for line in existing
+            if line == DATALAB_FIGURE_DESCRIPTIONS
+            or line.startswith(
+                (
+                    "Possible page furniture or repeated text:",
+                    PRESERVED_WITHOUT_TRANSLATION.partition("{")[0],
+                    TITLE_HEADING_ADDED.partition("{")[0],
+                )
+            )
+            or (
+                line.startswith("Page ")
+                and SELECTION_HEADING_ADDED.split("{page}")[1] in line
+            )
+        ]
+    retained = [line for line in existing if line not in previous]
     bundle.update_manifest(
+        limitations=list(dict.fromkeys(retained + notes)),
         source={
+            "limitations": notes,
             "origin": str(origin or source_file),
             "kind": kind,
             "imported_from": str(source_file),
@@ -145,16 +177,9 @@ def import_markdown(
             "author": meta.get("author"),
             "assets": bundle.asset_fingerprints(),
             "assets_copied": copied,
-            "normalized": "datalab" if notes else None,
-        }
+            "normalized": "datalab" if normalized else None,
+        },
     )
-    if kind == "pdf":
-        summary = repetition_summary(ast["blocks"], report.headings)
-        if summary:
-            print(summary)
-            bundle.add_limitations([summary])
-    bundle.add_limitations(notes[1:])
-    bundle.add_limitations(report.preserved_lines())
     bundle.set_stage(stage, "completed", images=len(set(report.images)))
     for line in report.preserved_lines():
         print(line)
