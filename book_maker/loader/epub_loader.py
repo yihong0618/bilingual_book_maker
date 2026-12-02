@@ -1569,14 +1569,14 @@ class EPUBBookLoader(BaseBookLoader):
                 self.enable_automatic_plan()
             if not self.plan_mode:
                 self._refuse_plan_resume(RESUME_NEEDS_PLAN)
-            conflict = self._plan_mode_conflict()
-            if conflict:
-                self._refuse_plan_resume(RESUME_PLAN_CONFLICT, flag=conflict)
             policy = mode_policy(self.plan_classify)
             plan, exists, ledger, overrides = self._saved_plan_input(policy)
             if policy.reads_saved_plan and not exists:
                 self._refuse_plan_resume(RESUME_MISSING_PLAN, plan=plan)
             self._check_saved_plan(ledger, overrides)
+            conflict = self._plan_mode_conflict()
+            if conflict:
+                self._refuse_plan_resume(RESUME_PLAN_CONFLICT, flag=conflict)
             mode = "plan"
         elif self._is_tag_mode_checkpoint():
             if self.plan_auto:

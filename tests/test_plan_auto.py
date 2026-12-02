@@ -547,7 +547,9 @@ def test_a_model_the_endpoint_refuses_is_one_line_not_a_traceback(tmp_path):
     "change",
     [
         "edited verdict",
+        "edited verdict and sentence",
         "missing plan",
+        "missing plan and sentence",
         "tag mode",
         "tag and sentence",
         "incompatible flag",
@@ -577,10 +579,10 @@ def test_cli_cannot_replace_saved_plan_work_with_tag_translations(
     edition = source.with_name(f"{source.stem}_bilingual.epub")
     original = edition.read_bytes()
     plan = source.with_name(f"{source.stem}_plan.json")
-    flags = []
-    if change == "missing plan":
+    flags = ["--sentence_mode"] if change.endswith(" and sentence") else []
+    if change.startswith("missing plan"):
         plan.unlink()
-    elif change == "edited verdict":
+    elif change.startswith("edited verdict"):
         data = json.loads(plan.read_text())
         data["signatures"][0]["action"] = "skip"
         plan.write_text(json.dumps(data))
@@ -634,7 +636,13 @@ def test_cli_cannot_replace_saved_plan_work_with_tag_translations(
         "tag mode": "plan settings of that run",
         "tag and sentence": "plan settings of that run",
         "incompatible flag": "does not work with --sentence_mode",
-    }[change] in out
+    }[
+        (
+            change.removesuffix(" and sentence")
+            if change.startswith(("edited", "missing"))
+            else change
+        )
+    ] in out
 
 
 @pytest.mark.parametrize(
