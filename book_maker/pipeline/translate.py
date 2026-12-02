@@ -697,8 +697,6 @@ def _resume_decision(bundle, manifest, stages, fingerprint, change):
     recorded = translation.get("fingerprint")
     stage = stages.get(STAGE) or {}
     finished = stage.get("status") == "completed"
-    if change and change.earlier_prompt and not finished:
-        raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
     if finished and (
         stage.get("resumed") is False or change or recorded == fingerprint
     ):
@@ -716,7 +714,7 @@ def _resume_decision(bundle, manifest, stages, fingerprint, change):
         )
     if not state.is_file():
         return False
-    if finished or not change:
+    if finished or not change or change.earlier_prompt:
         raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
     return True
 

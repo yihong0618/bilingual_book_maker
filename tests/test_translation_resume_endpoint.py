@@ -726,3 +726,42 @@ def test_provider_notices_print_once_per_bundle_run(
             output.count("using the shipped") == 1
             and output.count("its key variable is not read") == 1
         )
+
+
+@pytest.mark.parametrize("batches", [False, True])
+def test_earlier_prompt_without_checkpoint_starts_fresh_unless_batches_pending(
+    tmp_path, pandoc, formats, monkeypatch, capsys, batches
+):
+    from book_maker.pipeline.cli import main
+    from book_maker.translator.claude_batch import state_path_beside
+
+    bundle = prepared(tmp_path, pandoc)
+    with monkeypatch.context() as older:
+        older.setattr("book_maker.pipeline.translate.IDENTITY_VERSION", 1)
+        interrupted(bundle, FIRST, pandoc, ModelTranslator, after=1)
+    state = bundle.work_file(TRANSLATE_STATE)
+    state.unlink()
+    if batches:
+        state_path_beside(state).write_text("{}")
+    before = manifest_text(bundle)
+    count = len(translated(ModelTranslator))
+    capsys.readouterr()
+    assert main(["translate", str(bundle.root), "--", *FIRST]) == (1 if batches else 0)
+    if batches:
+        assert (
+            MESSAGE_BATCHES_PENDING.format(path=state_path_beside(state))
+            in capsys.readouterr().out
+        )
+        assert (
+            manifest_text(bundle) == before
+            and len(translated(ModelTranslator)) == count
+        )
+    else:
+        assert (
+            translated(ModelTranslator)[count : count + 1]
+            == translated(ModelTranslator)[:1]
+        )
+        assert (
+            dict(bundle.read_manifest()["translation"]["options"])["identity_version"]
+            == 2
+        )
