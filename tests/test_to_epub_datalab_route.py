@@ -90,7 +90,7 @@ def test_datalab_reaches_the_extract_stage_and_docling_is_never_loaded(
     monkeypatch.chdir(pdf.parent)
     to_epub.pdf_to_epub(
         pdf,
-        [*TRANSLATION, "--provider", "openai"],
+        ["--language", "zh-hans", "--provider", "openai"],
         pdf_parser="datalab",
         **stages(seen),
     )

@@ -179,7 +179,7 @@ def test_the_translate_stage_is_handed_both_flags(tmp_path, monkeypatch):
             "--to-epub",
             "--no-gpu",
             "--api_format",
-            "google",
+            "openai",
             "--language",
             "zh-hans",
             "--glossary",
@@ -197,7 +197,7 @@ def test_the_translate_stage_is_handed_both_flags(tmp_path, monkeypatch):
     assert handed == [
         [
             "--api_format",
-            "google",
+            "openai",
             "--language",
             "zh-hans",
             "--glossary",

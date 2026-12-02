@@ -77,11 +77,6 @@ FORBIDDEN_OPTIONS = {
         "--single_translate",
         "the bundle's deliverable is bilingual Markdown",
     ),
-    "batch_flag": ("--batch", "a batch-API run produces no book on this path"),
-    "batch_use_flag": (
-        "--batch-use",
-        "a batch-API run produces no book on this path",
-    ),
     "retranslate": ("--retranslate", "it edits an existing translated epub"),
     "plan_dry_run": ("--plan-dry-run", "it writes a plan instead of a book"),
 }

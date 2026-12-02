@@ -307,6 +307,10 @@ SESSION_UNSUPPORTED = (
     "--use_context session is not implemented for the {fmt} format; it would "
     "be accepted and ignored. Use bare --use_context for a re-sent window of paragraph pairs."
 )
+PLAIN_BOOK_BATCH = (
+    "--batch / --batch-use do not translate a {kind} book through the OpenAI Batch API. "
+    "Drop the flag to translate live."
+)
 BATCH_UNSUPPORTED = (
     "--batch / --batch-use are the OpenAI Batch API, which the {fmt} format "
     "does not have. Drop the flag, or translate through an OpenAI-shaped endpoint."
@@ -356,6 +360,13 @@ COMPAT_RULES = (
         lambda f: f.options.context_mode == "session"
         and not getattr(f.translate_model, "SUPPORTS_SESSION_CONTEXT", False),
         lambda f: SESSION_UNSUPPORTED.format(fmt=f.api_format),
+    ),
+    CompatRule(
+        "plain-book-batch",
+        "stop",
+        lambda f: f.book_type in ("txt", "srt", "md", "markdown")
+        and (f.options.batch_flag or f.options.batch_use_flag),
+        lambda f: PLAIN_BOOK_BATCH.format(kind=f.book_type),
     ),
     CompatRule(
         "batch-format",
