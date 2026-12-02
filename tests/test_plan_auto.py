@@ -621,7 +621,7 @@ def test_cli_cannot_replace_saved_plan_work_with_tag_translations(
     assert "plan mode skipped" not in out
     assert {
         "edited verdict": "different plan",
-        "missing plan": "is missing",
+        "missing plan": "If that run used --plan-classify all, resume with --plan-classify all",
         "tag mode": "plan settings of that run",
         "incompatible flag": "does not work with --sentence_mode",
     }[change] in out
