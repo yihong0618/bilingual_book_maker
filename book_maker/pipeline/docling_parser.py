@@ -737,18 +737,15 @@ def image_request(image_options, translation_options):
     """
     import argparse
 
-    from book_maker import cli
-    from book_maker.endpoints import resolve_image_endpoint, run_choice
+    from book_maker.endpoints import resolve_image_endpoint, resolve_run_endpoint
 
     options = argparse.Namespace(**vars(translation_options))
     try:
-        names, api_format, env_keys = cli.resolve_endpoint(options)
+        run = resolve_run_endpoint(options)
         provider = getattr(options, "provider_route", None)
-        run = run_choice(names[0] if names else "", options.api_base, None, api_format)
         if resolve_image_endpoint(image_options, run, provider, with_key=False) is None:
             return None
-        key = cli.resolve_api_key(api_format, options.key, options.api_base, env_keys)
-        run = run_choice(names[0] if names else "", options.api_base, key, api_format)
+        run = run.bind_run_key(options.key)
         choice = resolve_image_endpoint(image_options, run, provider)
     except SystemExit as err:
         raise PipelineError(str(err), stage=STAGE)

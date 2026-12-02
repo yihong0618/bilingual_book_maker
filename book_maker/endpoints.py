@@ -43,15 +43,25 @@ variables are read implicitly only at typesafe.ai (`JEV_API_KEY` /
 explicitly. A Cloudflare gateway's own token (`CF_AIG_TOKEN`) is read and
 sent only to gateway.ai.cloudflare.com.
 
-Nothing here builds a network client at import, and nothing imports the CLI
-at module level (the CLI imports this module).
+Resolution precedes client construction; keyless callers never bind a credential.
 """
 
 from dataclasses import dataclass, replace
 from os import environ as env
 from urllib.parse import urlparse
 
+from rich import print
+
+from book_maker.provider_loader import resolve_provider
 from book_maker.redaction import public_address
+from book_maker.translator import (
+    FORMAT_DEFAULT_BASES,
+    FORMAT_DICT,
+    LLM_FORMATS,
+    ROUTE_DICT,
+)
+from book_maker.translator.base_translator import PriceTable
+from book_maker.translator.orcarouter_translator import ORCAROUTER_API_BASE
 
 SOURCE_CLI = "cli"
 SOURCE_PROVIDER = "provider"
@@ -146,6 +156,36 @@ class EndpointChoice:
     source: str
     own_base: bool = False
 
+    models: tuple = ()
+    provider_keys: tuple = ()
+
+    @property
+    def named_route(self):
+        return ROUTE_DICT.get(self.model) if len(self.models) == 1 else None
+
+    @property
+    def translator_class(self):
+        return self.named_route or FORMAT_DICT.get(self.api_format)
+
+    def bind_run_key(self, explicit, legacy_keys=()):
+        key = resolve_api_key(
+            self.api_format, explicit, self.api_base, self.provider_keys + legacy_keys
+        )
+        return replace(self, key=key)
+
+    def identity_fields(self, explicit_key):
+        """The effective settings recorded in a bundle, never credential values."""
+        endpoint = {"api_format": self.api_format, "models": list(self.models)}
+        if (
+            self.api_format in LLM_FORMATS and self.api_format != "codex"
+        ) or self.api_format == "customapi":
+            endpoint["api_base"] = self.api_base
+        if self.api_format in FORMAT_ENV_KEYS and not explicit_key:
+            endpoint["key_variables"] = list(
+                self.provider_keys + _format_env_keys(self.api_format)
+            )
+        return endpoint
+
     def where(self):
         """The address to print: the base, or the format's own host."""
         return (
@@ -239,10 +279,321 @@ def jev_env_keys(api_base):
     return JEV_ENV_KEYS if _host_in(api_base, JEV_HOST_SUFFIX) else ()
 
 
-def _address(api_base, api_format):
-    from book_maker.cli import _entry_address
+# Where each format looks for a key when --key is absent. $BBM_API_KEY is the
+# one this project asks for; the rest are the variables people already have
+# exported for that vendor.
+FORMAT_ENV_KEYS = {
+    "openai": ("BBM_API_KEY", "OPENAI_API_KEY", "BBM_OPENAI_API_KEY"),
+    "anthropic": ("BBM_API_KEY", "ANTHROPIC_API_KEY", "BBM_CLAUDE_API_KEY"),
+    "gemini": ("BBM_API_KEY", "BBM_GOOGLE_GEMINI_KEY", "GEMINI_API_KEY"),
+    "qwen": ("BBM_API_KEY", "BBM_QWEN_API_KEY", "DASHSCOPE_API_KEY"),
+    "groq": ("BBM_API_KEY", "BBM_GROQ_API_KEY", "GROQ_API_KEY"),
+    "xai": ("BBM_API_KEY", "BBM_XAI_API_KEY", "XAI_API_KEY"),
+    "litellm": ("BBM_API_KEY", "BBM_LITELLM_API_KEY", "LITELLM_MASTER_KEY"),
+    "caiyun": ("BBM_API_KEY", "BBM_CAIYUN_API_KEY"),
+    "deepl": ("BBM_API_KEY", "BBM_DEEPL_API_KEY"),
+}
 
-    return _entry_address(api_base, api_format)
+# Formats that will not work at all without a credential. The others are
+# public endpoints (google, deeplfree, tencent) or carry their own address
+# instead of a key (customapi).
+FORMATS_REQUIRING_KEY = (
+    "openai",
+    "anthropic",
+    "gemini",
+    "qwen",
+    "groq",
+    "xai",
+    # a proxy on this machine authenticates nobody, and is_local_endpoint
+    # answers that before this list is consulted
+    "litellm",
+    "caiyun",
+    "deepl",
+)
+
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal")
+
+# LLM formats that can resolve a model on their own, so --model is optional.
+MODEL_OPTIONAL_FORMATS = ("codex",)
+
+# The model a format falls back to when the command names none. The anthropic
+# format asks for an id; the other three name what their own route used to
+# run by default, so `--api_format gemini` alone is a working command.
+DEFAULT_MODELS = {
+    "openai": "gpt-6-luna",
+    "gemini": "gemini-flash-latest",
+    "qwen": "qwen-mt-turbo",
+}
+
+# One id each endpoint actually serves, for the "--model is required"
+# message. Naming a model from the wrong vendor there sends the reader to
+# an id that endpoint will refuse.
+MODEL_EXAMPLES = {
+    "anthropic": "claude-sonnet-4-6",
+    "groq": "llama-3.3-70b-versatile",
+    "xai": "grok-4.3",
+    "litellm": "<the model_name in your proxy's config>",
+}
+
+
+def infer_api_format(api_base, model=""):
+    """Which wire format the endpoint speaks, guessed from host then model.
+
+    The host is the stronger signal: a gateway serves Claude models over the
+    OpenAI shape too. Only without an endpoint does the model id decide, and
+    there `claude` or `anthropic` in it means Anthropic. `--api_format`
+    overrides both.
+    """
+    name = (model or "").strip().lower()
+    if api_base:
+        host = (urlparse(api_base).hostname or "").lower()
+        official = host == "anthropic.com" or host.endswith(".anthropic.com")
+        return "anthropic" if official else "openai"
+    if "claude" in name or "anthropic" in name:
+        return "anthropic"
+    return "openai"
+
+
+# Endpoint paths people paste in along with the base. The SDKs build these
+# themselves, so a base carrying one produces /v1/chat/completions/chat/completions.
+_ENDPOINT_SUFFIXES = ("/chat/completions", "/messages", "/completions")
+
+
+def normalize_api_base(api_base, api_format):
+    """Trim a pasted request path off `--api_base`.
+
+    Copying the URL out of a provider's docs or a curl line is the common
+    way to get this flag, and those URLs end at the endpoint rather than the
+    base. Trailing slashes go too, so `.../v1/` and `.../v1` are one thing.
+
+    Only for the SDK-backed formats, which build the request path themselves.
+    `customapi` posts to this URL verbatim, so a path is the address, not
+    noise to strip.
+    """
+    if not api_base or api_format not in LLM_FORMATS:
+        return api_base
+    base = api_base.strip().rstrip("/")
+    for suffix in _ENDPOINT_SUFFIXES:
+        if base.lower().endswith(suffix):
+            base = base[: -len(suffix)].rstrip("/")
+            break
+    return base
+
+
+def is_local_endpoint(api_base):
+    if not api_base:
+        return False
+    return (urlparse(api_base).hostname or "").lower() in LOCAL_HOSTS
+
+
+def _format_env_keys(api_format):
+    return FORMAT_ENV_KEYS.get(api_format, ("BBM_API_KEY",))
+
+
+def resolve_api_key(api_format, explicit_key, api_base, extra_env_keys=()):
+    """The key to use, or a loud failure naming where one was looked for.
+
+    `extra_env_keys` carries the variables an old command line implies — a
+    translated `--model groq` still authenticates from BBM_GROQ_API_KEY.
+    They come first: they name the endpoint being called, so with both
+    OPENAI_API_KEY and BBM_GROQ_API_KEY exported, a groq command must not
+    hand the OpenAI key to Groq.
+    """
+    env_names = tuple(extra_env_keys) + _format_env_keys(api_format)
+    key = explicit_key or next((env[n] for n in env_names if env.get(n)), "")
+    if key:
+        return key
+
+    # A server on this machine is not authenticating anyone, but the OpenAI
+    # SDK refuses to construct without some string.
+    if is_local_endpoint(api_base):
+        return "local"
+
+    if api_format in FORMATS_REQUIRING_KEY:
+        raise SystemExit(
+            f"No API key for the {api_format} endpoint. Pass --key, or set "
+            f"one of: {', '.join(env_names)}."
+        )
+    return ""
+
+
+def _entry_address(api_base, api_format):
+    """The host a (base, format) pair actually calls, for comparing two of them.
+
+    An empty base means the format's own address — which for the vendor
+    formats is a real URL. `openai` and `anthropic` have none written down
+    here (their SDK holds the vendor host), so the format itself stands in:
+    two formats with no address are two different hosts, not one empty one,
+    and an openai entry asked for the anthropic format is calling Anthropic.
+    Trailing slashes are noise here: `.../v1` and `.../v1/` are one host.
+    """
+    base = (api_base or FORMAT_DEFAULT_BASES.get(api_format, "")).rstrip("/")
+    return base or f"the {api_format} endpoint's own host"
+
+
+def apply_provider(options):
+    """Fill in the endpoint flags `--provider` covers, and name its key variable.
+
+    Only what the command left out: a provider is a shorthand for flags, so
+    every flag actually typed outranks it. Returns the variables to consult
+    for the key, ahead of the format's conventional ones — the entry names
+    the endpoint being called, so its own variable is the right one.
+    """
+    if not options.provider:
+        return ()
+    try:
+        route = resolve_provider(options.provider)
+    except ValueError as err:
+        raise SystemExit(str(err))
+    # The entry's image and classify endpoints (`img_*`, `classify_*`) are
+    # read by `book_maker.endpoints`, after the run's own is settled.
+    options.provider_route = route
+    # The entry's key belongs to the entry's *address*, and travels only as
+    # far as that address does. Either flag can move it: --api_base says so
+    # outright, and --api_format moves an entry that has no base_url of its
+    # own, because then the format is what supplies the address. Asking for
+    # another wire format at the entry's own gateway moves nothing, and
+    # there the key is still the right one.
+    entry_address = _entry_address(route.api_base, route.api_format)
+    run_address = _entry_address(
+        options.api_base or route.api_base, options.api_format or route.api_format
+    )
+    entry_endpoint_kept = run_address == entry_address
+    options.api_format = options.api_format or route.api_format
+    if not entry_endpoint_kept:
+        if route.env_key in _format_env_keys(options.api_format):
+            warning = (
+                f"its entry-specific key selection does not apply. {route.env_key} "
+                f"is still read as a fallback for the {options.api_format} format."
+            )
+        else:
+            warning = "its key variable is not read for another endpoint."
+        print(
+            f"[bold yellow]Warning:[/bold yellow] provider "
+            f"{options.provider} names {public_address(entry_address)}, but this run calls "
+            f"{public_address(run_address)}; {warning}"
+        )
+    options.api_base = options.api_base or route.api_base
+    # Prices are the entry's to know and the meter's to apply; they ride
+    # on the options until the translator exists.
+    options.price_table = (
+        PriceTable(route.prices, route.currency) if route.prices else None
+    )
+    # The codex sidecar is not the entry's HTTP endpoint: it ignores the
+    # entry's base and key and resolves its own default model, so a provider's
+    # model list is not its to take. On that route a model comes only from an
+    # explicit --model/--model_list.
+    if (
+        route.models
+        and not options.model
+        and not options.model_list
+        and options.api_format != "codex"
+    ):
+        # One model belongs in --model; several rotate, first one first.
+        if len(route.models) == 1:
+            options.model = route.models[0]
+        else:
+            options.model_list = ",".join(route.models)
+    if not entry_endpoint_kept:
+        return ()
+    return (route.env_key,) if route.env_key else ()
+
+
+def named_models(options):
+    """The models the command names, in the order it named them."""
+    return [
+        name.strip()
+        for name in (
+            options.model_list.split(",")
+            if options.model_list
+            else [options.model or ""]
+        )
+        if name.strip()
+    ]
+
+
+def resolve_run_endpoint(options):
+    """Resolve a run without reading any key or constructing a translator.
+
+    `options.api_base` is left holding the address the run will use.
+
+    Order matters: `--provider` is shorthand for flags the command left out,
+    so it is applied only after everything the command itself said — a route
+    the model name selected included.
+    """
+    # A model may be named once, in either flag. Accepting both would leave
+    # two answers to "which model is this run using".
+    if options.model and options.model_list:
+        raise SystemExit(
+            "Name the model once: --model for a single model, --model_list "
+            "only to rotate across several."
+        )
+    model_names = named_models(options)
+
+    # A model name that selects a route says where the request goes, so a
+    # provider entry must not capture it. `--model orcarouter` is upstream's
+    # OrcaRouter route: its class carries the gateway's address and its
+    # smart-routing model, and the key comes from BBM_ORCAROUTER_API_KEY.
+    if len(model_names) == 1 and model_names[0].lower() in ROUTE_DICT:
+        options.api_base = normalize_api_base(
+            options.api_base or ORCAROUTER_API_BASE, "openai"
+        )
+        return _run_endpoint(
+            [model_names[0].lower()],
+            options.api_base,
+            "openai",
+            ("BBM_ORCAROUTER_API_KEY",),
+        )
+    # `--model codex` is rewritten to `--api_format codex` by the legacy shim;
+    # `--model_list` is not, so a bare `codex` here came from --model_list and
+    # names the route, not a model to rotate to. Say what to type instead of
+    # sending `codex` on as a model id the endpoint will refuse.
+    if (
+        options.model_list
+        and len(model_names) == 1
+        and model_names[0].lower() == "codex"
+    ):
+        raise SystemExit(
+            "--model_list codex names the codex route, not a model. Use "
+            "--api_format codex instead, and --model only to name a model on it."
+        )
+
+    provider_env_keys = apply_provider(options)
+    if not model_names:
+        # the entry names the models when the command named none
+        model_names = named_models(options)
+
+    api_format = options.api_format or infer_api_format(
+        options.api_base, model_names[0] if model_names else ""
+    )
+    # A format that stands for one vendor's endpoint carries its address, so
+    # the format alone is a complete route. Filled in here rather than left
+    # to the translator, so everything downstream — the local-endpoint check
+    # that skips the key, and the record the output file keeps — sees the
+    # address the run will actually call.
+    options.api_base = options.api_base or FORMAT_DEFAULT_BASES.get(api_format, "")
+    options.api_base = normalize_api_base(options.api_base, api_format)
+    if not model_names and api_format in DEFAULT_MODELS:
+        model_names = [DEFAULT_MODELS[api_format]]
+    return _run_endpoint(model_names, options.api_base, api_format, provider_env_keys)
+
+
+def _run_endpoint(models, base, api_format, provider_keys):
+    return EndpointChoice(
+        model=next(iter(models), ""),
+        api_base=base or "",
+        key=None,
+        api_format=api_format,
+        source=SOURCE_RUN,
+        models=tuple(models),
+        provider_keys=provider_keys,
+    )
+
+
+def resolve_endpoint(options):
+    """The legacy CLI tuple; resolution still fills in the options."""
+    choice = resolve_run_endpoint(options)
+    return list(choice.models), choice.api_format, choice.provider_keys
 
 
 def _same_address(base_a, format_a, base_b, format_b):
@@ -251,10 +602,11 @@ def _same_address(base_a, format_a, base_b, format_b):
     A written base is compared as the OpenAI shape normalises it (the
     `/chat/completions` tail is noise); an empty one stands for its
     format's own host."""
-    from book_maker.cli import normalize_api_base
 
     def where(base, api_format):
-        return _address(normalize_api_base(base, "openai") if base else "", api_format)
+        return _entry_address(
+            normalize_api_base(base, "openai") if base else "", api_format
+        )
 
     return where(base_a, format_a) == where(base_b, format_b)
 
@@ -267,8 +619,6 @@ def _bound_env_key(provider, model, sidecar_base, env_key):
     bound to an address, and a run's `--api_base` does not move it)."""
     if not env_key or provider is None:
         return None
-    from book_maker.cli import infer_api_format
-
     if sidecar_base:
         return env_key, sidecar_base, infer_api_format(sidecar_base, model)
     default = jev_default_base(model)
@@ -327,8 +677,6 @@ def _key(explicit, bound, choice, run, with_key, flag):
         choice.api_base, choice.api_format, run.api_base, run.api_format
     ):
         return run.key
-    from book_maker.cli import resolve_api_key
-
     try:
         return resolve_api_key(
             choice.api_format,
@@ -344,13 +692,6 @@ def _key(explicit, bound, choice, run, with_key, flag):
 
 def _choose(model, base, run, source, *, image):
     """The endpoint (format and base) for `model`, before the key."""
-    from book_maker.cli import (
-        FORMAT_DEFAULT_BASES,
-        LLM_FORMATS,
-        infer_api_format,
-        normalize_api_base,
-    )
-
     unsupported = IMG_ENDPOINT_UNSUPPORTED if image else CLASSIFY_ENDPOINT_UNSUPPORTED
     # An address of its own speaks the format it resolves to, jev included
     # (lead ruling 260923, Codex finding 2): a jev id at an Anthropic-shaped

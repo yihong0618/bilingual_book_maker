@@ -336,18 +336,6 @@ def prompt_variable_identity(environ=None):
     ]
 
 
-# The formats whose translator is handed `--api_base`: every LLM format
-# except the codex sidecar (it ignores an address and a key: it signs in on
-# its own), plus `customapi`, whose address is its whole configuration. The
-# fixed machine-translation engines call their own URL, so on those an
-# address is not part of what the run sends. Derived from the translator
-# table so a format added there is addressed here without a second list.
-def _addressed_formats():
-    from book_maker.translator import LLM_FORMATS
-
-    return tuple(name for name in LLM_FORMATS if name != "codex") + ("customapi",)
-
-
 def provider_endpoint_digest(options):
     """A digest of the endpoint `--provider` makes this run call.
 
@@ -381,23 +369,15 @@ def provider_endpoint_digest(options):
     refuse is refused in the CLI's words, as `compat_stops` does. Nothing is
     constructed and nothing authenticates: no translator, no key read.
     """
-    from book_maker.cli import FORMAT_ENV_KEYS, resolve_endpoint
+    from book_maker.endpoints import resolve_run_endpoint
 
     copy = argparse.Namespace(**vars(options))
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            models, api_format, provider_keys = resolve_endpoint(copy)
+            choice = resolve_run_endpoint(copy)
     except SystemExit as err:
         raise PipelineError(str(err), stage=STAGE)
-    endpoint = {"api_format": api_format, "models": list(models)}
-    if api_format in _addressed_formats():
-        endpoint["api_base"] = copy.api_base or ""
-    # The lookup order `cli.resolve_api_key` walks, on the formats that read
-    # a key from the environment by name.
-    if api_format in FORMAT_ENV_KEYS and not copy.key:
-        endpoint["key_variables"] = list(provider_keys) + list(
-            FORMAT_ENV_KEYS[api_format]
-        )
+    endpoint = choice.identity_fields(copy.key)
     return hashlib.sha256(
         json.dumps(endpoint, sort_keys=True).encode("utf-8")
     ).hexdigest()
