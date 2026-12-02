@@ -34,6 +34,7 @@ changed code sample or link destination is damage.
 """
 
 import re
+import unicodedata
 from collections import Counter
 from typing import NamedTuple
 
@@ -186,7 +187,8 @@ def markdown_lines(text):
 
 def code_fence_opening(content):
     """The fence (its backticks or tildes) a line opens, or None."""
-    content = content[QUOTE_PREFIX.match(content).end() :]
+    quote = QUOTE_PREFIX.match(content)
+    content = content[quote.end() :]
     marker = LIST_PREFIX.match(content)
     list_width = marker.end() if marker else 0
     content = content[list_width:]
@@ -196,15 +198,19 @@ def code_fence_opening(content):
     fence = opening.group(1)
     if fence[0] == "`" and "`" in content[opening.end() :]:
         return None  # a backtick fence's info string holds no backtick
-    return fence, list_width
+    return fence, list_width, quote.group().count(">")
 
 
 def closes_code_fence(fence, content):
     """Whether `content` closes the code block `fence` opened."""
-    fence, list_width = fence
-    content = content[QUOTE_PREFIX.match(content).end() :].expandtabs(4)
-    if list_width:
-        content = content[min(list_width, _indent(content)) :]
+    fence, list_width, depth = fence
+    quote = QUOTE_PREFIX.match(content)
+    if quote.group().count(">") != depth:
+        return False
+    content = content[quote.end() :].expandtabs(4)
+    if _indent(content) < list_width:
+        return False
+    content = content[list_width:]
     closing = re.match(r"^ {0,3}(`+|~+)[ \t]*$", content)
     return bool(
         closing
@@ -420,8 +426,16 @@ def _protect_links_and_urls(text, protected, paragraph):
         ):
             span = URL.match(text, i)
             if span:
-                _protect(protected, i, span.end())
-                i = span.end()
+                end = span.end()
+                for offset, char in enumerate(span.group()):
+                    if unicodedata.east_asian_width(char) in (
+                        "F",
+                        "W",
+                    ) and unicodedata.category(char).startswith("P"):
+                        end = i + offset
+                        break
+                _protect(protected, i, end)
+                i = end
             else:
                 i += 1
         else:

@@ -496,10 +496,15 @@ def test_render_and_repair_preserve_the_same_punctuation_spans(
         "https://example.test/資料,甲?文=乙:丙\n"
         '<span title="larger > 中文,值">內文</span>\n'
         f"> {marker}text\n> 甲,乙:丙\n> {marker}\n"
-        f"- {marker}text\n\t甲,乙:丙\n\t{marker}"
+        f"- {marker}text\n{marker}\n\t甲,乙:丙\n\t{marker}\n"
+        f"{marker}text\n> {marker}\n甲,乙:丙\n{marker}\n"
+        "请访问https://example.com，然后,我们"
     )
     translation = f"前文,好\n{protected}\n後文,好"
-    expected = translation.replace("文,好", "文，好")
+    expected = translation.replace("文,好", "文，好").replace("后,我", "后，我")
+    from book_maker.zh_punctuation import full_width
+
+    assert full_width(expected).text == expected
     monkeypatch.setitem(ANSWERS, source, translation)
     fmt = register_fake_format(monkeypatch, "zhfake", ChineseFake)
     book = write_fixture(tmp_path / "src", source + "\n")
