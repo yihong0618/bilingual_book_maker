@@ -123,13 +123,13 @@ def request_key(body):
 
 def usable_reply(stop_reason, has_text):
     """Only a finished answer containing text can stand in the book."""
-    return stop_reason == "end_turn" and bool(has_text)
+    return stop_reason not in ("max_tokens", "refusal") and bool(has_text)
 
 
 def usable(result):
     """Whether a stored result can stand in for a live reply.
 
-    Succeeded, finished on its own (`end_turn`) and carrying text. A reply
+    Succeeded and carrying text, without a truncation or refusal. A reply
     cut off at max_tokens, a refusal, an errored, expired or cancelled
     request is not a translation; the replay sends that request live.
     """

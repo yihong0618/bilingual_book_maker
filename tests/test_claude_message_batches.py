@@ -569,3 +569,20 @@ def test_repeatable_batch_read_waits_then_stops_without_resubmitting(
     assert len(fake.created) == 1 and not fake.live
     assert calls == ["msgbatch_1"] * 2 and waits == [1]
     assert not (tmp_path / "book_bilingual.md").exists()
+
+
+@pytest.mark.parametrize("batched", [True, False])
+@pytest.mark.parametrize("reason", [None, "stop_sequence"])
+def test_gateway_text_is_usable_without_end_turn(tmp_path, reason, batched):
+    fake = FakeAnthropic(
+        lambda params: message(
+            translate_content(params["messages"][-1]["content"]), stop_reason=reason
+        )
+    )
+    loader = make_loader(tmp_path, fake)
+    if not batched:
+        loader.translate_model.batch_queue = None
+        loader.batch_api = False
+    loader.make_bilingual_book()
+    assert all(f"ZH<{paragraph}>" in output(tmp_path) for paragraph in PARAGRAPHS)
+    assert bool(fake.live) != batched

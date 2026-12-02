@@ -35,7 +35,6 @@ WRONG_WIRE = (
     "If it is an OpenAI-compatible endpoint, pass --api_format openai."
 )
 REFUSED_REPLY = "The endpoint refused the request."
-UNFINISHED_REPLY = "The endpoint stopped without finishing the reply ({reason})."
 
 
 def reply_budget(source):
@@ -684,10 +683,10 @@ class Claude(Base):
                 if reason == "refusal":
                     raise RequestRefused(REFUSED_REPLY)
                 if reason != "max_tokens":
-                    if not text:
-                        return _reply_text(reply)
+                    if grouped:
+                        raise BatchMismatch()
                     with attempt:
-                        raise ValueError(UNFINISHED_REPLY.format(reason=reason))
+                        _reply_text(reply)
                     break
                 output = getattr(getattr(reply, "usage", None), "output_tokens", "?")
                 detail = CUT_REPLY.format(cap=cap, output=output)
