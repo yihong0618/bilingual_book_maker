@@ -265,6 +265,7 @@ and grades the endpoint `strict` / `shape` / `json` / unsupported. `strict`
 gets the full schema; `shape` still gets a JSON schema and `json` JSON object
 mode for a group of paragraphs, each with one yellow line that says so; an
 endpoint with none of these gets the delimiter method, also one yellow line.
-A gateway that answers the probe with 502, 503 or 504 is asked again at a
-later request, three times at most. This is capability discovery, not an
+An endpoint that meets the probe with a gateway error, a rate limit, a
+timeout or a dropped connection is asked again at a later request, three
+times at most in a run; after that it is graded as having no schema support. This is capability discovery, not an
 error; do not report it to the user as a failure.

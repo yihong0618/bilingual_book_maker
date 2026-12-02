@@ -333,6 +333,10 @@ Route-wide lines (schema verdicts, retries, codex, session) are in
 | `skipped characters: user-excluded=N, excluded-tag=M` | characters, not units, that the plan's `skip` rows and excluded tags keep out of the translation |
 | `N misaligned batches this run — … lower --max-batch-units or --accumulated_num` | the model keeps miscounting large batches; follow the hint on the next run |
 | `… N invented (⟦…⟧) — reconciled` | the model typed a marker token where none belongs; the run scrubbed it. Informational, worth a read-back look only if it repeats |
+| `The progress file … was written in plan mode; this run continues in plan mode.` (or `tag mode`) | **not a failure.** A resumed run keeps the mode its progress file was written in |
+| `The progress file … was written in plan mode, and no plan file is at …` | the plan file is gone. If that run used `--plan-classify all`, resume with `--plan-classify all`; otherwise put `<book>_plan.json` back. Delete the progress file only if the user accepts paying again |
+| `The progress file … was written in plan mode, which does not work with …` | a flag of this command contradicts plan mode; remove the flag the line names and resume |
+| `The progress file … was written in plan mode. Resume with the plan settings of that run …` | this command does not select the plan that run used; rerun with that run's `--plan-classify` value and its plan file |
 | fingerprint refusal on `--resume` | book file or plan changed since the cache was written; delete the cache only if that was intentional. A checkpoint refusal naming language/prompt/model means the resume flags differ from the original run's: rerun with the original flags, or delete the checkpoint |
 | `undecided signature(s)` on plan load | null actions remain: answer every open question, then rerun |
 | `invalid action` on plan load | typo in a hand-edited `action`: fix the JSON, rerun |

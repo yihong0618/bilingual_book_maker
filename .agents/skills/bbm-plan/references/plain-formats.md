@@ -39,8 +39,7 @@ What does not apply, so do not pass it:
   parse as SRT; the run warns. Check this when linting the user's prompt.
 
 A run can be tried on the first few lines with `--test --test_num 8`. The
-full run then starts from the beginning: a finished test leaves nothing to
-resume. `--resume` is for a run that stopped (a refusal, Ctrl-C, a crash):
+full run is then started without `--resume`, from the beginning. `--resume` is for a run that stopped (a refusal, Ctrl-C, a crash):
 TXT, SRT and the legacy PDF route save what was translated, and the same
 command with `--resume` added continues it. The saved progress belongs to
 that file, batch size, language and prompt; another model or key may finish
