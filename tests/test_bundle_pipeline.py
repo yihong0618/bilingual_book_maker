@@ -1042,6 +1042,9 @@ def test_an_html_image_inside_a_code_fence_is_not_mistaken_for_one(
     text = (
         "# Manual\n\nHow to embed a picture:\n\n"
         '```html\n<img src="logo.png" alt="logo" />\n```\n\n'
+        'Inline examples: `<link rel="stylesheet" href="style.css">`, '
+        '`<script src="app.js"></script>` and `<!--`.\n\n'
+        '    <img src="example.png">\n\n'
         "That is the whole trick.\n"
     )
     bundle = prepared(tmp_path, pandoc, text)

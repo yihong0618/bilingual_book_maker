@@ -13,10 +13,10 @@ Two questions, both answered before anything is paid for or published:
   have made one; its refusal names the line to edit (`place_problems`).
 
 Pandoc's own reader decides what the document *is*; this module only walks
-the tree it returns. Three forms are checked on the raw text instead, because
+the tree it returns. Two forms are checked on the raw text instead, because
 Pandoc's answer for them is indistinguishable from ordinary prose or from a
 supported form: reference-style images, which the Markdown loader would hand
-to the model as text, HTML images, which carry no Pandoc target, and C0
+to the model as text, and C0
 control characters, which XML forbids in the EPUB.
 """
 
@@ -223,12 +223,15 @@ def _with_lines(text, pattern):
 class _RawResources(HTMLParser):
     """Check the local files named in markup Pandoc can carry through unchanged."""
 
-    def __init__(self, root, problem):
+    def __init__(self, root):
         super().__init__()
         self.root = root
-        self.problem = problem
+        self.unsupported = False
 
     def handle_starttag(self, tag, attrs):
+        if tag == "img":
+            self.unsupported = True
+            return
         for name, value in attrs:
             if not value:
                 continue
@@ -255,8 +258,7 @@ class _RawResources(HTMLParser):
                 return
         except (OSError, PipelineError, ValueError):
             pass
-        line = self.getpos()[0]
-        self.problem("HTML image", f"line {line}", line)
+        self.unsupported = True
 
 
 class _Walker:
@@ -268,6 +270,7 @@ class _Walker:
         self.block_index = 0
         self.depth = 0
         self.seen_ids = set()
+        self.rejected_html = set()
         self.pending_anchors = []
         # The line the counted block being walked starts on, and its entry
         # in the lines `place_problems` found; None when not known.
@@ -295,13 +298,25 @@ class _Walker:
                 f"control character U+{ord(match.group()):04X}", f"line {line}", line
             )
         text = blank_out_code(text)
-        resources = _RawResources(self.root, self.problem)
-        resources.feed(text)
-        resources.close()
         for match, line in _with_lines(text, REFERENCE_IMAGE):
             self.problem("reference-style image", f"line {line}", line)
-        for match, line in _with_lines(text, HTML_IMAGE):
-            self.problem("HTML image", f"line {line}", line)
+
+    def inspect_html(self, node):
+        # Even opaque table cells and figure captions can carry raw fragments.
+        if isinstance(node, list):
+            for child in node:
+                self.inspect_html(child)
+        elif isinstance(node, dict):
+            content = node.get("c")
+            if node.get("t") in ("RawInline", "RawBlock") and content[0] == "html":
+                fragment = _RawResources(self.root)
+                fragment.feed(content[1])
+                fragment.close()
+                if fragment.unsupported:
+                    self.rejected_html.add(id(node))
+                    self.problem("HTML image")
+            else:
+                self.inspect_html(content)
 
     # -- blocks -------------------------------------------------------
     def blocks(self, blocks, top=True, lines=None):
@@ -314,6 +329,7 @@ class _Walker:
         # `depth` is how deeply nested this list is; only the outermost one
         # holds the headings the Markdown loader also treats as headings.
         self.depth += 0 if top else 1
+        root = self.block_index == 0 and top
         outer = self.block_line, self.node
         try:
             for index, block in enumerate(blocks):
@@ -323,6 +339,8 @@ class _Walker:
                     self.block_line = self.node.line if self.node else None
                 else:
                     self.node = None
+                if root:
+                    self.inspect_html(block)
                 self.block(block)
         finally:
             self.depth -= 0 if top else 1
@@ -356,6 +374,8 @@ class _Walker:
             self.preserve("code blocks")
             return
         if kind == "RawBlock":
+            if id(block) in self.rejected_html:
+                return
             fmt, raw = content[0], content[1]
             if HTML_COMMENT.match(raw or ""):
                 return
@@ -431,6 +451,8 @@ class _Walker:
             self.blocks(content, top=False)
             return
         if kind == "RawInline":
+            if id(inline) in self.rejected_html:
+                return
             fmt, raw = content[0], content[1]
             if HTML_COMMENT.match(raw or "") or ALLOWED_INLINE_HTML.match(raw or ""):
                 return
