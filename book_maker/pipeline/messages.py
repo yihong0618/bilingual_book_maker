@@ -596,6 +596,11 @@ PAGES_OUT_OF_ORDER = (
     "The page selection is out of order. List pages from first to last."
 )
 
+EXTRACTION_UNVERIFIED = (
+    "Extraction reading order, headings and diacritics are not verified "
+    "by this pipeline; inspect source.md before translating."
+)
+
 EXTRACTION_REPETITION = (
     "The extraction may hold text that is not the book's: {labels} short lines that repeat "
     "beside page breaks, {echoes} copies of a heading beside a page break, {runs} places where one line repeats many "

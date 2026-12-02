@@ -39,6 +39,7 @@ from . import pdf_figures, pdf_formula, pdf_headings, pdf_render
 from .errors import PipelineError
 from .importer import guard_source_replacement, import_markdown
 from .messages import (
+    EXTRACTION_UNVERIFIED,
     CONTROL_CHARACTERS_REMOVED,
     FORMULA_IMAGES,
     BACKEND_FAILED,
@@ -1310,10 +1311,7 @@ def extract_pdf(
         structure=structure_summary,
         image=structure,
     )
-    limitations = [
-        "Extraction reading order, headings and diacritics are not verified "
-        "by this pipeline; inspect source.md before translating."
-    ]
+    limitations = [EXTRACTION_UNVERIFIED]
     if silent:
         from .messages import OCR_EMPTY_PAGES
 

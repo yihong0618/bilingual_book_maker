@@ -43,6 +43,7 @@ from .errors import PipelineError
 from .importer import guard_source_replacement, import_markdown
 from .messages import (
     DATALAB_KEY_MISSING,
+    EXTRACTION_UNVERIFIED,
     DATALAB_POLL_ORIGIN,
     SOURCE_REASON_EXTRACT,
     SUBMISSION_UNKNOWN,
@@ -479,6 +480,9 @@ def _write_extraction(bundle, pdf, payload, job, pandoc, page_range, reason):
     written = _write_images(images, staging)
     _verify_links(markdown, staging)
 
+    bundle.drop_limitations(
+        (bundle.read_manifest().get("extraction") or {}).get("limitations") or []
+    )
     report = import_markdown(
         bundle,
         md_path,
@@ -500,6 +504,7 @@ def _write_extraction(bundle, pdf, payload, job, pandoc, page_range, reason):
     bundle.update_manifest(
         extraction={
             "provider": PARSER,
+            "limitations": [EXTRACTION_UNVERIFIED],
             "request": job.get("request"),
             "request_id": job.get("request_id"),
             "page_range": page_range,
@@ -514,12 +519,7 @@ def _write_extraction(bundle, pdf, payload, job, pandoc, page_range, reason):
             "cost_cents": (payload.get("cost_breakdown") or {}).get("final_cost_cents"),
         }
     )
-    bundle.add_limitations(
-        [
-            "Extraction reading order, headings and diacritics are not verified "
-            "by this pipeline; inspect source.md before translating."
-        ]
-    )
+    bundle.add_limitations([EXTRACTION_UNVERIFIED])
     return report
 
 

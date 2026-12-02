@@ -23,6 +23,7 @@ from .datalab_markdown import is_datalab, normalize
 from .errors import PipelineError
 from .messages import (
     DATALAB_FIGURE_DESCRIPTIONS,
+    EXTRACTION_REPETITION,
     OUTSIDE_ASSET,
     PRESERVED_WITHOUT_TRANSLATION,
     SOURCE_BASELINE_UNKNOWN,
@@ -150,6 +151,7 @@ def import_markdown(
             or line.startswith(
                 (
                     "Possible page furniture or repeated text:",
+                    EXTRACTION_REPETITION.partition("{")[0],
                     PRESERVED_WITHOUT_TRANSLATION.partition("{")[0],
                     TITLE_HEADING_ADDED.partition("{")[0],
                 )

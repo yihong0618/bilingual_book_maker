@@ -593,7 +593,14 @@ def test_a_docling_extraction_before_it_leaves_nothing_behind(bundle, pdf, pando
     staging = bundle.work_file("extraction")
     staging.mkdir(parents=True)
     (staging / "figures.json").write_text("[]", encoding="utf-8")
-    bundle.update_manifest(extraction={"provider": "docling", "ocr": True})
+    bundle.update_manifest(
+        extraction={
+            "provider": "docling",
+            "ocr": True,
+            "limitations": ["Old OCR note."],
+        },
+        limitations=["Old OCR note.", "Keep this."],
+    )
 
     session = FakeSession(post=[accepted()], get=[completed()])
     extract(bundle, pdf, session, pandoc)
@@ -601,6 +608,9 @@ def test_a_docling_extraction_before_it_leaves_nothing_behind(bundle, pdf, pando
     extraction = bundle.read_manifest()["extraction"]
     assert extraction["provider"] == "datalab"
     assert "ocr" not in extraction
+    assert "Old OCR note." not in bundle.read_manifest()["limitations"]
+    assert "Keep this." in bundle.read_manifest()["limitations"]
+    assert extraction["limitations"]
 
 
 @pytest.mark.parametrize(
@@ -713,3 +723,27 @@ def test_only_site_names_are_removed_from_a_new_pdf_title(
         session._get = [result]
         extract(bundle, pdf, session, pandoc)
         assert bundle.source.read_text() == before
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_clean_extraction_retires_normalization_and_preservation_notes(
+    bundle, pdf, pandoc, legacy
+):
+    from book_maker.pipeline.messages import DATALAB_FIGURE_DESCRIPTIONS
+
+    original = "{0}------------------------------------------------\n\nBody.\n\n```\nexample\n```".replace(
+        "\\`", "`"
+    )
+    session = FakeSession(post=[accepted()], get=[completed(original, images={})])
+    extract(bundle, pdf, session, pandoc)
+    manifest = bundle.read_manifest()
+    previous = manifest["source"]["limitations"]
+    assert DATALAB_FIGURE_DESCRIPTIONS in previous and any(
+        "code blocks" in s for s in previous
+    )
+    if legacy:
+        del manifest["source"]["limitations"]
+        bundle.write_manifest(manifest)
+    session._get = [completed("# Fresh\n\nText.", images={})]
+    extract(bundle, pdf, session, pandoc)
+    assert set(previous).isdisjoint(bundle.read_manifest()["limitations"])
