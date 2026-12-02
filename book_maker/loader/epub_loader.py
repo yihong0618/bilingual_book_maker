@@ -268,13 +268,14 @@ def _print_whole_line(markup):
     get_console().print(markup, soft_wrap=True)
 
 
-RESUME_NEEDS_PLAN = (
-    "The progress file {path} was written in plan mode. Resume with the original "
-    "plan settings, or delete the progress file to start over."
-)
+RESUME_MODE = "The progress file {path} was written in {mode} mode; this run continues in {mode} mode."
+RESUME_MISSING_PLAN = "The progress file {path} was written in plan mode, and its plan file {plan} is missing. Put the plan file back, or delete the progress file to start over."
+RESUME_PLAN_CONFLICT = "The progress file {path} was written in plan mode, which does not work with {flag}. Remove {flag} to resume, or delete the progress file to start over."
+RESUME_NEEDS_PLAN = "The progress file {path} was written in plan mode. Resume with the plan settings of that run (the same --plan-classify value and its plan file), or delete the progress file to start over."
 RESUME_CHANGED_PLAN = (
     "[bold red]The resume cache {path} was written under a different plan "
-    "(edited plan JSON, changed book file, or changed --exclude-translate-tags / file filters). "
+    "(edited plan JSON, changed book file, changed --exclude-translate-tags / file filters, "
+    "or progress saved by an older version for a book that already carried this tool's credit). "
     "Its slots no longer line up with the current unit list; delete it to "
     "start over, or restore the previous settings.[/bold red]"
 )
@@ -427,6 +428,7 @@ class EPUBBookLoader(BaseBookLoader):
         # same, for the derived grouping budget — see _narrate_plan_budget
         self._plan_budget_narrated = False
         self._plan_fingerprint = None
+        self._resume_mode_selected = False
         self._resume_plan_fingerprint = None
         # What the loaded checkpoint's translations were produced by — see
         # `_run_fingerprint`. None means a checkpoint written before runs
@@ -1482,8 +1484,6 @@ class EPUBBookLoader(BaseBookLoader):
         that stops an explicitly requested plan is re-raised untouched.
         """
         can_fall_back = self.plan_auto and self._resume_plan_fingerprint is None
-        if self._is_tag_mode_checkpoint() and not can_fall_back:
-            self._refuse_tag_checkpoint_in_plan()
         conflict = self._plan_mode_conflict()
         if conflict:
             if can_fall_back:
@@ -1499,13 +1499,6 @@ class EPUBBookLoader(BaseBookLoader):
                 "note: --allow_navigable_strings is redundant in plan mode "
                 "(every text node is already accounted for); ignoring it"
             )
-        # The plan would refuse this cache anyway (see _prepare_translation_plan),
-        # but only after the classifier has been paid for and a plan JSON
-        # written. Under auto the answer is already known here: the cache is
-        # the run the user is resuming, so finish it the way it started.
-        if self.plan_auto and self._is_tag_mode_checkpoint():
-            self._skip_plan_mode("resuming a tag-mode run")
-            return False
         try:
             self._prepare_translation_plan()
         except (SystemExit, Exception) as err:
@@ -1552,29 +1545,45 @@ class EPUBBookLoader(BaseBookLoader):
         )
         raise SystemExit(1)
 
-    def select_checkpoint_mode(self, automatic):
-        """Settle automatic mode from saved work, before the endpoint is asked."""
-        if self._resume_plan_fingerprint is not None:
-            if automatic:
-                self.plan_mode = self.plan_auto = True
-                self.plan_fallback_tags = self.translate_tags
-                self.translate_tags = "auto"
-                self.plan_classify = "model"
-            self._require_plan_mode()
-            policy = mode_policy(self.plan_classify)
-            _, _, ledger, overrides = self._saved_plan_input(policy)
-            self._check_saved_plan(ledger, overrides)
-            return True
-        if self._is_tag_mode_checkpoint():
-            if self.plan_mode:
-                self._refuse_tag_checkpoint_in_plan()
-            return True
-        return False
+    def enable_automatic_plan(self):
+        self.plan_fallback_tags = self.translate_tags
+        self.plan_mode = self.plan_auto = True
+        self.translate_tags = "auto"
+        self.plan_classify = "model"
 
-    def _require_plan_mode(self):
-        if self._resume_plan_fingerprint is not None and not self._plan_mode:
-            print(RESUME_NEEDS_PLAN.format(path=self.bin_path))
-            raise SystemExit(1)
+    def select_checkpoint_mode(self, automatic):
+        """Settle the saved mode before either a CLI probe or a loader request."""
+        if self._resume_mode_selected:
+            return True
+        if self._resume_plan_fingerprint is not None:
+            if automatic and not self.plan_mode:
+                self.enable_automatic_plan()
+            conflict = self._plan_mode_conflict()
+            if conflict:
+                self._refuse_plan_resume(RESUME_PLAN_CONFLICT, flag=conflict)
+            if not self.plan_mode:
+                self._refuse_plan_resume(RESUME_NEEDS_PLAN)
+            policy = mode_policy(self.plan_classify)
+            plan, exists, ledger, overrides = self._saved_plan_input(policy)
+            if policy.reads_saved_plan and not exists:
+                self._refuse_plan_resume(RESUME_MISSING_PLAN, plan=plan)
+            self._check_saved_plan(ledger, overrides)
+            mode = "plan"
+        elif self._is_tag_mode_checkpoint():
+            if self.plan_auto:
+                self._give_up_plan()
+            elif self.plan_mode:
+                self._refuse_tag_checkpoint_in_plan()
+            mode = "tag"
+        else:
+            return False
+        _print_whole_line(escape(RESUME_MODE.format(path=self.bin_path, mode=mode)))
+        self._resume_mode_selected = True
+        return True
+
+    def _refuse_plan_resume(self, sentence, **fields):
+        _print_whole_line(escape(sentence.format(path=self.bin_path, **fields)))
+        raise SystemExit(1)
 
     def _check_saved_plan(self, ledger, overrides):
         if self._resume_plan_fingerprint is None:
@@ -1582,7 +1591,7 @@ class EPUBBookLoader(BaseBookLoader):
         if self._resume_plan_fingerprint != self._fingerprint_plan(overrides):
             self._refuse_changed_plan()
         if self.plan_classify != "all" and (ledger is None or ledger.undecided_keys()):
-            self._refuse_changed_plan()
+            self._refuse_plan_resume(RESUME_NEEDS_PLAN)
 
     def _saved_plan_input(self, policy):
         plan_path = f"{os.path.splitext(self.epub_name)[0]}_plan.json"
@@ -3937,7 +3946,7 @@ class EPUBBookLoader(BaseBookLoader):
         # Before the plan is built and before anything is translated: a
         # checkpoint written into another language (or under another prompt,
         # or by another model) is not this run's to continue.
-        self._require_plan_mode()
+        self.select_checkpoint_mode(self.plan_auto)
         self._check_resume_run_fingerprint()
         # And after it, never before: the fingerprint is what says this
         # checkpoint is this run's to continue, so a handoff left beside the

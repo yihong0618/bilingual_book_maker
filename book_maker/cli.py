@@ -2082,11 +2082,7 @@ def main(argv=None, *, markdown_loader_class=None):
         else:
             print(f"plan mode: off ({reason})")
     if enter_plan:
-        e.plan_mode = True
-        e.plan_auto = True
-        e.plan_fallback_tags = options.translate_tags
-        e.translate_tags = "auto"
-        e.plan_classify = "model"
+        e.enable_automatic_plan()
     if (
         separate
         and book_type == "epub"

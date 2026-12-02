@@ -310,7 +310,7 @@ def test_auto_resuming_a_tag_mode_cache_never_pays_for_a_plan(tmp_path, capsys):
     loader.make_bilingual_book()
     out = " ".join(capsys.readouterr().out.split())
 
-    assert "plan mode skipped (resuming a tag-mode run)" in out
+    assert "this run continues in tag mode" in out
     assert ClassifyingModel.asked == 0
     assert not (src.parent / (src.stem + "_plan.json")).exists()
     assert not loader.plan_mode
@@ -543,7 +543,9 @@ def test_a_model_the_endpoint_refuses_is_one_line_not_a_traceback(tmp_path):
     assert not plan.exists()
 
 
-@pytest.mark.parametrize("change", ["edited verdict", "missing plan", "tag mode"])
+@pytest.mark.parametrize(
+    "change", ["edited verdict", "missing plan", "tag mode", "incompatible flag"]
+)
 def test_cli_cannot_replace_saved_plan_work_with_tag_translations(
     tmp_path, monkeypatch, capsys, change
 ):
@@ -575,6 +577,8 @@ def test_cli_cannot_replace_saved_plan_work_with_tag_translations(
         data = json.loads(plan.read_text())
         data["signatures"][0]["action"] = "skip"
         plan.write_text(json.dumps(data))
+    elif change == "incompatible flag":
+        flags = ["--sentence_mode"]
     else:
         flags = ["--plan-classify", "none"]
 
@@ -613,4 +617,38 @@ def test_cli_cannot_replace_saved_plan_work_with_tag_translations(
     assert not calls
     assert checkpoint.read_bytes() == progress
     assert edition.read_bytes() == original
-    assert "plan mode skipped" not in capsys.readouterr().out
+    out = " ".join(capsys.readouterr().out.split())
+    assert "plan mode skipped" not in out
+    assert {
+        "edited verdict": "different plan",
+        "missing plan": "is missing",
+        "tag mode": "plan settings of that run",
+        "incompatible flag": "does not work with --sentence_mode",
+    }[change] in out
+
+
+@pytest.mark.parametrize(
+    "mode,first_flags", [("plan", []), ("tag", ["--plan-classify", "none"])]
+)
+def test_command_resumes_in_saved_mode(tmp_path, mode, first_flags):
+    flags = ["--test", "--test_num", "2", "--only_filelist", "index_split_004.html"]
+    first, _ = _cli(tmp_path, *flags, *first_flags, BBM_FAKE_PROBE="strict")
+    assert first.returncode == 0, first.stdout + first.stderr
+    resumed, _ = _cli(tmp_path, *flags, "--resume", BBM_FAKE_PROBE="strict")
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert resumed.stdout.count(f"this run continues in {mode} mode") == 1
+    assert (tmp_path / (BOOK.stem + "_bilingual.epub")).is_file()
+
+
+def test_command_can_still_fall_back_from_a_fresh_automatic_plan(tmp_path):
+    proc, plan = _cli(
+        tmp_path,
+        "--sentence_mode",
+        "--test",
+        "--test_num",
+        "1",
+        BBM_FAKE_PROBE="strict",
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "plan mode skipped" in proc.stdout and not plan.exists()
+    assert (tmp_path / (BOOK.stem + "_bilingual.epub")).is_file()
