@@ -125,3 +125,32 @@ def test_resume_without_any_progress_starts_the_book(
     main(["--book_name", str(book), "--api_format", fmt, "--resume"])
     assert FakeTranslator.instances[-1].translated
     assert NO_PROGRESS.format(book=book) in capsys.readouterr().out
+
+
+def test_resolved_prompt_change_refuses_the_saved_prefix(tmp_path, monkeypatch):
+    class PromptAware(FakeTranslator):
+        def __init__(self, *args, source_lang, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.source_lang = source_lang
+
+        def resolved_prompt_parts(self):
+            return {"user": "Translate {text}", "system": "Source: " + self.source_lang}
+
+    book = tmp_path / "book.txt"
+    write_source(book, "Some prose.")
+    fmt = register_fake_format(monkeypatch, cls=PromptAware)
+    argv = [
+        "--book_name",
+        str(book),
+        "--api_format",
+        fmt,
+        "--prompt",
+        "Translate {text}",
+    ]
+    main(argv + ["--source_lang", "en"])
+    path = tmp_path / ".book.txt.temp.bin"
+    before = path.read_bytes()
+    with pytest.raises(SystemExit) as refused:
+        main(argv + ["--source_lang", "fr", "--resume"])
+    assert refused.value.code == 1 and not PromptAware.instances[-1].translated
+    assert path.read_bytes() == before
