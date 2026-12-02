@@ -21,9 +21,14 @@ from .epub_nav import validate_navigation
 from .errors import PipelineError
 from .messages import (
     BILINGUAL_EPUB_SAVED,
-    BILINGUAL_UNSUPPORTED,
-    BILINGUAL_UNSUPPORTED_EXPORT,
+    EXPORT_COMMAND,
+    EXPORT_COPY,
+    EXPORT_REBUILD,
+    EXPORT_EDIT_LINE,
+    EXPORT_LOCATION,
+    EXPORT_SAVED,
 )
+from .pdf_figures import extracted_pdf, render_figures
 from .reading_edition import translation_end
 from .preflight import (
     MARKDOWN_FORMAT,
@@ -57,15 +62,29 @@ FETCH_FAILURES = (
 )
 
 
-def export_epub(bundle, *, pandoc=None, title=None, language=None, author=None):
+def export_epub(
+    bundle, *, pandoc=None, title=None, language=None, author=None, figure_policy=None
+):
     """Build `book_bilingual.epub` from `book_bilingual.md`. Returns its path."""
-    executable = find_pandoc(pandoc)
     source = bundle.bilingual_markdown
     if not source.is_file():
         raise PipelineError(
             f"no bilingual Markdown at {source}; translate the bundle first",
             stage=STAGE,
         )
+    try:
+        executable = find_pandoc(pandoc)
+        if figure_policy is not None:
+            render_figures(bundle, extracted_pdf(bundle), figure_policy)
+        return _build_epub(bundle, executable, title, language, author)
+    except SavedExportFailed:
+        raise
+    except (PipelineError, OSError, ValueError) as error:
+        raise SavedExportFailed(bundle, str(error)) from None
+
+
+def _build_epub(bundle, executable, title, language, author):
+    source = bundle.bilingual_markdown
     text = source.read_text(encoding="utf-8")
     if not text.strip():
         raise PipelineError(f"{source} is empty", stage=STAGE)
@@ -188,45 +207,35 @@ def export_epub(bundle, *, pandoc=None, title=None, language=None, author=None):
     return bundle.epub
 
 
-class BilingualUnsupported(PipelineError):
-    """The export check's refusal of a finished `book_bilingual.md`.
+class SavedExportFailed(PipelineError):
+    """A saved translation can be repaired and exported without a request."""
 
-    The translation is complete and kept: what stops the book is a structure
-    in the bilingual file, which a translation can make where its source had
-    none. One sentence per problem, in the check's order, naming the line of
-    `book_bilingual.md` to edit and the export that rebuilds the book from
-    it; nothing is repaired here. Raised as it is, from the staged harness,
-    it names the export alone; its own type so the `--to-epub` route can
-    name its copy beside the PDF too (`naming_copy`), as
-    `translate.BilingualEdited` does.
-    """
-
-    def __init__(self, bundle, problems):
+    def __init__(self, bundle, reason, advice=EXPORT_REBUILD):
         self.bundle = bundle
-        self.problems = list(problems)
-        super().__init__(self._sentences(BILINGUAL_UNSUPPORTED_EXPORT), stage=STAGE)
+        command = EXPORT_COMMAND.format(bundle=shlex.quote(str(bundle.root)))
+        super().__init__(EXPORT_SAVED + reason + advice + command, stage=STAGE)
 
     def naming_copy(self, copy):
-        """The same refusal, naming the export and then the copy."""
-        return PipelineError(
-            self._sentences(
-                BILINGUAL_UNSUPPORTED,
-                bundle_epub=shlex.quote(str(self.bundle.epub)),
-                copy=shlex.quote(str(copy)),
-            ),
-            stage=self.stage,
+        suffix = EXPORT_COPY.format(
+            bundle_epub=shlex.quote(str(self.bundle.epub)), copy=shlex.quote(str(copy))
         )
+        return PipelineError(self.detail + suffix, stage=STAGE)
 
-    def _sentences(self, template, **paths):
-        return "\n".join(
-            template.format(
-                kind=problem.kind,
-                where=problem.where,
-                bilingual=shlex.quote(str(self.bundle.bilingual_markdown)),
-                bundle=shlex.quote(str(self.bundle.root)),
-                **paths,
+
+class BilingualUnsupported(SavedExportFailed):
+    def __init__(self, bundle, problems):
+        reasons = [
+            EXPORT_LOCATION.format(
+                kind=p.kind,
+                where=p.where,
+                bilingual=shlex.quote(str(bundle.bilingual_markdown)),
             )
-            for problem in self.problems
+            for p in problems
+        ]
+        super().__init__(
+            bundle,
+            "\n".join(reasons),
+            EXPORT_EDIT_LINE if len(reasons) == 1 else EXPORT_REBUILD,
         )
 
 

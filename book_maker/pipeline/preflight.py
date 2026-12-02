@@ -529,6 +529,8 @@ ATX_HEADING = re.compile(r"^#{1,6}(?:\s|$)")
 # Lines that start no block of their own, so a comment before one would be
 # taken for the line of the block after it: a link reference or footnote
 # definition, and a YAML metadata delimiter (a rule carries no problem).
+LINK_DEFINITION = re.compile(r"^\[[^\]^]+\]:[ \t]+\S")
+LIST_ITEM = re.compile(r"^(?:[-+*]|\d{1,9}[.)])[ \t]")
 STARTS_NO_BLOCK = re.compile(r"^(?:\[[^\]\n]*\]:|(?:-{3,}|\.{3})\s*$)")
 
 
@@ -593,19 +595,24 @@ def _marked_text(text):
     lines = text.split("\n")
     out = []
     may_start = True
+    in_list = False
     for number, (line, state) in enumerate(zip(lines, _fence_states(lines)), 1):
         starts = (
             may_start
             and state != IN_FENCE
             and line[:1].strip() != ""
+            and not (in_list and LIST_ITEM.match(line))
             and not STARTS_NO_BLOCK.match(line)
             and not (number == 1 and line.startswith("%"))  # a title block
         )
         if starts:
             out += [LINE_MARKER.format(token=token, line=number), ""]
         out.append(line)
+        if line[:1].strip():
+            in_list = bool(LIST_ITEM.match(line))
         may_start = state == PROSE and (
             not line.strip()
+            or LINK_DEFINITION.match(line)
             or (starts and bool(DIV_OPENS.match(line) or ATX_HEADING.match(line)))
         )
     return "\n".join(out), token

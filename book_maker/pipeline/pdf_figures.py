@@ -480,6 +480,24 @@ def shown_markdown(text):
     return _HIDDEN.sub("", text)
 
 
+def extracted_pdf(bundle):
+    """The PDF this bundle was extracted from, the same bytes, or a refusal."""
+    source = bundle.read_manifest().get("source") or {}
+    origin = source.get("origin")
+    if source.get("kind") != "pdf" or not origin:
+        raise PipelineError(
+            "--figure-policy needs a bundle extracted from a PDF", stage="export"
+        )
+    pdf = Path(origin)
+    if not pdf.is_file() or sha256_file(pdf) != source.get("origin_sha256"):
+        raise PipelineError(
+            f"the PDF this bundle was extracted from is not at {pdf} as it "
+            f"was; the figures cannot be drawn again",
+            stage="export",
+        )
+    return pdf
+
+
 def render_figures(bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT):
     """Draw the bundle's figures at `policy`, unless they already are.
 

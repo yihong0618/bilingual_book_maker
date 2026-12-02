@@ -321,19 +321,61 @@ def test_without_a_second_reading_the_refusal_keeps_the_check_s_locations(
         export_epub(bundle, pandoc=pandoc)
 
     assert refused.value.stage == "export"
-    assert refused.value.detail == "\n".join(
-        BILINGUAL_UNSUPPORTED_EXPORT.format(
-            kind=f"missing link target '{target}'",
-            where=f'block {block} under heading "Book"',
-            bilingual=quoted(bundle.bilingual_markdown),
-            bundle=quoted(bundle.root),
+    for target, block in (("gone-a.md", 2), ("gone-b.md", 3)):
+        assert (
+            f"""missing link target '{target}' at block {block} under heading "Book" """
+            in refused.value.detail
         )
-        for target, block in (("gone-a.md", 2), ("gone-b.md", 3))
-    )
+    assert refused.value.detail.count("python -m book_maker.pipeline export") == 1
     copy = tmp_path / "my book_bilingual.epub"
     assert quoted(copy).startswith("'")
     route = refused.value.naming_copy(copy)
     assert route.stage == "export"
-    assert route.detail.split("\n")[1].endswith(
+    assert route.detail.endswith(
         f"then copy {quoted(bundle.epub)} over {quoted(copy)}."
     )
+
+
+@pytest.mark.parametrize(
+    "failure", ["parse", "writer", "resource", "figures", "executable"]
+)
+def test_export_failure_keeps_the_markdown_and_names_one_rebuild(
+    tmp_path, pandoc, monkeypatch, capsys, failure
+):
+    from subprocess import CompletedProcess
+    from book_maker.pipeline import epub_export
+
+    bundle = Bundle(tmp_path / "book bundle").create()
+    bundle.bilingual_markdown.write_text("# Book\n\nTranslated.\n")
+    before = bundle.bilingual_markdown.read_bytes()
+    real = preflight.run_tool
+
+    def run(argv, **kwargs):
+        if failure == "parse" and "json" in argv:
+            raise PipelineError("pandoc: line 3, column 7: parse failed")
+        if "epub3" in argv:
+            if failure == "writer":
+                raise PipelineError("writer failed")
+            return CompletedProcess(
+                argv, 0, "", "Could not fetch resource: missing.png"
+            )
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(preflight, "run_tool", run)
+    monkeypatch.setattr(epub_export, "run_tool", run)
+    binary = str(tmp_path / "absent-pandoc") if failure == "executable" else pandoc
+    command = ["--pandoc", binary, "export", str(bundle.root), "--language", "en"]
+    if failure == "figures":
+        command += ["--figure-policy", "dpi:150"]
+    assert harness.main(command) == 1
+    out = capsys.readouterr().out
+    detail = {
+        "parse": "line 3, column 7",
+        "writer": "writer failed",
+        "resource": "missing.png",
+        "figures": "--figure-policy needs a bundle extracted from a PDF",
+        "executable": "Pandoc",
+    }[failure]
+    command = f"python -m book_maker.pipeline export {quoted(bundle.root)}"
+    assert detail in out and out.rstrip().endswith(command) and out.count(command) == 1
+    assert bundle.bilingual_markdown.read_bytes() == before

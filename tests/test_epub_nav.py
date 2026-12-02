@@ -28,7 +28,7 @@ from book_maker.pipeline import epub_export, epub_nav  # noqa: E402
 from book_maker.pipeline.bundle import Bundle, sha256_file  # noqa: E402
 from book_maker.pipeline.epub_export import export_epub, validate_epub  # noqa: E402
 from book_maker.pipeline.errors import PipelineError  # noqa: E402
-from book_maker.pipeline.messages import NAV_INVALID  # noqa: E402
+from book_maker.pipeline.messages import NAV_INVALID, EXPORT_SAVED  # noqa: E402
 from book_maker.pipeline.preflight import inspect  # noqa: E402
 from book_maker.pipeline.translate import translate_bundle  # noqa: E402
 
@@ -473,7 +473,7 @@ def test_a_candidate_with_broken_navigation_never_replaces_the_book(
     monkeypatch.setattr(epub_export, "run_tool", break_the_nav)
     with pytest.raises(PipelineError) as refused:
         export_epub(bundle, pandoc=pandoc, title="A Book", language="zh-hans")
-    assert refused.value.detail.startswith(NAV_INVALID)
+    assert refused.value.detail.startswith(EXPORT_SAVED + NAV_INVALID)
     assert sha256_file(bundle.epub) == before
     assert bundle.epub.read_bytes() == good
     assert not bundle.work_file("book_bilingual.epub.part").exists()
@@ -489,7 +489,7 @@ def test_a_shallow_table_of_contents_is_not_a_publishable_book(
     monkeypatch.setattr(epub_export, "MAX_HEADING_LEVEL", 3)
     with pytest.raises(PipelineError) as refused:
         export_epub(bundle, pandoc=pandoc, title="A Book", language="zh-hans")
-    assert refused.value.detail.startswith(NAV_INVALID)
+    assert refused.value.detail.startswith(EXPORT_SAVED + NAV_INVALID)
     assert "7 heading(s)" in refused.value.detail
     assert sha256_file(bundle.epub) == before
 

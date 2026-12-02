@@ -260,26 +260,6 @@ def structure_request(options, trailing):
     return {"structure": request} if request is not None else {}
 
 
-def _extracted_pdf(bundle):
-    """The PDF this bundle was extracted from, the same bytes, or a refusal."""
-    from .bundle import sha256_file
-
-    source = bundle.read_manifest().get("source") or {}
-    origin = source.get("origin")
-    if source.get("kind") != "pdf" or not origin:
-        raise PipelineError(
-            "--figure-policy needs a bundle extracted from a PDF", stage="export"
-        )
-    pdf = Path(origin)
-    if not pdf.is_file() or sha256_file(pdf) != source.get("origin_sha256"):
-        raise PipelineError(
-            f"the PDF this bundle was extracted from is not at {pdf} as it "
-            f"was; the figures cannot be drawn again",
-            stage="export",
-        )
-    return pdf
-
-
 def punctuate(bundle, *, dry_run=False):
     """Write a finished bundle's Chinese punctuation full-width, in place.
 
@@ -371,7 +351,7 @@ def main(argv=None):
     try:
         # Resolved first, every time: the EPUB dependency must fail before
         # a PDF is submitted or a model is called, not after.
-        pandoc = find_pandoc(options.pandoc)
+        pandoc = options.pandoc if command == "export" else find_pandoc(options.pandoc)
 
         if command == "import":
             if source_kind(options.input) != "markdown":
@@ -418,8 +398,6 @@ def main(argv=None):
             )
         elif command == "export":
             bundle = Bundle(options.bundle)
-            if options.figure_policy is not None:
-                render_figures(bundle, _extracted_pdf(bundle), options.figure_policy)
             # The bundle's own EPUB only: nothing beside the PDF is written,
             # even for a `--to-epub` bundle (lead 260925, Codex review
             # 01a0dc74: which file there is the route's copy cannot be told
@@ -429,6 +407,7 @@ def main(argv=None):
                 pandoc=pandoc,
                 title=options.title,
                 language=options.language,
+                figure_policy=options.figure_policy,
             )
             print(messages.STAGE_COMPLETE.format(stage="export"))
         elif command == "run":

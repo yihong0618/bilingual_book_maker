@@ -104,21 +104,18 @@ def test_code_and_definitions_do_not_move_a_line(tmp_path, pandoc):
     ]
 
 
-def test_a_block_after_a_link_definition_is_not_given_its_line(tmp_path, pandoc):
-    # The definition starts no block, so the paragraph under it cannot be
-    # placed by a marker; it keeps the check's own location.
+def test_a_block_after_a_link_definition_gets_its_own_line(tmp_path, pandoc):
     text = "# T\n\n[ref]: https://example.com\nText [z](gone.md).\n"
     assert placed(tmp_path, pandoc, text) == [
-        ("missing link target 'gone.md'", 'block 2 under heading "T"')
+        ("missing link target 'gone.md'", "line 4")
     ]
 
 
-def test_a_block_the_markers_would_change_keeps_its_location(tmp_path, pandoc):
-    # A marker between two items of a loose list splits it in two: the
-    # list cannot be placed for certain, the paragraph after it can.
+def test_a_loose_list_is_placed_without_splitting_it(tmp_path, pandoc):
+    # The marker belongs before the list, not between its items.
     text = "# Book\n\n- ordinary text\n\n- [x](missing.md)\n\nLater [y](gone.md).\n"
     assert placed(tmp_path, pandoc, text) == [
-        ("missing link target 'missing.md'", 'block 2 under heading "Book"'),
+        ("missing link target 'missing.md'", "line 3"),
         ("missing link target 'gone.md'", "line 7"),
     ]
 

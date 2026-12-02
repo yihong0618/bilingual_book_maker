@@ -45,18 +45,18 @@ BILINGUAL_EDITED_EXPORT = (
 # book_bilingual.md; the other paths as in BILINGUAL_EDITED, every one
 # shell-quoted. The `--to-epub` route's sentence names the copy too. The
 # lead's text, verbatim.
-BILINGUAL_UNSUPPORTED = (
-    "The translation is complete and saved, but the EPUB cannot be built "
-    "from it: {kind} at {where} of {bilingual}. Edit that line, then rebuild "
-    f"with: {COMMAND} export {{bundle}}, then copy "
-    "{bundle_epub} over {copy}."
+EXPORT_SAVED = (
+    "The translation is complete and saved, but the EPUB cannot be built from it: "
 )
-# The same refusal from the staged harness (`export`, `run`): only the export.
+EXPORT_LOCATION = "{kind} at {where} of {bilingual}"
+EXPORT_COMMAND = f"{COMMAND} export {{bundle}}"
+EXPORT_EDIT_LINE = ". Edit that line, then rebuild with: "
+EXPORT_REBUILD = "\nRebuild the EPUB with: "
+EXPORT_COPY = ", then copy {bundle_epub} over {copy}."
 BILINGUAL_UNSUPPORTED_EXPORT = (
-    "The translation is complete and saved, but the EPUB cannot be built "
-    "from it: {kind} at {where} of {bilingual}. Edit that line, then rebuild "
-    f"with: {COMMAND} export {{bundle}}"
+    EXPORT_SAVED + EXPORT_LOCATION + EXPORT_EDIT_LINE + EXPORT_COMMAND
 )
+BILINGUAL_UNSUPPORTED = BILINGUAL_UNSUPPORTED_EXPORT + EXPORT_COPY
 # An edited bundle source.md is never replaced by a re-extraction or a
 # re-import (lead 260928, astra consult): refused before anything in the
 # bundle is touched. {bundle} is the bundle root, shell-quoted; {reason} is

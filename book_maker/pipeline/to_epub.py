@@ -22,7 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .bundle import Bundle, parse_ocr_lang, parse_pages
-from .epub_export import BilingualUnsupported, export_epub
+from .epub_export import SavedExportFailed, export_epub
 from .errors import PipelineError
 from .messages import (
     PANDOC_ON_PATH,
@@ -296,7 +296,7 @@ def pdf_to_epub(
         raise edited.naming_copy(destination) from None
     try:
         built = export_stage(bundle, pandoc=executable)
-    except BilingualUnsupported as refused:
+    except SavedExportFailed as refused:
         # The same for the export's check of the finished book_bilingual.md:
         # its refusal names the export, and the route's the copy as well.
         raise refused.naming_copy(destination) from None
@@ -324,6 +324,8 @@ def pdf_to_epub(
     except OSError as err:
         if partial is not None:
             partial.unlink(missing_ok=True)
-        raise PipelineError(f"could not save {destination}: {err}", stage="export")
+        raise SavedExportFailed(
+            bundle, f"could not save {destination}: {err}"
+        ).naming_copy(destination) from None
     print(TO_EPUB_COPY.format(path=destination))
     return destination
