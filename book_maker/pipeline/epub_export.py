@@ -10,12 +10,13 @@ was there before. It makes no model or OCR request of any kind.
 import os
 import re
 import shlex
-import shutil
+from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ElementTree
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from .bundle import sha256_file
+from book_maker.files import replacement_for, sha256_file, sha256_stream
+from .bundle import ASSETS_DIR
 from .epub_bilingual_nav import relabel_navigation
 from .epub_nav import validate_navigation
 from .errors import PipelineError
@@ -27,8 +28,9 @@ from .messages import (
     EXPORT_EDIT_LINE,
     EXPORT_LOCATION,
     EXPORT_SAVED,
+    EXPORT_UNOWNED,
 )
-from .pdf_figures import extracted_pdf, render_figures
+from .pdf_figures import extracted_pdf, is_drawn_figure, record_drawing, render_figures
 from .reading_edition import translation_end
 from .preflight import (
     MARKDOWN_FORMAT,
@@ -74,27 +76,31 @@ def export_epub(
         )
     try:
         executable = find_pandoc(pandoc)
+        drawing = None
         if figure_policy is not None:
-            render_figures(bundle, extracted_pdf(bundle), figure_policy)
-        return _build_epub(bundle, executable, title, language, author)
+            drawing = render_figures(
+                bundle, extracted_pdf(bundle), figure_policy, publish=False
+            )
+        return _build_epub(bundle, executable, title, language, author, drawing)
     except SavedExportFailed:
         raise
     except (PipelineError, OSError, ValueError) as error:
         raise SavedExportFailed(bundle, str(error)) from None
 
 
-def _build_epub(bundle, executable, title, language, author):
+def _build_epub(bundle, executable, title, language, author, drawing):
     source = bundle.bilingual_markdown
     text = source.read_text(encoding="utf-8")
     if not text.strip():
         raise PipelineError(f"{source} is empty", stage=STAGE)
 
+    manifest = bundle.read_manifest()
+    owned = _owned_hashes(bundle, manifest, drawing)
     report = inspect(text, root=bundle.root, pandoc=executable)
     if report.problems:
         place_problems(text, report, root=bundle.root, pandoc=executable)
         raise BilingualUnsupported(bundle, report.problems)
 
-    manifest = bundle.read_manifest()
     title = title or _title_from(manifest, bundle)
     language = language or _language_from(manifest)
     author = author or (manifest.get("source") or {}).get("author")
@@ -107,10 +113,6 @@ def _build_epub(bundle, executable, title, language, author):
         # A partial translation must not be mistaken for the book.
         title = f"{title} (sample)"
 
-    css = bundle.work_file("epub.css")
-    css.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(CSS_SOURCE, css)
-
     # One book-title H1 with chapter H2s under it splits at H2; anything
     # else splits at its own top level. A headingless manuscript stays one
     # document, which is correct and worth saying out loud.
@@ -119,75 +121,65 @@ def _build_epub(bundle, executable, title, language, author):
     )
 
     pandoc_input = _pandoc_input(bundle, text)
-    target = bundle.work_file("book_bilingual.epub.part")
-    if target.exists():
-        target.unlink()
-    argv = [
-        executable,
-        str(pandoc_input),
-        "-f",
-        MARKDOWN_FORMAT,
-        "-t",
-        "epub3",
-        "--standalone",
-        "--toc",
-        # Every level Markdown has. The default of 3 drops an H4 and
-        # everything under it from the contents without saying so, and a
-        # heading a reader cannot navigate to is a heading the book lost.
-        f"--toc-depth={MAX_HEADING_LEVEL}",
-        f"--split-level={split_level}",
-        "--css",
-        str(css),
-        "--lua-filter",
-        str(FIGURE_FILTER),
-        "--resource-path",
-        str(bundle.root),
-        "--metadata",
-        f"title={title}",
-        "--metadata",
-        f"lang={language}",
-        "-o",
-        str(target),
-    ]
-    if author:
-        argv += ["--metadata", f"author={author}"]
+    bundle.work.mkdir(parents=True, exist_ok=True)
+    css = CSS_SOURCE.read_bytes()
+    with TemporaryDirectory(dir=bundle.work) as directory:
+        target = Path(directory) / "writer.part"
+        stylesheet = Path(directory) / "epub.css"
+        stylesheet.write_bytes(css)
+        argv = [
+            executable,
+            str(pandoc_input),
+            "-f",
+            MARKDOWN_FORMAT,
+            "-t",
+            "epub3",
+            "--standalone",
+            "--toc",
+            # Every level Markdown has. The default of 3 drops an H4 and
+            # everything under it from the contents without saying so, and a
+            # heading a reader cannot navigate to is a heading the book lost.
+            f"--toc-depth={MAX_HEADING_LEVEL}",
+            f"--split-level={split_level}",
+            "--css",
+            str(stylesheet),
+            "--lua-filter",
+            str(FIGURE_FILTER),
+            "--resource-path",
+            str(bundle.root),
+            "--metadata",
+            f"title={title}",
+            "--metadata",
+            f"lang={language}",
+            "-o",
+            str(target),
+        ]
+        if author:
+            argv += ["--metadata", f"author={author}"]
 
-    result = run_tool(argv)
-    warnings = [
-        line
-        for line in (result.stderr or "").splitlines()
-        if any(phrase in line for phrase in FETCH_FAILURES)
-    ]
-    if warnings:
-        target.unlink(missing_ok=True)
-        raise PipelineError(
-            "pandoc could not read a resource:\n" + "\n".join(warnings), stage=STAGE
-        )
+        result = run_tool(argv)
+        warnings = [
+            line
+            for line in (result.stderr or "").splitlines()
+            if any(phrase in line for phrase in FETCH_FAILURES)
+        ]
+        if warnings:
+            raise PipelineError(
+                "pandoc could not read a resource:\n" + "\n".join(warnings), stage=STAGE
+            )
 
-    # Pandoc's book is checked as Pandoc wrote it, then its contents are
-    # made bilingual and the result checked again, translations included.
-    labelled = bundle.work_file("book_bilingual.epub.nav.part")
-    try:
-        validate_epub(
-            target, expected_images=report.images, expected_outline=report.outline
-        )
-        relabel_navigation(target, labelled, stage=STAGE)
-        validate_epub(
-            labelled,
+        validation = dict(
             expected_images=report.images,
             expected_outline=report.outline,
-            bilingual=True,
+            ownership=(bundle, owned, css),
         )
-    except PipelineError:
-        # The book that is already there stays; only the candidates go.
-        labelled.unlink(missing_ok=True)
-        raise
-    finally:
-        target.unlink(missing_ok=True)
+        validate_epub(target, **validation)
+        with replacement_for(bundle.epub) as labelled:
+            relabel_navigation(target, labelled, stage=STAGE)
+            validate_epub(labelled, bilingual=True, **validation)
 
-    # Only now does the previous, valid book go away.
-    os.replace(labelled, bundle.epub)
-
+    if drawing is not None:
+        record_drawing(bundle, drawing)
     bundle.add_limitations(report.preserved_lines())
     bundle.update_manifest(
         outputs={
@@ -210,10 +202,10 @@ def _build_epub(bundle, executable, title, language, author):
 class SavedExportFailed(PipelineError):
     """A saved translation can be repaired and exported without a request."""
 
-    def __init__(self, bundle, reason, advice=EXPORT_REBUILD):
+    def __init__(self, bundle, reason, advice=EXPORT_REBUILD, *, prefix=EXPORT_SAVED):
         self.bundle = bundle
         command = EXPORT_COMMAND.format(bundle=shlex.quote(str(bundle.root)))
-        super().__init__(EXPORT_SAVED + reason + advice + command, stage=STAGE)
+        super().__init__(prefix + reason + advice + command, stage=STAGE)
 
     def naming_copy(self, copy):
         suffix = EXPORT_COPY.format(
@@ -239,7 +231,72 @@ class BilingualUnsupported(SavedExportFailed):
         )
 
 
-def validate_epub(path, *, expected_images=(), expected_outline=None, bilingual=False):
+WRITER_MEMBERS = frozenset(
+    {
+        "mimetype",
+        "META-INF/container.xml",
+        "META-INF/com.apple.ibooks.display-options.xml",
+        "EPUB/content.opf",
+        "EPUB/nav.xhtml",
+        "EPUB/toc.ncx",
+        "EPUB/text/title_page.xhtml",
+    }
+)
+WRITER_CHAPTER = re.compile(r"EPUB/text/ch[0-9]{3,}\.xhtml")
+WRITER_STYLESHEET = "EPUB/styles/stylesheet1.css"
+
+
+def _owned_hashes(bundle, manifest, drawing):
+    """Only recorded asset paths, not whatever now lives beside the book."""
+    drawn = (drawing or manifest.get("figures") or {}).get("files", {})
+    owned = set()
+    for relative, recorded in (manifest.get("source") or {}).get("assets", {}).items():
+        path = (bundle.root / relative).resolve()
+        if not path.is_relative_to(bundle.root / ASSETS_DIR) or not path.is_file():
+            continue
+        if is_drawn_figure(relative):
+            recorded = drawn.get(path.stem, {}).get("sha256", recorded)
+        if sha256_file(path) == recorded:
+            owned.add(recorded)
+    return owned
+
+
+def _check_owned_members(archive, bundle, owned, css):
+    seen = set()
+    for info in archive.infolist():
+        name = info.orig_filename
+        canonical = (
+            name == info.filename
+            and not any(part in ("", ".", "..") for part in name.split("/"))
+            and "\\" not in name
+            and not re.match(r"^[A-Za-z]:", name)
+            and not any(ord(ch) < 32 for ch in name)
+        )
+        if canonical and name not in seen:
+            seen.add(name)
+            if name in WRITER_MEMBERS or WRITER_CHAPTER.fullmatch(name):
+                continue
+            if name == WRITER_STYLESHEET:
+                if info.file_size == len(css) and archive.read(info) == css:
+                    continue
+            else:
+                with archive.open(info) as member:
+                    if sha256_stream(member) in owned:
+                        continue
+        raise SavedExportFailed(
+            bundle,
+            EXPORT_UNOWNED.format(
+                entry=name if name.isprintable() else repr(name),
+                bilingual=shlex.quote(str(bundle.bilingual_markdown)),
+            ),
+            "",
+            prefix="",
+        )
+
+
+def validate_epub(
+    path, *, expected_images=(), expected_outline=None, bilingual=False, ownership=None
+):
     """Refuse anything that is not a readable, navigable EPUB3 container.
 
     Cheap structural checks only -- a real EPUBCheck run and a reader pass
@@ -260,6 +317,8 @@ def validate_epub(path, *, expected_images=(), expected_outline=None, bilingual=
         raise PipelineError(f"pandoc wrote no EPUB at {path}", stage=STAGE)
     try:
         with zipfile.ZipFile(path) as archive:
+            if ownership is not None:
+                _check_owned_members(archive, *ownership)
             broken = archive.testzip()
             if broken:
                 raise PipelineError(f"corrupt EPUB entry: {broken}", stage=STAGE)

@@ -53,6 +53,11 @@ BILINGUAL_EDITED_EXPORT = (
 EXPORT_SAVED = (
     "The translation is complete and saved, but the EPUB cannot be built from it: "
 )
+EXPORT_UNOWNED = (
+    "The translation is complete and saved, but the EPUB was not written: it would carry {entry}, "
+    "which is not one of the book's own files. Raw HTML in {bilingual} names a file outside the "
+    "book's folder; remove that reference, then rebuild with: "
+)
 EXPORT_LOCATION = "{kind} at {where} of {bilingual}"
 EXPORT_COMMAND = f"{COMMAND} export {{bundle}}"
 EXPORT_EDIT_LINE = ". Edit that line, then rebuild with: "

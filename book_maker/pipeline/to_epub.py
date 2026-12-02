@@ -15,9 +15,8 @@ writes). The copy is made after the export has validated its navigation, so
 the file next to the PDF is never a half-built one.
 """
 
-import os
 import shutil
-import tempfile
+from book_maker.files import replacement_for
 from book_maker.provider_loader import provider_notices
 from pathlib import Path
 from types import SimpleNamespace
@@ -303,24 +302,11 @@ def pdf_to_epub(
     # Through a sibling and a rename: a copy that dies halfway must not
     # leave a truncated file under the name a reader opens, and a previous
     # good book under that name survives until the new one is complete.
-    # The sibling's name is this invocation's own (`mkstemp`), so two runs
-    # writing the same book do not share, or delete, each other's partial
-    # file (Codex review 01a0dc74).
-    partial = None
     try:
-        handle, name = tempfile.mkstemp(
-            dir=destination.parent, prefix=f"{destination.name}.", suffix=".part"
-        )
-        os.close(handle)
-        partial = Path(name)
-        shutil.copyfile(built, partial)
-        # mkstemp makes the file owner-only; the book keeps the bundle
-        # EPUB's permissions, as a plain copy would.
-        shutil.copymode(built, partial)
-        os.replace(partial, destination)
+        with replacement_for(destination) as candidate:
+            shutil.copyfile(built, candidate)
+            shutil.copymode(built, candidate)
     except OSError as err:
-        if partial is not None:
-            partial.unlink(missing_ok=True)
         raise SavedExportFailed(
             bundle, f"could not save {destination}: {err}"
         ).naming_copy(destination) from None

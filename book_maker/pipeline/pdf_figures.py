@@ -498,7 +498,7 @@ def extracted_pdf(bundle):
     return pdf
 
 
-def render_figures(bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT):
+def render_figures(bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT, *, publish=True):
     """Draw the bundle's figures at `policy`, unless they already are.
 
     Called after the extraction (whether it ran or was reused) and before
@@ -552,7 +552,8 @@ def render_figures(bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT):
 
     # Forgotten before the first file is touched: a drawing interrupted
     # half-way is then drawn again on the next run, whatever it asks for.
-    forget(bundle)
+    if publish:
+        forget(bundle)
     failed, lines, total, files, native = [], [], 0, {}, 0
     # Only a drawing reads the PDF's bytes.
     masked = masked_sizes(pdf_path) if records else None
@@ -605,8 +606,8 @@ def render_figures(bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT):
         "records_sha256": digest,
         "files": files,
     }
-    bundle.update_manifest(figures=block)
-    bundle.add_limitations(lines)
+    if publish:
+        record_drawing(bundle, block)
     if records:
         if (
             old
@@ -629,6 +630,19 @@ def render_figures(bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT):
         if native:
             print(FIGURES_NATIVE.format(count=native, policy=policy.describe()))
     return block
+
+
+def record_drawing(bundle, block):
+    """Commit a finished drawing, after archive validation for explicit export."""
+    data = bundle.read_manifest()
+    old = data.get("figures") or {}
+    if block is None or block == old:
+        return
+    previous = old.get("limitations", [])
+    retained = [line for line in data.get("limitations", []) if line not in previous]
+    data["limitations"] = list(dict.fromkeys(retained + block["limitations"]))
+    data["figures"] = block
+    bundle.write_manifest(data)
 
 
 def _read_records(path, named):

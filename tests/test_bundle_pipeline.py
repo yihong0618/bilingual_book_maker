@@ -1658,3 +1658,119 @@ def test_raw_table_resource_is_inspected_independently_of_code_examples(
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     export_epub(bundle, pandoc=pandoc)
     assert bundle.epub.is_file()
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "extra binary",
+        "extra document",
+        "replaced image",
+        "duplicate",
+        "noncanonical",
+        "stylesheet",
+    ],
+)
+def test_export_only_publishes_book_owned_members(
+    tmp_path, pandoc, fake_format, monkeypatch, capsys, damage
+):
+    from io import BytesIO
+    from book_maker.cli import main
+    from book_maker.pipeline import epub_export
+    from book_maker.pipeline.bundle import TRANSLATE_STATE
+    from book_maker.pipeline.to_epub import bundle_path
+
+    source = write_fixture(tmp_path / "src")
+    bundle = Bundle(bundle_path(source))
+    beside = source.with_stem("book_bilingual").with_suffix(".epub")
+    writer = epub_export.run_tool
+    snapshots = {}
+
+    def altered_writer(argv, *args, **kwargs):
+        result = writer(argv, *args, **kwargs)
+        target = Path(argv[argv.index("-o") + 1])
+        assert target.parent.stat().st_mode & 0o077 == 0
+        for path in (
+            bundle.bilingual_markdown,
+            bundle.manifest_path,
+            bundle.work_file(TRANSLATE_STATE),
+        ):
+            snapshots[path] = path.read_bytes()
+        # Neither an arbitrary file in the bundle nor a file added to assets
+        # after import is a book resource.
+        unrecorded = bundle.assets / "unrecorded.txt"
+        unrecorded.write_bytes(b"unowned fixture")
+        with (
+            zipfile.ZipFile(BytesIO(target.read_bytes())) as original,
+            zipfile.ZipFile(target, "w") as changed,
+        ):
+            for info in original.infolist():
+                data = original.read(info)
+                if damage == "replaced image" and info.filename.startswith(
+                    "EPUB/media/"
+                ):
+                    data = b"different pixels"
+                if (
+                    damage == "stylesheet"
+                    and info.filename == "EPUB/styles/stylesheet1.css"
+                ):
+                    data += b"/* different */"
+                changed.writestr(info, data)
+            if damage in ("extra binary", "extra document", "noncanonical"):
+                name = {
+                    "extra binary": "EPUB/media/additional.bin",
+                    "extra document": "EPUB/media/file0.xhtml",
+                    "noncanonical": "EPUB/media/./odd",
+                }[damage]
+                changed.writestr(
+                    name,
+                    (
+                        unrecorded.read_bytes()
+                        if damage != "noncanonical"
+                        else (bundle.assets / "plate.png").read_bytes()
+                    ),
+                )
+            elif damage == "duplicate":
+                with pytest.warns(UserWarning, match="Duplicate name"):
+                    changed.writestr("EPUB/nav.xhtml", original.read("EPUB/nav.xhtml"))
+        return result
+
+    monkeypatch.setattr(epub_export, "run_tool", altered_writer)
+    with pytest.raises(SystemExit) as stopped:
+        main(["--book_name", str(source), "--to-epub", *OPTIONS])
+    out = capsys.readouterr().out
+    assert (
+        stopped.value.code == 1
+        and "The translation is complete and saved, but the EPUB was not written: it would carry "
+        in out
+    )
+    assert "which is not one of the book's own files." in out
+    assert (
+        str(bundle.bilingual_markdown) in out
+        and "then copy " in out
+        and str(beside) in out
+    )
+    assert snapshots and all(
+        path.read_bytes() == data for path, data in snapshots.items()
+    )
+    assert not beside.exists() and not bundle.epub.exists()
+    assert not list(bundle.work.rglob("*.part"))
+    # Export alone has the rebuild command, not the copy beside the source.
+    assert harness.main(["export", str(bundle.root)]) == 1
+    line = capsys.readouterr().out
+    assert (
+        line.count("python -m book_maker.pipeline export") == 1
+        and "then copy " not in line
+    )
+
+
+def test_export_accepts_the_recorded_image_under_the_writers_name(
+    tmp_path, pandoc, fake_format
+):
+    bundle = prepared(tmp_path, pandoc)
+    translate_bundle(bundle, OPTIONS, pandoc=pandoc)
+    export_epub(bundle, pandoc=pandoc)
+    with zipfile.ZipFile(bundle.epub) as archive:
+        names = [name for name in archive.namelist() if name.startswith("EPUB/media/")]
+        assert len(names) == 1 and names[0] != "EPUB/media/plate.png"
+        assert archive.read(names[0]) == (bundle.assets / "plate.png").read_bytes()
