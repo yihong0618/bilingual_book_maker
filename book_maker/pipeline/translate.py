@@ -26,6 +26,7 @@ import json
 import os
 import re
 import shlex
+from dataclasses import dataclass
 from pathlib import Path
 
 from book_maker.loader.md_loader import MarkdownCheckpointRefused
@@ -47,6 +48,7 @@ from .messages import (
     TRANSLATION_ENDPOINT_CHANGED,
     TRANSLATION_REUSED,
     FINISHED_ENDPOINT_REUSED,
+    FINISHED_EARLIER_PROMPT_REUSED,
 )
 from .preflight import inspect
 from .reading_edition import reading_edition_loader_class
@@ -59,16 +61,15 @@ FORMATTER_VERSION = 2
 
 # Bumped when a default the run translates under changes -- what the model
 # is asked, not how the book is laid out. `option_identity` writes down only
-# what was typed, so a changed default is invisible to it, and a bundle
-# translated under the old one would be reused as finished, or resumed into
-# a book that is half one default and half the other. One entry, written
-# unconditionally, moves every identity when this does.
+# what was typed. Mark the default so an interrupted book cannot mix two
+# versions. A verified, finished translation need not be bought again.
 #   1 (261125): the LLM routes' built-in prompt became `prompt_template.json`'s
 #               system + user pair (`book_maker.translator.base_translator.
 #               BUILTIN_PROMPT`); before it, the identities had no entry.
 #               The prompt variables' entries (`prompt_variable_identity`)
 #               came in with the same unreleased change, under this number.
-IDENTITY_VERSION = 1
+#   2 (261202): dropped “accurate” from the built-in system prompt.
+IDENTITY_VERSION = 2
 
 # Owned by the harness: the book is the bundle's, the resume decision is
 # made from the bundle's state, and the deliverable is bilingual.
@@ -459,10 +460,10 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         if recorded == legacy:
             accepted = legacy
     finished = (stages.get(STAGE) or {}).get("status") == "completed"
-    switch = None
+    change = None
     if recorded and accepted != recorded:
-        switch = _matching_endpoint_switch(bundle, manifest["translation"], identity)
-    resume = _resume_decision(bundle, manifest, stages, accepted, switch)
+        change = _matching_change(bundle, manifest["translation"], identity)
+    resume = _resume_decision(bundle, manifest, stages, accepted, change)
 
     report = inspect(
         bundle.source.read_text(encoding="utf-8"),
@@ -478,11 +479,11 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
     if (
         finished
         and bundle.bilingual_markdown.is_file()
-        and (accepted == recorded or switch)
+        and (accepted == recorded or change)
     ):
         # The edit guard verified the producer's output hash.
-        if switch:
-            previous = dict(switch[0])
+        if change:
+            previous = dict(change.endpoint)
             producer = ", ".join(
                 str(previous[k]) for k in ENDPOINT_SHOWN if previous.get(k)
             )
@@ -496,11 +497,12 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
                     producer = completion.get("translator")
                 except (OSError, ValueError):
                     pass
-            print(
-                FINISHED_ENDPOINT_REUSED.format(
-                    endpoint=redact(producer or ENDPOINT_DEFAULT)
-                )
+            message = (
+                FINISHED_EARLIER_PROMPT_REUSED
+                if change.earlier_prompt
+                else FINISHED_ENDPOINT_REUSED
             )
+            print(message.format(endpoint=redact(producer or ENDPOINT_DEFAULT)))
         else:
             print(TRANSLATION_REUSED.format(path=bundle.bilingual_markdown))
         return bundle.bilingual_markdown
@@ -514,9 +516,12 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         "options": identity,
         "sample": sample,
     }
-    if resume and switch is not None:
-        replaced, changes = switch
-        print(TRANSLATION_ENDPOINT_CHANGED.format(changes="; ".join(changes)))
+    if resume and change:
+        print(
+            TRANSLATION_ENDPOINT_CHANGED.format(
+                changes="; ".join(change.endpoint_changes)
+            )
+        )
     if not resume:
         translation["endpoint_history"] = []
         # Retire a clean finish's terminal checkpoint *before* attributing
@@ -646,15 +651,17 @@ def _refuse_to_clobber_edits(bundle, manifest):
     raise BilingualEdited(bundle)
 
 
-def _resume_decision(bundle, manifest, stages, fingerprint, switch):
+def _resume_decision(bundle, manifest, stages, fingerprint, change):
     """An unfinished checkpoint may change endpoint, but never other settings."""
     state = bundle.work_file(TRANSLATE_STATE)
     translation = manifest.get("translation") or {}
     recorded = translation.get("fingerprint")
     stage = stages.get(STAGE) or {}
     finished = stage.get("status") == "completed"
+    if change and change.earlier_prompt and not finished:
+        raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
     if finished and (
-        stage.get("resumed") is False or switch or recorded == fingerprint
+        stage.get("resumed") is False or change or recorded == fingerprint
     ):
         # No interrupted run's progress: if this book was reusable the
         # caller already returned it, otherwise begin a fresh translation.
@@ -670,24 +677,43 @@ def _resume_decision(bundle, manifest, stages, fingerprint, switch):
         )
     if not state.is_file():
         return False
-    if finished or not switch:
+    if finished or not change:
         raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
     return True
 
 
-def _matching_endpoint_switch(bundle, translation, identity):
+@dataclass(frozen=True)
+class _TranslationChange:
+    endpoint: list
+    endpoint_changes: list
+    earlier_prompt: bool
+
+
+def _matching_change(bundle, translation, identity):
+    """Recognize only a verified change of endpoint or the earlier prompt version."""
     options = translation.get("options")
-    if (
-        not isinstance(options, list)
-        or not all(isinstance(entry, list) and len(entry) == 2 for entry in options)
-        or _canonical(_without_endpoint(options))
-        != _canonical(_without_endpoint(identity))
-        or _fingerprint(bundle, options) != translation.get("fingerprint")
+    if not isinstance(options, list) or not all(
+        isinstance(entry, list) and len(entry) == 2 for entry in options
     ):
         return None
-    replaced = _endpoint(options)
-    changes = _endpoint_changes(replaced, _endpoint(identity))
-    return (replaced, changes) if changes else None
+    settings = _without_endpoint(identity)
+    prior = _canonical(_without_endpoint(options))
+    # option_identity appends the version last; do not treat a missing or
+    # unknown version, or any other difference, as this prompt change.
+    earlier_prompt = settings[-1:] == [("identity_version", 2)] and prior == _canonical(
+        [*settings[:-1], ("identity_version", 1)]
+    )
+    if not earlier_prompt and prior != _canonical(settings):
+        return None
+    if _fingerprint(bundle, options) != translation.get("fingerprint"):
+        return None
+    endpoint = _endpoint(options)
+    changes = _endpoint_changes(endpoint, _endpoint(identity))
+    return (
+        _TranslationChange(endpoint, changes, earlier_prompt)
+        if changes or earlier_prompt
+        else None
+    )
 
 
 def _canonical(value):

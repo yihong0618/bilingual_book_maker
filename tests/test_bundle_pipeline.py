@@ -1552,7 +1552,7 @@ def test_a_sample_stays_a_sample_through_the_harness_export(
     ],
 )
 @pytest.mark.parametrize("finished", [True, False])
-def test_quiet_keeps_preexisting_translation(
+def test_quiet_preserves_finished_work_but_not_resume_across_prompt_versions(
     tmp_path, monkeypatch, pandoc, sample, old_quiet, fingerprint, finished
 ):
     register_fake_format(monkeypatch, "fake")
@@ -1563,7 +1563,9 @@ def test_quiet_keeps_preexisting_translation(
     if sample:
         options.append("--test")
     command = ["translate", str(bundle.root), "--", *options]
-    assert harness.main(command) == 0
+    with monkeypatch.context() as previous:
+        previous.setattr("book_maker.pipeline.translate.IDENTITY_VERSION", 1)
+        assert harness.main(command) == 0
     expected = bundle.bilingual_markdown.read_bytes()
     saved = bundle.read_manifest()["translation"]
     assert "quiet" not in dict(saved["options"])
@@ -1582,12 +1584,17 @@ def test_quiet_keeps_preexisting_translation(
         text for instance in FakeTranslator.instances for text in instance.translated
     ]
     assert calls
-    assert harness.main(command + ([] if old_quiet else ["--quiet"])) == 0
+    status = harness.main(command + ([] if old_quiet else ["--quiet"]))
+    assert status == (0 if finished else 1)
     assert [
         text for instance in FakeTranslator.instances for text in instance.translated
     ] == calls
-    assert bundle.bilingual_markdown.read_bytes() == expected
-    assert bundle.stage_status("translate") == "completed"
+    if finished:
+        assert bundle.bilingual_markdown.read_bytes() == expected
+    else:
+        assert not bundle.bilingual_markdown.exists()
+        assert bundle.work_file(TRANSLATE_STATE).exists()
+    assert bundle.stage_status("translate") == ("completed" if finished else "running")
 
 
 @pytest.mark.parametrize("change", ["source", "language", "prompt", "glossary"])
@@ -1599,7 +1606,9 @@ def test_old_quiet_checkpoint_does_not_hide_another_change(
     bundle.source.write_text("# Sample\n\nA short paragraph.\n", encoding="utf-8")
     bundle.set_stage("import", "completed")
     options = ["--api_format", "fake", "--language", "ja"]
-    translate_bundle(bundle, options, pandoc=pandoc)
+    with monkeypatch.context() as previous:
+        previous.setattr("book_maker.pipeline.translate.IDENTITY_VERSION", 1)
+        translate_bundle(bundle, options, pandoc=pandoc)
     saved = bundle.read_manifest()["translation"]
     saved["fingerprint"] = (
         "1a571d078bb86291ace468879d34b4732969bef0eb5e6b81f01d001a34260235"

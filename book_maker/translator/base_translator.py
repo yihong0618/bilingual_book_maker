@@ -69,7 +69,7 @@ BUILTIN_PROMPT = MappingProxyType(
     {
         "system": (
             "You are a professional book translator. Translate given "
-            "paragraphs into {language} and be accurate, faithful, and fluent. "
+            "paragraphs into {language} and be faithful and fluent. "
             "Return translated {language} paragraphs only."
         ),
         "user": (

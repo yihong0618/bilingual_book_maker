@@ -15,7 +15,7 @@
 
         # prompt_template.json
         {
-            "system": "You are a professional book translator. Translate given paragraphs into {language} and be accurate, faithful, and fluent. Return translated {language} paragraphs only.",
+            "system": "You are a professional book translator. Translate given paragraphs into {language} and be faithful and fluent. Return translated {language} paragraphs only.",
             "user": "Translate the following paragraphs into {language}. Text:{crlf}{crlf}{text}"
         }
 

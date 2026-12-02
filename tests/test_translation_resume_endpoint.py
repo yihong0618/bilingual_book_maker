@@ -518,3 +518,111 @@ def test_finished_implicit_gateway_bundle_reuses_the_historical_digest(
     assert main(args) == 0
     assert translated(ModelTranslator) == before
     assert bundle.read_manifest()["translation"] == manifest["translation"]
+
+
+@pytest.mark.parametrize("switch_endpoint", [False, True])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_earlier_prompt_work_is_preserved_without_a_key(
+    tmp_path, monkeypatch, pandoc, capsys, switch_endpoint, interrupted
+):
+    from book_maker.pipeline import translate
+    from book_maker.pipeline.cli import main
+    from book_maker.pipeline.messages import FINISHED_EARLIER_PROMPT_REUSED
+    from book_maker.translator import base_translator, claude_translator
+    from test_claude_message_batches import FakeAnthropic, message, translate_content
+
+    bundle = Bundle(tmp_path / "bundle").create()
+    bundle.source.write_text(
+        "# First\n\nA paragraph.\n\nAnother paragraph.\n", encoding="utf-8"
+    )
+    bundle.set_stage("import", "completed")
+    args = [
+        "translate",
+        str(bundle.root),
+        "--",
+        "--api_format",
+        "anthropic",
+        "--model",
+        "model-a",
+        "--language",
+        "zh-hans",
+        "--batch_size",
+        "1",
+    ]
+    current = base_translator.BUILTIN_PROMPT
+    earlier = dict(
+        current,
+        system=current["system"].replace(
+            "faithful and fluent", "accurate, faithful, and fluent"
+        ),
+    )
+
+    def answer(params):
+        if interrupted and len(fake.live) == 2:
+            raise KeyboardInterrupt
+        return message(translate_content(params["messages"][-1]["content"]))
+
+    fake = FakeAnthropic(answer)
+    monkeypatch.setattr(claude_translator, "Anthropic", lambda **kwargs: fake)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    with monkeypatch.context() as previous:
+        previous.setattr(translate, "IDENTITY_VERSION", 1)
+        previous.setattr(base_translator, "BUILTIN_PROMPT", earlier)
+        assert main(args) == (130 if interrupted else 0)
+    assert fake.live and all(
+        "accurate, faithful" in call["system"] for call in fake.live
+    )
+    assert bundle.read_manifest()["translation"]["fingerprint"] == (
+        "b85f64b48dc7d4e130c5b258981c617b71a8b5e27b25597aba0f320ae3fdd025"
+    )
+    before = manifest_text(bundle)
+    state = bundle.work_file(TRANSLATE_STATE).read_bytes()
+    old_calls = list(fake.live)
+    if not interrupted:
+        book = bundle.bilingual_markdown.read_bytes()
+        result = bundle.work_file(TRANSLATE_RESULT).read_bytes()
+    if switch_endpoint:
+        args[args.index("--model") + 1] = "model-b"
+    capsys.readouterr()
+    with monkeypatch.context() as reuse:
+        reuse.delenv("ANTHROPIC_API_KEY")
+
+        def no_key(*args, **kwargs):
+            pytest.fail("checking a saved translation requested a credential")
+
+        reuse.setattr("book_maker.endpoints.resolve_api_key", no_key)
+        assert main(args) == (1 if interrupted else 0)
+    out = " ".join(capsys.readouterr().out.split())
+    assert fake.live == old_calls and manifest_text(bundle) == before
+    assert bundle.work_file(TRANSLATE_STATE).read_bytes() == state
+    if interrupted:
+        assert SETTINGS_CHANGED in out and not bundle.bilingual_markdown.exists()
+        return
+
+    assert FINISHED_EARLIER_PROMPT_REUSED.format(endpoint="anthropic, model-a") in out
+    assert out.count("delete book_bilingual.md") == 1
+    assert bundle.bilingual_markdown.read_bytes() == book
+    assert bundle.work_file(TRANSLATE_RESULT).read_bytes() == result
+    bundle.bilingual_markdown.unlink()
+    fake.live.clear()
+    assert main(args) == 0
+    assert [call["messages"] for call in fake.live] == [
+        call["messages"] for call in old_calls
+    ]
+    assert all(
+        call["model"] == ("model-b" if switch_endpoint else "model-a")
+        for call in fake.live
+    )
+    assert all(
+        call["system"]
+        == old["system"].replace(
+            "accurate, faithful, and fluent", "faithful and fluent"
+        )
+        for call, old in zip(fake.live, old_calls)
+    )
+    saved = bundle.read_manifest()["translation"]
+    assert dict(saved["options"])["identity_version"] == 2
+    assert (
+        saved["fingerprint"]
+        != "b85f64b48dc7d4e130c5b258981c617b71a8b5e27b25597aba0f320ae3fdd025"
+    )

@@ -196,7 +196,7 @@ EXPECTED = {
     "default system message": (
         BUILTIN_PROMPT["system"],
         "You are a professional book translator. Translate given paragraphs "
-        "into {language} and be accurate, faithful, and fluent. Return "
+        "into {language} and be faithful and fluent. Return "
         "translated {language} paragraphs only.",
     ),
     # `--prompt`'s style section, as it joins the standing instructions. No

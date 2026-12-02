@@ -998,21 +998,20 @@ class TestThePdfBundleIdentity:
     # neither. Each set variable is written down by name and a hash of its
     # value; an unset one not at all.
 
-    # What `option_identity` returned at 3e8a9cb, before the variables went
-    # in, with none of them set.
-    BEFORE_THE_VARIABLES = {
-        (): [["identity_version", 1]],
+    # Sparse identities with no prompt environment variables set.
+    WITHOUT_PROMPT_VARIABLES = {
+        (): [["identity_version", 2]],
         ("--model", "gpt-5.6-luna", "--language", "ja"): [
             ["language", "ja"],
             ["model", "gpt-5.6-luna"],
-            ["identity_version", 1],
+            ["identity_version", 2],
         ],
         ("--prompt", "prompt_template.json"): [
             [
                 "prompt_arg",
-                "file:d3f2986093e2f353c50a59721dcc3b09c76cb1f910e6ad93ad873c548dcba736",
+                "file:0c100938bf6be08d86e83f0606f8be0306dff28e3f2ac9c7e54714f14eb7f689",
             ],
-            ["identity_version", 1],
+            ["identity_version", 2],
         ],
     }
 
@@ -1023,7 +1022,7 @@ class TestThePdfBundleIdentity:
         from book_maker.pipeline.translate import option_identity, parse_bbm_options
 
         monkeypatch.chdir(REPO)
-        for command, before in self.BEFORE_THE_VARIABLES.items():
+        for command, before in self.WITHOUT_PROMPT_VARIABLES.items():
             identity = option_identity(parse_bbm_options(list(command)))
             assert json.loads(json.dumps(identity)) == before, command
 
