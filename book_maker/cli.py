@@ -94,6 +94,7 @@ from book_maker.translator import (
 )
 from book_maker.redaction import redact
 from book_maker.translator.base_translator import Base, builtin_pair
+from book_maker.session_context import checkpoint_handoffs
 from book_maker.request_retry import refusal_message, refused_by_provider
 from book_maker.translator.claude_batch import BatchFailed
 from book_maker.utils import LANGUAGES, TO_LANGUAGE_CODE, parse_language_spec
@@ -2098,7 +2099,8 @@ def main(argv=None, *, markdown_loader_class=None):
         print(f"plan mode: on (classified by {escape(classifier.describe())})")
 
     try:
-        e.make_bilingual_book()
+        with checkpoint_handoffs():
+            e.make_bilingual_book()
     except (PlainCheckpointRefused, PlanLedgerError) as err:
         # The plan JSON is the one file this workflow asks a person (or an
         # agent) to hand-edit, so its lint errors are the failure a user is

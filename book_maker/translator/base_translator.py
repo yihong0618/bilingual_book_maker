@@ -16,6 +16,7 @@ from ..redaction import redact, remember
 from ..session_context import (
     GLOSSARY_MAX_PER_COMPACT,
     HandoffReport,
+    schedule_handoff,
     parse_handoff_glossary,
     parse_snapshot,
     seed_cap,
@@ -615,7 +616,15 @@ class Base(ABC):
         if self.no_context_compact:
             self._start_empty_window()
         else:
+            schedule_handoff(self._finish_handoff)
+
+    def _finish_handoff(self):
+        try:
             self._compact_session()
+        except Exception as error:
+            if getattr(error, "status_code", None) in (401, 402, 403, 404):
+                raise
+            self._compact_failed(error, self._session_budget())
 
     def restore_session_handoff(self, path=None):
         """Open this run's first window on what the interrupted one handed off.
@@ -716,7 +725,7 @@ class Base(ABC):
             )
         )
         print(
-            f"[yellow]ℹ handoff report failed ({reason}); "
+            f"[yellow]ℹ handoff report failed ({escape(redact(reason))}); "
             + (
                 "starting the next context window without a summary"
                 if give_up

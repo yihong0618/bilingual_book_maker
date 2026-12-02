@@ -1,6 +1,7 @@
 import sys
 from pathlib import Path
 
+from book_maker.session_context import after_checkpoint
 from book_maker.files import sha256_bytes
 from book_maker.utils import prompt_config_to_kwargs
 
@@ -146,6 +147,7 @@ class TXTBookLoader(BaseBookLoader):
                     raise Exception("Something is wrong when translate") from e
                 self.p_to_save.append(translated_text)
                 self._save_progress()
+                after_checkpoint()
             else:
                 translated_text = None
 

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from tqdm import tqdm
 
+from book_maker.session_context import after_checkpoint
 from book_maker.files import sha256_file, sha256_text
 from book_maker.redaction import redact
 from book_maker.request_retry import refused_by_provider
@@ -410,6 +411,7 @@ class PDFBookLoader(BaseBookLoader):
                     continue
                 self.p_to_save.append(self.translate_model.translate(text))
                 self._save_progress()
+                after_checkpoint()
             self.bilingual_result = self._render_batches(batches)
 
             txt_out = (

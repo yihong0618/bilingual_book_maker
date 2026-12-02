@@ -28,6 +28,7 @@ from rich.markup import escape
 from tqdm import tqdm
 
 from book_maker import translation_metadata as tmeta
+from book_maker.session_context import after_checkpoint, handoff_due
 from book_maker.files import replacement_for
 from book_maker.redaction import redact
 from book_maker.request_retry import check_running, refused_by_provider, run_parallel
@@ -2858,8 +2859,9 @@ class EPUBBookLoader(BaseBookLoader):
                 if index % 20 == 0:
                     self._save_progress()
         else:
-            if index % 20 == 0:
+            if index % 20 == 0 or handoff_due():
                 self._save_progress()
+                after_checkpoint()
         return index
 
     def _process_combined_paragraph(
@@ -2948,6 +2950,7 @@ class EPUBBookLoader(BaseBookLoader):
                 self._save_progress()
         else:
             self._save_progress()
+        after_checkpoint()
         return index, processed_count
 
     def translate_paragraphs_acc(self, p_list, send_num):

@@ -14,6 +14,7 @@ from rich import print
 from rich.markup import escape
 from tqdm import tqdm
 
+from book_maker.session_context import after_checkpoint, handoff_due
 from book_maker.request_retry import (
     check_running,
     refused_by_provider,
@@ -536,10 +537,12 @@ class MarkdownBookLoader(BaseBookLoader):
                 self._accept_batch(index, translated, model, names)
                 unsaved += 1
                 if (
-                    unsaved >= self.CHECKPOINT_BATCHES
+                    handoff_due()
+                    or unsaved >= self.CHECKPOINT_BATCHES
                     or monotonic() - last_save >= self.CHECKPOINT_SECONDS
                 ):
                     self._save_progress()
+                    after_checkpoint()
                     unsaved = 0
                     last_save = monotonic()
                 for source, target in zip(

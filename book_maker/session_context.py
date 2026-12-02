@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,6 +40,38 @@ from typing import NamedTuple
 from rich import print
 
 from book_maker.glossary import Glossary
+
+# A book may need several replies to finish one checkpoint slot. Let it
+# commit that slot before trying a handoff, even at the end of the book.
+_handoffs = ContextVar("checkpoint_handoffs", default=None)
+
+
+@contextmanager
+def checkpoint_handoffs():
+    token = _handoffs.set([])
+    try:
+        yield
+    finally:
+        _handoffs.reset(token)
+
+
+def schedule_handoff(compact):
+    pending = _handoffs.get()
+    if pending is None:
+        compact()
+    elif compact not in pending:
+        pending.append(compact)
+
+
+def handoff_due():
+    return bool(_handoffs.get())
+
+
+def after_checkpoint():
+    pending = _handoffs.get()
+    while pending:
+        pending.pop(0)()
+
 
 # Estimated, never billed. A chars-based estimate is what the budget table was
 # derived from, so the knob and the math agree by construction; reading

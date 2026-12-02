@@ -7,6 +7,7 @@ import re
 import sys
 from pathlib import Path
 
+from book_maker.session_context import after_checkpoint
 from book_maker.files import sha256_bytes
 from book_maker.request_retry import request_attempts
 from book_maker.utils import prompt_config_to_kwargs
@@ -174,6 +175,7 @@ class SRTBookLoader(BaseBookLoader):
             aligned = self._aligned_reply(self.translate_model.translate(source), cues)
             if aligned is not None:
                 yield from aligned
+                after_checkpoint()
                 return
             print(
                 RETRY_CUES_SEPARATELY.format(
@@ -192,6 +194,7 @@ class SRTBookLoader(BaseBookLoader):
                         raise ValueError(EMPTY_CUE.format(number=cue["number"]))
                 if aligned is not None:
                     yield aligned[0]
+                    after_checkpoint()
                     break
 
     def _cue_groups(self):

@@ -248,9 +248,10 @@ def test_startup_refusal_does_not_probe_a_second_model(tmp_path, monkeypatch, st
     assert not (tmp_path / "book_bilingual.epub").exists()
 
 
+@pytest.mark.parametrize("status", [400, 401, 402, 403, 404, 413, 422, 200])
 @pytest.mark.parametrize("fmt", ["openai", "anthropic"])
 def test_handoff_weather_and_refusal_never_buy_the_next_unit(
-    tmp_path, monkeypatch, fmt
+    tmp_path, monkeypatch, fmt, status
 ):
     from make_book import main
     from book_maker.session_context import handoff_prompt
@@ -268,9 +269,21 @@ def test_handoff_weather_and_refusal_never_buy_the_next_unit(
         prompt = body["messages"][-1]["content"]
         if handoff_prompt()[:40] in prompt:
             handoffs.append(prompt)
-            status = 503 if len(handoffs) == 1 else 402
+            assert json.loads((tmp_path / ".book.temp.bin").read_text())["results"][
+                0
+            ] == ["Translated."]
+            if len(handoffs) > 1 and status == 200:
+                if fmt == "anthropic":
+                    body = message("").model_dump(mode="json")
+                    body["stop_reason"] = "refusal"
+                else:
+                    body = reply("").json()
+                    body["choices"][0]["message"]["refusal"] = "declined"
+                return httpx.Response(200, request=request, json=body)
             return httpx.Response(
-                status, request=request, json={"error": {"message": "refused"}}
+                503 if len(handoffs) == 1 else status,
+                request=request,
+                json={"error": {"message": "refused"}},
             )
         if prompt == ROUTE_PROBE_PROMPT or "response_format" in body:
             answer = reply("no schema")
@@ -288,7 +301,10 @@ def test_handoff_weather_and_refusal_never_buy_the_next_unit(
 
     monkeypatch.setattr(httpx.Client, "send", send)
     monkeypatch.setattr("time.sleep", waits.append)
-    with pytest.raises((Exception, SystemExit)):
+    from contextlib import nullcontext
+
+    fatal = status in (401, 402, 403, 404)
+    with pytest.raises(SystemExit) if fatal else nullcontext():
         main(
             [
                 "--book_name",
@@ -307,10 +323,12 @@ def test_handoff_weather_and_refusal_never_buy_the_next_unit(
                 "1500",
             ]
         )
-    assert len(handoffs) == 2 and handoffs[0] == handoffs[1]
-    assert len(units) == 1 and "First paragraph." in units[0]
+    state = json.loads((tmp_path / ".book.temp.bin").read_text())
+    assert state["results"] == [["Translated."], None if fatal else ["Translated."]]
+    assert len(handoffs) >= 2 and handoffs[0] == handoffs[1]
+    assert len(units) == (1 if fatal else 2) and "First paragraph." in units[0]
     assert waits == [1]
-    assert not (tmp_path / "book_bilingual.md").exists()
+    assert (tmp_path / "book_bilingual.md").exists() != fatal
 
 
 def test_claude_retries_the_live_unit_but_not_a_wrong_wire(
