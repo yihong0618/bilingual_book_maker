@@ -501,7 +501,6 @@ def test_parallel_run_wakes_a_waiting_sibling(
 
 
 def test_interrupt_exits_with_a_provider_call_still_in_flight(tmp_path):
-    import os
     import subprocess
     import sys
     from textwrap import dedent

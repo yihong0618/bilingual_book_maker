@@ -5,6 +5,7 @@ import inspect
 import logging
 import threading
 from queue import Empty, Queue
+from contextlib import contextmanager
 from contextvars import ContextVar
 import time
 
@@ -39,6 +40,18 @@ def check_running():
     signal = _active_signal.get()
     if signal is not None and signal.event.is_set():
         raise _WorkerStopped()
+
+
+@contextmanager
+def accepting_result():
+    """A stop and a local checkpoint commit cannot cross each other."""
+    signal = _active_signal.get()
+    if signal is None:
+        yield
+    else:
+        with signal.lock:
+            check_running()
+            yield
 
 
 def checked_requests(items):

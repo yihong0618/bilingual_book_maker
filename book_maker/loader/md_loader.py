@@ -17,6 +17,7 @@ from tqdm import tqdm
 from book_maker.session_context import after_checkpoint, handoff_due
 from book_maker.request_retry import (
     check_running,
+    accepting_result,
     refused_by_provider,
     run_parallel,
 )
@@ -496,8 +497,8 @@ class MarkdownBookLoader(BaseBookLoader):
             if pending:
                 self._translate_pending(batches, pending)
         finally:
-            # Executors have joined: this includes workers that returned
-            # while another worker's exception was unwinding the run.
+            # The stop signal has closed acceptance. In-flight replies can
+            # no longer change the slots in this snapshot.
             self._save_progress()
         return self.p_to_save
 
@@ -533,8 +534,7 @@ class MarkdownBookLoader(BaseBookLoader):
                 )
             # Accept on the worker, not in future-iteration order. One lock
             # keeps snapshots consistent and reports uninterleaved.
-            with report_lock:
-                check_running()
+            with report_lock, accepting_result():
                 self._accept_batch(index, translated, model, names)
                 unsaved += 1
                 if (
@@ -543,7 +543,6 @@ class MarkdownBookLoader(BaseBookLoader):
                     or monotonic() - last_save >= self.CHECKPOINT_SECONDS
                 ):
                     self._save_progress()
-                    after_checkpoint()
                     unsaved = 0
                     last_save = monotonic()
                 for source, target in zip(
@@ -555,6 +554,7 @@ class MarkdownBookLoader(BaseBookLoader):
                     print(f"[bold green]{escape(target)}[/bold green]")
                     print()
                 pbar.update(1)
+            after_checkpoint()
 
         try:
             if self.context_flag and workers > 1:

@@ -31,7 +31,12 @@ from book_maker import translation_metadata as tmeta
 from book_maker.session_context import after_checkpoint, handoff_due
 from book_maker.files import replacement_for
 from book_maker.redaction import redact
-from book_maker.request_retry import check_running, refused_by_provider, run_parallel
+from book_maker.request_retry import (
+    accepting_result,
+    check_running,
+    refused_by_provider,
+    run_parallel,
+)
 from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
 from book_maker.session_context import handoff_path
 from book_maker.utils import (
@@ -3549,8 +3554,7 @@ class EPUBBookLoader(BaseBookLoader):
 
     def _record_translation_result(self, index, translated_text):
         """Commit completed work as a document-ordered contiguous prefix."""
-        with self._progress_lock:
-            check_running()
+        with self._progress_lock, accepting_result():
             if index < len(self.p_to_save):
                 return
             self._pending_translation_results[index] = translated_text
