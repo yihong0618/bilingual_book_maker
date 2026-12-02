@@ -165,7 +165,10 @@ def test_an_interrupted_translation_resumes_on_another_endpoint(
 
     translation = json.loads(manifest_text(bundle))["translation"]
     entry, last = translation["endpoint_history"]
-    assert entry["parts"] == [[0, 0], [0, 1]]
+    assert entry["count"] == 2 and entry["first_part"] == [0, 0]
+    assert all("parts" not in row for row in translation["endpoint_history"])
+    state = json.loads(bundle.work_file(TRANSLATE_STATE).read_bytes())
+    assert state["endpoint_history"][0]["parts"] == [[0, 0], [0, 1]]
     assert last["model"] == "model-b"
     assert "Translated by model-a, model-b," in body
     result = json.loads(bundle.work_file(TRANSLATE_RESULT).read_text())

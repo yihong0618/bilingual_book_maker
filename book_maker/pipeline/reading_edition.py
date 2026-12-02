@@ -212,6 +212,23 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
             ),
         ]
 
+    @staticmethod
+    def _history_summary(history):
+        """Keep per-part positions in the checkpoint, not its manifest projection."""
+        return [
+            (
+                {
+                    "endpoint": row["endpoint"],
+                    "model": row["model"],
+                    "count": len(row["parts"]),
+                    "first_part": row["parts"][0],
+                }
+                if "parts" in row
+                else row
+            )
+            for row in history
+        ]
+
     def _checkpoint_data(self):
         state = super()._checkpoint_data()
         if self._track_models:
@@ -223,7 +240,9 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
         if self._track_models:
             # The atomic result file is authoritative across a kill between writes.
             self._bundle.update_manifest(
-                translation={"endpoint_history": state["endpoint_history"]}
+                translation={
+                    "endpoint_history": self._history_summary(state["endpoint_history"])
+                }
             )
         return state
 
@@ -680,7 +699,7 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
             "sample": bool(self.is_test),
             "test_num": self.test_num if self.is_test else None,
             "translator": self._credit_names(),
-            "endpoint_history": self._history(),
+            "endpoint_history": self._history_summary(self._history()),
         }
         path = Path(self._completion_file)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -804,7 +823,11 @@ def reading_edition_loader_class(
         _track_models = True
         _endpoint = tuple(map(tuple, endpoint))
         # Old entries name a replaced endpoint, but not what it translated.
-        _legacy_history = tuple(row for row in legacy_history if "parts" not in row)
+        _legacy_history = tuple(
+            row
+            for row in legacy_history
+            if "parts" not in row and "first_part" not in row
+        )
         _state_file = bundle.work_file(TRANSLATE_STATE)
         _output_file = bundle.bilingual_markdown
         _temp_file = bundle.work_file(TRANSLATE_TEMP)
