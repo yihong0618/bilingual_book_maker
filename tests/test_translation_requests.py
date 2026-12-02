@@ -217,7 +217,9 @@ def test_unauthorized_txt_run_does_not_send_the_next_line(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("status", [401, 402, 413, 404])
-def test_startup_refusal_does_not_probe_a_second_model(tmp_path, monkeypatch, status):
+def test_startup_refusal_does_not_probe_a_second_model(
+    tmp_path, monkeypatch, status, capsys
+):
     from make_book import main
 
     book = tmp_path / "book.epub"
@@ -227,7 +229,9 @@ def test_startup_refusal_does_not_probe_a_second_model(tmp_path, monkeypatch, st
     def send(_client, request, **kwargs):
         sent.append(request.url.path)
         return httpx.Response(
-            status, request=request, json={"error": {"message": "refused"}}
+            status,
+            request=request,
+            json={"error": {"message": "refused [red] offline-key"}},
         )
 
     monkeypatch.setattr(httpx.Client, "send", send)
@@ -245,6 +249,8 @@ def test_startup_refusal_does_not_probe_a_second_model(tmp_path, monkeypatch, st
         )
     assert stopped.value.code == 1
     assert len(sent) == 1 and sent[0].endswith("/chat/completions")
+    output = capsys.readouterr().out
+    assert output.count("refused [red]") == 1 and "offline-key" not in output
     assert not (tmp_path / "book_bilingual.epub").exists()
 
 

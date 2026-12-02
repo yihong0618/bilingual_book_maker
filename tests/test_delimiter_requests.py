@@ -91,9 +91,8 @@ def test_overlapping_delimiter_requests(tmp_path, monkeypatch, surface, fail_sec
         )
         loader.accumulated_num = 1000
         if fail_second:
-            with pytest.raises(SystemExit) as raised:
+            with pytest.raises(AuthenticationError):
                 loader.make_bilingual_book()
-            assert raised.value.code == 1
             assert not output.exists()
         else:
             loader.make_bilingual_book()

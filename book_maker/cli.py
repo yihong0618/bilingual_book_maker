@@ -1483,6 +1483,18 @@ def main(argv=None, *, markdown_loader_class=None):
     endpoint resolution and compatibility checks rather than a second copy
     of them. Both default to None and the run is byte-for-byte the old one.
     """
+    try:
+        return _run_command(argv, markdown_loader_class)
+    except Exception as err:
+        if not refused_by_provider(err) or markdown_loader_class is not None:
+            raise
+        get_console().print(
+            f"[bold red]{escape(refusal_message(err))}[/bold red]", soft_wrap=True
+        )
+        raise SystemExit(1) from None
+
+
+def _run_command(argv, markdown_loader_class):
     # Old command lines are rewritten into the endpoint surface before the
     # parser sees them; see book_maker/legacy_cli.py.
     raw_argv = sys.argv[1:] if argv is None else list(argv)
@@ -2012,7 +2024,9 @@ def main(argv=None, *, markdown_loader_class=None):
             try:
                 e.translate_model.set_model_list(model_names)
             except Exception as ex:
-                print(f"[red]Error: {ex}[/red]")
+                if refused_by_provider(ex):
+                    raise
+                print(f"[red]Error: {escape(redact(ex))}[/red]")
                 sys.exit(1)
         # Settled before the first paid request: the codex sidecar is up and
         # signed in.
@@ -2020,7 +2034,7 @@ def main(argv=None, *, markdown_loader_class=None):
             try:
                 e.translate_model.preflight()
             except Exception as err:
-                if not (getattr(err, "user_facing", False) or refused_by_provider(err)):
+                if refused_by_provider(err) or not getattr(err, "user_facing", False):
                     raise
                 print(f"[bold red]{escape(redact(err))}[/bold red]")
                 sys.exit(1)
@@ -2072,7 +2086,7 @@ def main(argv=None, *, markdown_loader_class=None):
         except Exception as err:
             # a model the endpoint will not serve is refused here; the
             # message is the whole explanation
-            if not (getattr(err, "user_facing", False) or refused_by_provider(err)):
+            if refused_by_provider(err) or not getattr(err, "user_facing", False):
                 raise
             print(f"[bold red]{escape(redact(err))}[/bold red]")
             sys.exit(1)
@@ -2115,14 +2129,6 @@ def main(argv=None, *, markdown_loader_class=None):
         # keeps whatever was sent, and the message says what to do.
         print(f"[bold red]Error: {escape(redact(err))}[/bold red]")
         raise SystemExit(1)
-
-    except Exception as err:
-        if not refused_by_provider(err) or markdown_loader_class is not None:
-            raise
-        get_console().print(
-            f"[bold red]{escape(refusal_message(err))}[/bold red]", soft_wrap=True
-        )
-        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":
