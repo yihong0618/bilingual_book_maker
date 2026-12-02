@@ -494,7 +494,7 @@ def test_no_thinking_refused_in_the_batch_is_negotiated_when_sent_live(
 
 
 def test_live_cli_discards_cut_groups_and_waits_out_cut_singles(
-    tmp_path, monkeypatch, caplog
+    tmp_path, monkeypatch, caplog, capsys
 ):
     from make_book import main
     from book_maker.translator import claude_translator as route
@@ -539,6 +539,10 @@ def test_live_cli_discards_cut_groups_and_waits_out_cut_singles(
     assert len(fake.live) == len(caps) + 2  # one rejected group, one other single
     assert (
         caps == sorted(caps) and caps[0] == 4096 < caps[-1] == route.REPLY_TOKEN_CEILING
+    )
+    report = " ".join(capsys.readouterr().out.split())
+    assert (
+        report.count("cut at 4096 tokens, after 777 output tokens; asking again") == 1
     )
     assert waits == [1, 2]
     assert caplog.text.count(f"cut at {caps[-1]} tokens, after 777 output tokens") == 2

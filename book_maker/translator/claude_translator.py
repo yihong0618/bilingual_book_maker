@@ -40,6 +40,7 @@ WRONG_WIRE = (
     "{address} does not answer the anthropic shape at /v1/messages ({reason}). "
     "If it is an OpenAI-compatible endpoint, pass --api_format openai."
 )
+CUT_GROWING = "{detail}; asking again with a reply cap of {cap}."
 EXPLICIT_CUT = CUT_REPLY + " (cap from --extra_body)"
 REFUSED_REPLY = "The endpoint refused the request."
 
@@ -754,6 +755,7 @@ class Claude(Base):
                     break
                 last_accepted = cap
                 cap = min(2 * cap, ceiling)
+                print(CUT_GROWING.format(detail=detail, cap=cap))
 
     def translate(self, text, *, batch=None):
         self.rotate_key()
