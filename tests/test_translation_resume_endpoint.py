@@ -415,7 +415,7 @@ def test_message_batches_from_the_old_settings_refuse_any_change(
     assert not translated(OtherTranslator)
 
 
-@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("legacy", ["none", "unknown", "older_history"])
 def test_only_saved_work_is_attributed_after_a_switch(
     tmp_path, pandoc, formats, legacy
 ):
@@ -424,21 +424,29 @@ def test_only_saved_work_is_attributed_after_a_switch(
     path = bundle.work_file(TRANSLATE_STATE)
     checkpoint = json.loads(path.read_bytes())
     manifest = bundle.read_manifest()
-    if legacy:
+    if legacy != "none":
         # The old format saved results without the model that produced them.
         checkpoint.pop("endpoint_history")
         path.write_text(json.dumps(checkpoint), encoding="utf-8")
     # A manifest can lag a successful checkpoint replacement.
     manifest["translation"].pop("endpoint_history", None)
+    if legacy == "older_history":
+        manifest["translation"]["endpoint_history"] = [
+            {"endpoint": [["model_list", "first,second"]], "replaced_at": "earlier"}
+        ]
     bundle.write_manifest(manifest)
     interrupted(bundle, SECOND, pandoc, OtherTranslator, after=0)
     translate_bundle(bundle, THIRD, pandoc=pandoc)
     result = json.loads(bundle.work_file(TRANSLATE_RESULT).read_text())
-    producers = [e["model"] for e in result["endpoint_history"]]
-    assert producers == (["model-c"] if legacy else ["model-a", "model-c"])
-    first = "unrecorded translator" if legacy else "model-a"
-    assert result["translator"] == f"{first}, model-c"
-    assert f"Translated by {first}, model-c," in bundle.bilingual_markdown.read_text()
+    producers = [e["model"] for e in result["endpoint_history"] if "model" in e]
+    assert producers == (["model-a", "model-c"] if legacy == "none" else ["model-c"])
+    expected = {
+        "none": "model-a, model-c",
+        "unknown": "model-c",
+        "older_history": "first, second, model-c",
+    }[legacy]
+    assert result["translator"] == expected
+    assert f"Translated by {expected}," in bundle.bilingual_markdown.read_text()
     assert not set(translated(ModelTranslator)) & set(translated(ThirdTranslator))
 
 

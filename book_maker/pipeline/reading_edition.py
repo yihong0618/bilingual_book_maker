@@ -44,7 +44,7 @@ from book_maker.zh_punctuation import (
 )
 
 from .bundle import TRANSLATE_RESULT, TRANSLATE_STATE, TRANSLATE_TEMP, sha256_file
-from .messages import ECHO_UNRESOLVED, UNRECORDED_TRANSLATOR, ZH_PUNCTUATION_WRITTEN
+from .messages import ECHO_UNRESOLVED, ZH_PUNCTUATION_WRITTEN
 from .preflight import MARKDOWN_FORMAT, parse_markdown, run_tool
 
 TRANSLATION_CLASS = "bbm-translation"
@@ -231,11 +231,27 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
         if not self._track_models:
             return redact(str(credit_name(self.translate_model)))
         names = {}
+        legacy = []
+        for row in self._legacy_history:
+            endpoint = dict(row.get("endpoint", ()))
+            models = (
+                row.get("model")
+                or endpoint.get("model_list")
+                or endpoint.get("model")
+                or ""
+            )
+            if isinstance(models, str):
+                models = models.split(",")
+            legacy.extend(redact(name.strip()) for name in models if name.strip())
         for index, batch in enumerate(self.p_to_save):
             for part in range(len(batch or [])):
-                _, name = self._parts.get((index, part), (None, UNRECORDED_TRANSLATOR))
-                names[name] = None
-        return ", ".join(names)
+                author = self._parts.get((index, part))
+                if author:
+                    names[author[1]] = None
+                elif legacy:
+                    names.update(dict.fromkeys(legacy))
+                    legacy = []
+        return ", ".join(names) or redact(str(credit_name(self.translate_model)))
 
     # -- where the files go -------------------------------------------
     def _state_path(self, md_name):

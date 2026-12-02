@@ -448,7 +448,6 @@ TO_EPUB_COPY = "Bilingual EPUB saved beside the source file: {path}"
 MISSING_SAVED_ASSETS = (
     "The saved translation needs {files}. Put the missing files back to resume the run."
 )
-UNRECORDED_TRANSLATOR = "unrecorded translator"
 TRANSLATION_REUSED = (
     "This book is already translated (by {models}); the finished translation is reused. "
     "Delete book_bilingual.md in the bundle to translate it again."
