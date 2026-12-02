@@ -49,7 +49,10 @@ def test_unverified_progress_remains_untouched(
     assert stopped.value.code == 1
     assert not FakeTranslator.instances[-1].translated
     output = "".join(capsys.readouterr().out.split())
-    assert state.name in output and "without--resume" in output
+    from book_maker.loader.plain_progress import SHARED_PROGRESS, UNVERIFIED_PROGRESS
+
+    message = SHARED_PROGRESS if changed == "legacy" else UNVERIFIED_PROGRESS
+    assert "".join(message.format(path=state, book=book).split()) in output
     assert state.read_bytes() == before
 
 
@@ -108,3 +111,17 @@ def test_failed_replace_preserves_last_complete_checkpoint(tmp_path, monkeypatch
         write_progress(path, {"two": "new"})
     assert path.read_bytes() == before
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("suffix", ["srt", "txt", "pdf"])
+def test_resume_without_any_progress_starts_the_book(
+    tmp_path, monkeypatch, capsys, suffix
+):
+    from book_maker.loader.plain_progress import NO_PROGRESS
+
+    book = tmp_path / f"new.{suffix}"
+    write_source(book, "A source line.")
+    fmt = register_fake_format(monkeypatch)
+    main(["--book_name", str(book), "--api_format", fmt, "--resume"])
+    assert FakeTranslator.instances[-1].translated
+    assert NO_PROGRESS.format(book=book) in capsys.readouterr().out

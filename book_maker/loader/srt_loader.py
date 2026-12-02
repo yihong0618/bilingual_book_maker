@@ -13,7 +13,13 @@ from book_maker.utils import prompt_config_to_kwargs
 from .base_loader import BaseBookLoader
 from book_maker.redaction import redact
 
-from .plain_progress import progress_path, read_progress, settings, write_progress
+from .plain_progress import (
+    progress_path,
+    read_progress,
+    resume_available,
+    settings,
+    write_progress,
+)
 
 # This loader's own default prompt, and the reason it has one: a subtitle
 # block is a number, a timeline and the line, and a model told only
@@ -213,8 +219,8 @@ class SRTBookLoader(BaseBookLoader):
             self._resolved_prompt(),
             accumulated_num=self.accumulated_num,
         )
-        if self.resume:
-            with read_progress(self.bin_path, self.srt_name) as state:
+        if self.resume and resume_available(self.bin_path, self.srt_name):
+            with read_progress(self.bin_path) as state:
                 cues = state["cues"]
                 if (
                     state["subtitle_settings"] != self._binding

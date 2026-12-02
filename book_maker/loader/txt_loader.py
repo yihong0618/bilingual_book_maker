@@ -8,7 +8,13 @@ from .base_loader import BaseBookLoader
 from book_maker.redaction import redact
 from book_maker.request_retry import RequestRefused, refused_by_provider
 
-from .plain_progress import progress_path, read_progress, settings, write_progress
+from .plain_progress import (
+    progress_path,
+    read_progress,
+    resume_available,
+    settings,
+    write_progress,
+)
 
 
 class TXTBookLoader(BaseBookLoader):
@@ -77,8 +83,8 @@ class TXTBookLoader(BaseBookLoader):
             batch_size=self.batch_size,
             sample_lines=self.test_num if self.is_test else None,
         )
-        if self.resume:
-            with read_progress(self.bin_path, self.txt_name) as state:
+        if self.resume and resume_available(self.bin_path, self.txt_name):
+            with read_progress(self.bin_path) as state:
                 saved = state["paragraph_batches"]
                 binding = dict(state["text_settings"])
                 if "line_groups" not in binding:

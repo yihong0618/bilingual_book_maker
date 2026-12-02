@@ -10,7 +10,13 @@ from book_maker.session_context import handoff_path
 from book_maker.utils import prompt_config_to_kwargs
 
 from .base_loader import BaseBookLoader
-from .plain_progress import progress_path, read_progress, settings, write_progress
+from .plain_progress import (
+    progress_path,
+    read_progress,
+    resume_available,
+    settings,
+    write_progress,
+)
 
 import fitz
 
@@ -384,8 +390,8 @@ class PDFBookLoader(BaseBookLoader):
             batch_size=self.batch_size,
             partition_sha256=sha256_text(json.dumps(batches, ensure_ascii=False)),
         )
-        if self.resume:
-            with read_progress(self.bin_path, self.pdf_name) as state:
+        if self.resume and resume_available(self.bin_path, self.pdf_name):
+            with read_progress(self.bin_path) as state:
                 results = state["translated_batches"]
                 if (
                     state["extraction"] != self._binding

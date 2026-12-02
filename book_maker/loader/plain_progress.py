@@ -6,9 +6,14 @@ from pathlib import Path
 
 from book_maker.files import replacement_for, sha256_text
 
+NO_PROGRESS = "No saved progress for {book}; starting from the beginning."
+SHARED_PROGRESS = (
+    "{path} cannot be checked against {book}: it was saved by an older version, or it belongs to another "
+    "book of the same name. It is not used and not changed. Run without --resume to start from the beginning."
+)
 UNVERIFIED_PROGRESS = (
-    "Cannot verify the progress in {path} for this book and these settings. "
-    "Move the file aside and run without --resume to start over."
+    "The saved progress in {path} was made for another source, batch size, language or prompt, or by an older "
+    "version, so it is not used. Move the file aside and run without --resume to start over."
 )
 
 
@@ -32,13 +37,20 @@ def settings(source_sha256, language, prompt, **grouping):
     }
 
 
-@contextmanager
-def read_progress(path, source):
+def resume_available(path, source):
+    if path.exists():
+        return True
     legacy = Path(source).with_name(f".{Path(source).stem}.temp.bin")
-    if not path.exists() and legacy.exists():
+    if legacy.exists():
         # Even a valid-looking prefix in the old shared file may belong to
         # another format. Name the actual file without interpreting it.
-        raise PlainCheckpointRefused(UNVERIFIED_PROGRESS.format(path=legacy))
+        raise PlainCheckpointRefused(SHARED_PROGRESS.format(path=legacy, book=source))
+    print(NO_PROGRESS.format(book=source))
+    return False
+
+
+@contextmanager
+def read_progress(path):
     try:
         yield json.loads(path.read_text(encoding="utf-8"))
     except (KeyError, ValueError, OSError, IndexError, TypeError):
