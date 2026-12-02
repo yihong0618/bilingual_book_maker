@@ -79,6 +79,7 @@ jobs:
           pip install pytest
           set -o pipefail
           python -m pytest -q -p no:cacheprovider -rs -m 'not corpus and not live_provider' \
+            tests/test_bundle_pipeline.py tests/test_datalab_adapter.py \
             tests/test_ci_pdf_route_smoke.py tests/test_docling_adapter.py \
             tests/test_pdf_decisions.py tests/test_pdf_figures.py tests/test_pdf_formula.py \
             tests/test_pdf_headings.py tests/test_pdf_ocr_replace_layer.py tests/test_pdf_render.py \
