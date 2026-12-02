@@ -36,7 +36,7 @@ from .messages import (
 )
 from .pdf_common import PAGE_MARKER, heading_for_top, pdf_heading_title
 from .pdf_furniture import repetition_summary
-from .preflight import inspect, parse_markdown, place_problems
+from .preflight import inspect, meta_text, parse_markdown, place_problems
 
 STAGE = "import"
 
@@ -126,6 +126,12 @@ def import_markdown(
         if any(problem.kind == HTML_RESOURCE_KIND for problem in report.problems):
             place_problems(rewritten, report, root=bundle.root, pandoc=pandoc)
         report.raise_if_problems(stage)
+        cover = None
+        if report.cover_image:
+            local = _local_source(report.cover_image, source_file.parent)
+            if local and _inside(local, source_file.parent) and local.is_file():
+                asset = _copy_asset(bundle, local, source_file.parent, copied)
+                cover = {"target": report.cover_image, "asset": asset}
     except PipelineError:
         # The manifest is the only record a later stage reads; a refusal
         # that left the stage "running" would let translate start on a
@@ -182,6 +188,7 @@ def import_markdown(
             "author": meta.get("author"),
             "assets": bundle.asset_fingerprints(),
             "assets_copied": copied,
+            "cover_image": cover,
             "normalized": "datalab" if normalized else None,
         },
     )
@@ -257,18 +264,22 @@ def _relocate_assets(text, source_dir, bundle):
                     f"{path} is referenced but not readable at {local}", stage=STAGE
                 )
             return match.group(0)
-        destination = _asset_destination(bundle, local, source_dir)
-        if not destination.exists() or sha256_file(destination) != sha256_file(local):
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(local, destination)
-            copied.append(destination.relative_to(bundle.root).as_posix())
-        relative = destination.relative_to(bundle.root).as_posix()
+        relative = _copy_asset(bundle, local, source_dir, copied)
         mapping[path] = relative
         return f"{prefix}{_join_target(relative, title)}{suffix}"
 
     text = INLINE_IMAGE.sub(lambda m: relocate(m, require_image=True), text)
     text = INLINE_LINK.sub(lambda m: relocate(m, require_image=False), text)
     return text, copied
+
+
+def _copy_asset(bundle, local, source_dir, copied):
+    destination = _asset_destination(bundle, local, source_dir)
+    if not destination.exists() or sha256_file(destination) != sha256_file(local):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(local, destination)
+        copied.append(destination.relative_to(bundle.root).as_posix())
+    return destination.relative_to(bundle.root).as_posix()
 
 
 def _split_target(target):
@@ -334,7 +345,7 @@ def _document_metadata(ast, report):
     meta = ast.get("meta") or {}
     result = {}
     for key in ("title", "author"):
-        value = _meta_text(meta.get(key))
+        value = meta_text(meta.get(key))
         if value:
             result[key] = value
     if "title" not in result:
@@ -343,20 +354,3 @@ def _document_metadata(ast, report):
                 result["title"] = heading
                 break
     return result
-
-
-def _meta_text(node):
-    if node is None:
-        return None
-    kind, content = node.get("t"), node.get("c")
-    if kind == "MetaString":
-        return str(content).strip()
-    if kind in ("MetaInlines", "MetaBlocks"):
-        from .preflight import plain_text
-
-        if kind == "MetaBlocks":
-            content = [i for b in content for i in (b.get("c") or [])]
-        return plain_text(content)
-    if kind == "MetaList" and content:
-        return _meta_text(content[0])
-    return None

@@ -104,6 +104,7 @@ class Report:
     # level of the document (including transparent Divs), in document order.
     # Pandoc excludes headings inside lists and block quotes from its TOC.
     outline: list = field(default_factory=list)
+    cover_image: str = None
 
     @property
     def top_level_heading_ids(self):
@@ -203,7 +204,7 @@ def parse_markdown(pandoc, text):
 def inspect(text, *, root, pandoc, for_translation=False):
     """Walk one Markdown document and report resources, limits and refusals."""
     ast = parse_markdown(pandoc, text)
-    report = Report()
+    report = Report(cover_image=meta_text((ast.get("meta") or {}).get("cover-image")))
     walker = _Walker(report, Path(root), for_translation=for_translation)
     walker.scan_raw(text)
     walker.document(ast)
@@ -823,3 +824,18 @@ def plain_text(inlines):
         elif kind in ("Cite", "Span", "Link", "Image"):
             parts.append(plain_text(content[1]))
     return "".join(parts).strip()
+
+
+def meta_text(node):
+    if node is None:
+        return None
+    kind, content = node.get("t"), node.get("c")
+    if kind == "MetaString":
+        return str(content).strip()
+    if kind in ("MetaInlines", "MetaBlocks"):
+        if kind == "MetaBlocks":
+            content = [i for b in content for i in (b.get("c") or [])]
+        return plain_text(content)
+    if kind == "MetaList" and content:
+        return meta_text(content[0])
+    return None

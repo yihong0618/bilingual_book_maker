@@ -860,6 +860,49 @@ def test_the_harness_export_redraws_only_when_asked(
     assert figure.read_bytes() in media.values()
 
 
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_plain_export_recovers_a_redraw_after_validation_stops(
+    tmp_path, pandoc, device, monkeypatch, interrupt
+):
+    from book_maker.pipeline import epub_export
+    from book_maker.pipeline.translate import translate_bundle
+
+    register_fake_format(monkeypatch)
+    bundle, pdf = extracted(tmp_path, pandoc)
+    pdf_figures.render_figures(bundle, pdf, FigurePolicy("dpi", 72))
+    translate_bundle(bundle, list(OPTIONS), pandoc=pandoc)
+    command = ["export", str(bundle.root)]
+    assert harness.main(command) == 0
+    manifest = bundle.manifest_path.read_bytes()
+    original = bundle.epub.read_bytes()
+    figure = bundle.assets / "figures" / "p0002-01.png"
+    before = figure.read_bytes()
+
+    with monkeypatch.context() as patch:
+
+        def stop(*args, **kwargs):
+            if interrupt:
+                raise KeyboardInterrupt
+            raise PipelineError("invalid writer output", stage="export")
+
+        patch.setattr(epub_export, "validate_epub", stop)
+        assert harness.main(command + ["--figure-policy", "dpi:144"]) == (
+            130 if interrupt else 1
+        )
+    assert figure.read_bytes() != before
+    assert bundle.manifest_path.read_bytes() == manifest
+    assert bundle.epub.read_bytes() == original
+
+    # A finished drawing needs neither the original PDF nor another draw.
+    pdf.unlink()
+    assert harness.main(command) == 0
+    block = bundle.read_manifest()["figures"]
+    assert block["policy"] == FigurePolicy("dpi", 144).to_manifest()
+    assert block["files"][figure.stem]["sha256"] == pdf_figures.sha256_file(figure)
+    media, _ = _epub_images(bundle.epub)
+    assert figure.read_bytes() in media.values()
+
+
 # --------------------------------------------------------------------------
 # The main CLI's flag: --pdf-image-dpi N
 # --------------------------------------------------------------------------

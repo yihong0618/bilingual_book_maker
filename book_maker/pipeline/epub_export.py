@@ -16,7 +16,6 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 from book_maker.files import replacement_for, sha256_file, sha256_stream
-from .bundle import ASSETS_DIR
 from .epub_bilingual_nav import relabel_navigation
 from .epub_nav import validate_navigation
 from .errors import PipelineError
@@ -30,7 +29,7 @@ from .messages import (
     EXPORT_SAVED,
     EXPORT_UNOWNED,
 )
-from .pdf_figures import extracted_pdf, is_drawn_figure, record_drawing, render_figures
+from .pdf_figures import export_figures
 from .reading_edition import translation_end
 from .preflight import (
     MARKDOWN_FORMAT,
@@ -76,26 +75,21 @@ def export_epub(
         )
     try:
         executable = find_pandoc(pandoc)
-        drawing = None
-        if figure_policy is not None:
-            drawing = render_figures(
-                bundle, extracted_pdf(bundle), figure_policy, publish=False
-            )
-        return _build_epub(bundle, executable, title, language, author, drawing)
+        with export_figures(bundle, figure_policy):
+            return _build_epub(bundle, executable, title, language, author)
     except SavedExportFailed:
         raise
     except (PipelineError, OSError, ValueError) as error:
         raise SavedExportFailed(bundle, str(error)) from None
 
 
-def _build_epub(bundle, executable, title, language, author, drawing):
+def _build_epub(bundle, executable, title, language, author):
     source = bundle.bilingual_markdown
     text = source.read_text(encoding="utf-8")
     if not text.strip():
         raise PipelineError(f"{source} is empty", stage=STAGE)
 
     manifest = bundle.read_manifest()
-    owned = _owned_hashes(bundle, manifest, drawing)
     report = inspect(text, root=bundle.root, pandoc=executable)
     if report.problems:
         place_problems(text, report, root=bundle.root, pandoc=executable)
@@ -157,6 +151,12 @@ def _build_epub(bundle, executable, title, language, author, drawing):
         if author:
             argv += ["--metadata", f"author={author}"]
 
+        cover = (manifest.get("source") or {}).get("cover_image")
+        if cover and cover["target"] == report.cover_image:
+            # The EPUB writer opens a metadata cover relative to its working
+            # directory, not its resource path. Use the imported copy.
+            argv += ["--epub-cover-image", str(bundle.root / cover["asset"])]
+        owned = _owned_hashes(bundle, manifest)
         result = run_tool(argv)
         warnings = [
             line
@@ -178,8 +178,6 @@ def _build_epub(bundle, executable, title, language, author, drawing):
             relabel_navigation(target, labelled, stage=STAGE)
             validate_epub(labelled, bilingual=True, **validation)
 
-    if drawing is not None:
-        record_drawing(bundle, drawing)
     bundle.add_limitations(report.preserved_lines())
     bundle.update_manifest(
         outputs={
@@ -239,25 +237,19 @@ WRITER_MEMBERS = frozenset(
         "EPUB/content.opf",
         "EPUB/nav.xhtml",
         "EPUB/toc.ncx",
-        "EPUB/text/title_page.xhtml",
     }
 )
-WRITER_CHAPTER = re.compile(r"EPUB/text/ch[0-9]{3,}\.xhtml")
+WRITER_DOCUMENT = re.compile(r"EPUB/text/[^/]+\.xhtml")
 WRITER_STYLESHEET = "EPUB/styles/stylesheet1.css"
 
 
-def _owned_hashes(bundle, manifest, drawing):
-    """Only recorded asset paths, not whatever now lives beside the book."""
-    drawn = (drawing or manifest.get("figures") or {}).get("files", {})
+def _owned_hashes(bundle, manifest):
+    """Hash what the recorded paths hold before the writer reads them."""
     owned = set()
-    for relative, recorded in (manifest.get("source") or {}).get("assets", {}).items():
+    for relative in (manifest.get("source") or {}).get("assets", {}):
         path = (bundle.root / relative).resolve()
-        if not path.is_relative_to(bundle.root / ASSETS_DIR) or not path.is_file():
-            continue
-        if is_drawn_figure(relative):
-            recorded = drawn.get(path.stem, {}).get("sha256", recorded)
-        if sha256_file(path) == recorded:
-            owned.add(recorded)
+        if path.is_relative_to(bundle.assets) and path.is_file():
+            owned.add(sha256_file(path))
     return owned
 
 
@@ -274,7 +266,7 @@ def _check_owned_members(archive, bundle, owned, css):
         )
         if canonical and name not in seen:
             seen.add(name)
-            if name in WRITER_MEMBERS or WRITER_CHAPTER.fullmatch(name):
+            if name in WRITER_MEMBERS or WRITER_DOCUMENT.fullmatch(name):
                 continue
             if name == WRITER_STYLESHEET:
                 if info.file_size == len(css) and archive.read(info) == css:

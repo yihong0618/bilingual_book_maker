@@ -32,9 +32,11 @@ import math
 import os
 import re
 import shutil
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from book_maker.files import replacement_for
 from .bundle import ASSETS_DIR, sha256_bytes, sha256_file
 from .errors import PipelineError
 from .messages import (
@@ -435,6 +437,7 @@ def forget(bundle):
     is no longer there, and the next run would draw nothing.
     """
     data = bundle.read_manifest()
+    bundle.work_file(PENDING_DRAWING).unlink(missing_ok=True)
     old = data.pop("figures", None)
     if old is None:
         return
@@ -498,7 +501,35 @@ def extracted_pdf(bundle):
     return pdf
 
 
-def render_figures(bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT, *, publish=True):
+PENDING_DRAWING = "export-figures.json"
+
+
+def _stage_drawing(bundle, block):
+    with replacement_for(bundle.work_file(PENDING_DRAWING)) as temporary:
+        temporary.write_text(json.dumps(block), encoding="utf-8")
+
+
+@contextmanager
+def export_figures(bundle, policy):
+    """Commit a requested redraw's record only when its EPUB passes validation."""
+    pending = bundle.work_file(PENDING_DRAWING)
+    staged = (
+        json.loads(pending.read_text(encoding="utf-8")) if pending.is_file() else None
+    )
+    if policy is None and staged is None:
+        yield
+        return
+    pdf = extracted_pdf(bundle) if policy is not None else None
+    policy = policy or FigurePolicy.from_manifest(staged["policy"])
+    block = render_figures(bundle, pdf, policy, publish=False, staged=staged)
+    yield
+    record_drawing(bundle, block)
+    pending.unlink(missing_ok=True)
+
+
+def render_figures(
+    bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT, *, publish=True, staged=None
+):
     """Draw the bundle's figures at `policy`, unless they already are.
 
     Called after the extraction (whether it ran or was reused) and before
@@ -547,12 +578,20 @@ def render_figures(bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT, *, publish=Tr
     digest = records_digest(records)
     old = manifest.get("figures")
     wanted = policy.to_manifest()
+    if staged and _still_drawn(bundle, staged, wanted, digest, records):
+        return staged
     if _still_drawn(bundle, old, wanted, digest, records):
+        bundle.work_file(PENDING_DRAWING).unlink(missing_ok=True)
         return old
 
     # Forgotten before the first file is touched: a drawing interrupted
     # half-way is then drawn again on the next run, whatever it asks for.
-    if publish:
+    if not publish:
+        # Keep the requested policy across an interruption during the draw;
+        # after the last file is complete its record replaces this intent.
+        pdf_path = pdf_path or extracted_pdf(bundle)
+        _stage_drawing(bundle, {"policy": wanted})
+    else:
         forget(bundle)
     failed, lines, total, files, native = [], [], 0, {}, 0
     # Only a drawing reads the PDF's bytes.
@@ -606,7 +645,9 @@ def render_figures(bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT, *, publish=Tr
         "records_sha256": digest,
         "files": files,
     }
-    if publish:
+    if not publish:
+        _stage_drawing(bundle, block)
+    else:
         record_drawing(bundle, block)
     if records:
         if (

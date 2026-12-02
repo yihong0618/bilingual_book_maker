@@ -1777,3 +1777,41 @@ def test_export_accepts_the_recorded_image_under_the_writers_name(
         names = [name for name in archive.namelist() if name.startswith("EPUB/media/")]
         assert len(names) == 1 and names[0] != "EPUB/media/plate.png"
         assert archive.read(names[0]) == (bundle.assets / "plate.png").read_bytes()
+
+
+def test_front_matter_cover_is_an_owned_image(
+    tmp_path, pandoc, fake_format, monkeypatch
+):
+    from base64 import b64decode
+    from xml.etree import ElementTree
+
+    book = write_fixture(
+        tmp_path / "src",
+        '---\ntitle: Book\ncover-image: "jacket art.png"\n---\n\n# One\n\nSome prose.\n',
+    )
+    cover = book.parent / "jacket art.png"
+    cover.write_bytes(PNG)
+    monkeypatch.chdir(book.parent)
+    bundle = Bundle(tmp_path / "bundle")
+    assert harness.main(["import", book.name, "--output", str(bundle.root)]) == 0
+    assert harness.main(["translate", str(bundle.root), "--", *OPTIONS]) == 0
+
+    # The cover need not also occur in the prose. Export uses its bundled
+    # copy, including a replacement at the same recorded path.
+    cover.unlink()
+    asset = bundle.assets / cover.name
+    assert asset.read_bytes() == PNG
+    replacement = b64decode(  # a blue pixel
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC"
+    )
+    asset.write_bytes(replacement)
+    assert harness.main(["export", str(bundle.root)]) == 0
+    with zipfile.ZipFile(bundle.epub) as archive:
+        assert "EPUB/text/cover.xhtml" in archive.namelist()
+        package = ElementTree.fromstring(archive.read("EPUB/content.opf"))
+        item = next(
+            item
+            for item in package.findall(".//{*}item")
+            if "cover-image" in item.get("properties", "").split()
+        )
+        assert archive.read("EPUB/" + item.attrib["href"]) == replacement
