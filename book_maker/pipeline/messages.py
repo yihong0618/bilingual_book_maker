@@ -445,6 +445,9 @@ PANDOC_ON_PATH = (
 )
 TO_EPUB_BUNDLE = "Working bundle: {path}"
 TO_EPUB_COPY = "Bilingual EPUB saved beside the source file: {path}"
+MISSING_SAVED_ASSETS = (
+    "The saved translation needs {files}. Put the missing files back to resume the run."
+)
 UNRECORDED_TRANSLATOR = "unrecorded translator"
 FINISHED_EARLIER_PROMPT_REUSED = (
     "Translation reused from {endpoint}. That version had an earlier built-in prompt; "

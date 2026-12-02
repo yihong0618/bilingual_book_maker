@@ -626,3 +626,26 @@ def test_earlier_prompt_work_is_preserved_without_a_key(
         saved["fingerprint"]
         != "b85f64b48dc7d4e130c5b258981c617b71a8b5e27b25597aba0f320ae3fdd025"
     )
+
+
+def test_replacing_the_named_missing_asset_resumes_saved_work(
+    tmp_path, pandoc, formats, capsys
+):
+    from book_maker.pipeline.cli import main
+
+    bundle = prepared(tmp_path, pandoc)
+    interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)
+    asset = bundle.assets / "plate.png"
+    original = asset.read_bytes()
+    asset.unlink()
+    manifest = manifest_text(bundle)
+    prefix = translated(ModelTranslator)
+    capsys.readouterr()
+    args = ["translate", str(bundle.root), "--", *FIRST]
+    assert main(args) == 1
+    out = capsys.readouterr().out
+    assert "assets/plate.png" in out and "back to resume" in out
+    assert manifest_text(bundle) == manifest and translated(ModelTranslator) == prefix
+    asset.write_bytes(original)
+    assert main(args) == 0
+    assert not set(prefix) & set(translated(ModelTranslator)[len(prefix) :])

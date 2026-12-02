@@ -44,6 +44,7 @@ from .messages import (
     ENDPOINT_DEFAULT,
     ENDPOINT_VALUE_CHANGED,
     SETTINGS_CHANGED,
+    MISSING_SAVED_ASSETS,
     STAGE_COMPLETE,
     TRANSLATION_ENDPOINT_CHANGED,
     TRANSLATION_REUSED,
@@ -381,12 +382,12 @@ def translation_fingerprint(bundle, bbm_options, options=None):
     return _fingerprint(bundle, option_identity(options))
 
 
-def _fingerprint(bundle, identity):
+def _fingerprint(bundle, identity, assets=None):
     """`translation_fingerprint` for an identity already built (or recorded)."""
     payload = {
         "formatter": FORMATTER_VERSION,
         "source": sha256_text(bundle.source.read_text(encoding="utf-8")),
-        "assets": _translated_assets(bundle),
+        "assets": _translated_assets(bundle) if assets is None else assets,
         "options": identity,
     }
     return hashlib.sha256(
@@ -396,7 +397,7 @@ def _fingerprint(bundle, identity):
     ).hexdigest()
 
 
-def _translated_assets(bundle):
+def _translated_assets(bundle, files=None):
     """The asset fingerprints the translation identity holds.
 
     Every asset, except the figures a PDF extraction drew
@@ -412,7 +413,9 @@ def _translated_assets(bundle):
         kind = (bundle.read_manifest().get("source") or {}).get("kind")
     return {
         path: digest
-        for path, digest in bundle.asset_fingerprints().items()
+        for path, digest in (
+            bundle.asset_fingerprints() if files is None else files
+        ).items()
         if not (kind == "pdf" and is_drawn_figure(path))
     }
 
@@ -452,16 +455,36 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
     _refuse_to_clobber_edits(bundle, manifest)
 
     identity = option_identity(options)
-    fingerprint = _fingerprint(bundle, identity)
+    assets = _translated_assets(bundle)
+    fingerprint = _fingerprint(bundle, identity, assets)
     recorded = (manifest.get("translation") or {}).get("fingerprint")
     accepted = fingerprint
     if recorded and recorded != fingerprint:
-        legacy = _fingerprint(bundle, option_identity(options, legacy_quiet=True))
+        old_options = option_identity(options, legacy_quiet=True)
+        legacy = _fingerprint(bundle, old_options, assets)
         if recorded == legacy:
             accepted = legacy
     finished = (stages.get(STAGE) or {}).get("status") == "completed"
     change = None
     if recorded and accepted != recorded:
+        if bundle.work_file(TRANSLATE_STATE).is_file():
+            previous_assets = manifest["translation"].get("assets")
+            if previous_assets is None:
+                previous_assets = _translated_assets(
+                    bundle, (manifest.get("source") or {}).get("assets", {})
+                )
+            missing = {
+                name: previous_assets[name]
+                for name in previous_assets.keys() - assets.keys()
+            }
+            if missing and any(
+                _fingerprint(bundle, variant, assets | missing) == recorded
+                for variant in (identity, old_options)
+            ):
+                raise PipelineError(
+                    MISSING_SAVED_ASSETS.format(files=", ".join(sorted(missing))),
+                    stage=STAGE,
+                )
         change = _matching_change(bundle, manifest["translation"], identity)
     resume = _resume_decision(bundle, manifest, stages, accepted, change)
 
@@ -511,6 +534,7 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
     sample = bool(options.test)
     translation = {
         "fingerprint": fingerprint,
+        "assets": assets,
         "language_tag": tag,
         "formatter": FORMATTER_VERSION,
         "options": identity,
