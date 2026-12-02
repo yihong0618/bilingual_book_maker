@@ -14,7 +14,6 @@ Real Pandoc and the real CLI; only the model is fixed. The model's answers
 are two lines a zh-hant book was delivered with.
 """
 
-import importlib.util
 import json
 import shlex
 import sys
@@ -32,6 +31,7 @@ from pipeline_helpers import (  # noqa: E402
     write_fixture,
 )
 
+from book_maker.pipeline import cli as pipeline_cli
 from book_maker.pipeline.bundle import TRANSLATE_STATE, Bundle  # noqa: E402
 from book_maker.pipeline.errors import PipelineError  # noqa: E402
 from book_maker.pipeline.importer import import_markdown  # noqa: E402
@@ -70,16 +70,6 @@ ANSWERS = {
 }
 # heading: a colon and a pair; prose: a pair and two commas; `译:`: a colon
 WRITTEN = 6
-
-
-HARNESS = Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py"
-
-
-def load_harness():
-    spec = importlib.util.spec_from_file_location("pdf_to_book", HARNESS)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 class ChineseFake(FakeTranslator):
@@ -254,7 +244,7 @@ def test_the_harness_translate_command_takes_the_opt_out(
     tmp_path, pandoc, chinese_format
 ):
     bundle = prepared(tmp_path, pandoc)
-    code = load_harness().main(
+    code = pipeline_cli.main(
         [
             "--pandoc",
             pandoc,
@@ -279,7 +269,7 @@ OPERATOR_NOTE = "編者註:保留(原樣),不改。"
 
 
 def harness(*argv):
-    return load_harness().main(list(argv))
+    return pipeline_cli.main(list(argv))
 
 
 def ascii_book(root, pandoc, fmt, language="zh-hant", *, route_pdf=None, note=True):
@@ -354,7 +344,7 @@ def test_the_pass_repairs_a_finished_bundle_and_nothing_else(
     assert (
         f"Chinese punctuation: 6 ASCII marks written full-width in "
         f"{bundle.bilingual_markdown} (2 commas, 2 parentheses, 2 others). "
-        f"Rebuild the EPUB with: python tools/pdf_to_book.py export {bundle.root}"
+        f"Rebuild the EPUB with: python -m book_maker.pipeline export {bundle.root}"
     ) in out
 
     # the export the message names builds the book from the repaired file

@@ -1,20 +1,20 @@
 """Which stage a source file needs, and whether it has already had it.
 
 One copy of this decision, because there are now two front doors to the same
-pipeline: the staged harness in `tools/pdf_to_book.py`, and `--to-epub` on
+pipeline: the staged harness in `pipeline.cli`, and `--to-epub` on
 the main CLI. A second copy would be a second set of resume rules, and the
 one that drifted would silently re-extract a book somebody had edited.
 """
 
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
-from .bundle import parse_ocr_lang, sha256_file
+from .bundle import parse_ocr_lang, parse_pages, sha256_file
 from .errors import PipelineError
 from .importer import guard_source_replacement, import_markdown
 from .messages import (
     EXTRACTION_REUSED_OTHER_RUNTIME,
-    OCR_REPLACE_NEEDS_OCR,
     PDF_OPTIONS_INERT,
     PDF_PARSER_DOCLING_ONLY,
     SOURCE_REASON_EXTRACT,
@@ -94,13 +94,17 @@ def check_pdf_options(kind, options):
         or engine != "auto"
     ):
         raise PipelineError(PDF_OPTIONS_INERT)
+    from book_maker.compat import pdf_route_stops
+
+    stops = pdf_route_stops(SimpleNamespace(**(vars(options) | {"to_epub": True})))
+    if stops:
+        raise PipelineError(" ".join(stops))
+    parse_pages(pages)
     parser = getattr(options, "pdf_parser", None) or PDF_PARSER
     if parser == DATALAB_PARSER:
         flags = docling_only_flags(options)
         if flags:
             raise PipelineError(PDF_PARSER_DOCLING_ONLY.format(flags=flags))
-    if replace_layer and not pdf_ocr:
-        raise PipelineError(OCR_REPLACE_NEEDS_OCR)
     if pdf_ocr:
         check_ocr_engine(engine)
     return device_for(device)

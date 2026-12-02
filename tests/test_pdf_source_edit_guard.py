@@ -32,6 +32,7 @@ from pipeline_helpers import (  # noqa: E402
     write_pdf,
 )
 
+from book_maker.pipeline import cli as harness
 from book_maker.pipeline import docling_parser, pdf_common, stages  # noqa: E402
 from book_maker.pipeline.bundle import Bundle  # noqa: E402
 from book_maker.pipeline.errors import PipelineError  # noqa: E402
@@ -49,7 +50,6 @@ from book_maker.pipeline.messages import (  # noqa: E402
     STAGE_COMPLETE,
 )
 
-HARNESS = Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py"
 TRANSLATE = ["--api_format", "faketest", "--language", "zh-hans"]
 EDIT = "\nA sentence the operator added by hand.\n"
 
@@ -58,15 +58,6 @@ CONVERTED = (
     "# Chapter One\n\nThe first paragraph of prose.\n"
     f"{BREAK}\n## Notes\n\nA closing paragraph on page two.\n"
 )
-
-
-def load_harness():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("pdf_to_book", HARNESS)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def snapshot(root):
@@ -125,7 +116,7 @@ def fake_docling(monkeypatch):
 
 
 def harness_extract(pandoc, pdf, bundle_root, *extra):
-    return load_harness().main(
+    return harness.main(
         ["--pandoc", pandoc, "extract", str(pdf), "--output", str(bundle_root), *extra]
     )
 
@@ -345,7 +336,6 @@ def test_translate_and_export_are_not_guarded(
     bundle = extracted(tmp_path, pandoc, pdf, fake_docling)
     _forget_baseline(bundle)  # unknown baseline: still no business of theirs
     edit(bundle)
-    harness = load_harness()
 
     assert (
         harness.main(
@@ -366,7 +356,6 @@ def test_translate_and_export_are_not_guarded(
 def test_a_direct_import_over_an_edited_bundle_is_refused(tmp_path, pandoc, capsys):
     book = write_fixture(tmp_path / "in")
     root = tmp_path / "bundle"
-    harness = load_harness()
     command = ["--pandoc", pandoc, "import", str(book), "--output", str(root)]
     assert harness.main(command) == 0
     bundle = Bundle(root)
@@ -387,7 +376,6 @@ def test_an_import_the_preflight_refused_can_be_imported_again(tmp_path, pandoc)
     """The baseline is recorded when source.md is written, not only on
     success: a refused import left the tool's own text, which a corrected
     import may replace."""
-    harness = load_harness()
     root = tmp_path / "bundle"
     bad = write_fixture(
         tmp_path / "bad", '# Title\n\nProse.\n\n<img src="assets/plate.png">\n'
@@ -406,7 +394,6 @@ def test_an_import_the_preflight_refused_can_be_imported_again(tmp_path, pandoc)
 def test_an_edit_after_a_refused_import_is_protected(tmp_path, pandoc, capsys):
     """The other half: the operator mends the refused source by hand; an
     import asked for again must not take the mend."""
-    harness = load_harness()
     root = tmp_path / "bundle"
     bad = write_fixture(
         tmp_path / "bad", '# Title\n\nProse.\n\n<img src="assets/plate.png">\n'
@@ -450,7 +437,7 @@ def test_a_bundle_without_a_manifest_is_left_exactly_as_it_was(
 
     book = write_fixture(tmp_path / "in")
     command = ["--pandoc", pandoc, "import", str(book), "--output", str(bundle.root)]
-    assert load_harness().main(command) == 1
+    assert harness.main(command) == 1
     out = capsys.readouterr().out.replace("\n", "")
     assert refusal(SOURCE_BASELINE_UNKNOWN, bundle, SOURCE_REASON_IMPORT) in out
     assert snapshot(bundle.root) == before

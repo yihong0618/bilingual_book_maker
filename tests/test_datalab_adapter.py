@@ -617,7 +617,7 @@ def test_extracted_repetition_is_reported_but_not_edited(
     tmp_path, case, expected, pandoc, monkeypatch, capsys
 ):
     from pipeline_helpers import write_pdf
-    from tools import pdf_to_book
+    from book_maker.pipeline import cli as pdf_to_book
 
     pdf = tmp_path / "book.pdf"
     write_pdf(pdf)

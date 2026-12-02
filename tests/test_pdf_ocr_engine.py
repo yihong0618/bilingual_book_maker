@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from pipeline_helpers import pandoc_or_skip  # noqa: E402
 
+from book_maker.pipeline import cli as harness
 from book_maker import cli  # noqa: E402
 from book_maker.pipeline import (  # noqa: E402
     docling_parser,
@@ -400,12 +401,6 @@ def test_the_stage_builds_the_setting_from_the_engine(tmp_path, pdf, monkeypatch
 
 
 # ------------------------------------------------------------------ harness
-def _harness():
-    path = ROOT / "tools" / "pdf_to_book.py"
-    spec = importlib.util.spec_from_file_location("pdf_to_book", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def test_the_harness_takes_the_engine_to_the_extraction(
@@ -420,7 +415,7 @@ def test_the_harness_takes_the_engine_to_the_extraction(
         raise PipelineError("stopped before the models", stage="extract")
 
     monkeypatch.setattr(docling_parser, "extract_pdf", record)
-    code = _harness().main(
+    code = harness.main(
         [
             "--pandoc",
             pandoc,
@@ -447,7 +442,7 @@ def test_the_harness_refuses_a_missing_engine_before_extracting(
         "extract_pdf",
         lambda *a, **k: pytest.fail("extracted with a missing engine"),
     )
-    code = _harness().main(
+    code = harness.main(
         [
             "--pandoc",
             pandoc,
@@ -466,7 +461,7 @@ def test_the_harness_refuses_a_missing_engine_before_extracting(
 
 
 def test_the_harness_help_and_choices():
-    parser = _harness().build_parser()
+    parser = harness.build_parser()
     options = parser.parse_args(["extract", "x.pdf", "--output", "b"])
     assert options.ocr_engine == "auto"
     with pytest.raises(SystemExit):

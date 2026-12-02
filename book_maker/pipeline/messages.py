@@ -4,6 +4,7 @@ Every string a person reads on this path lives here, verbatim, so the
 wording is owned in one place rather than scattered through the stages.
 """
 
+COMMAND = "python -m book_maker.pipeline"
 STAGE_COMPLETE = "Stage complete: {stage}"
 BILINGUAL_MARKDOWN_SAVED = "Bilingual Markdown saved: {path}"
 BILINGUAL_EPUB_SAVED = "Bilingual EPUB saved: {path}"
@@ -25,14 +26,14 @@ SETTINGS_CHANGED = (
 # PDF this run would have written. The lead's text, verbatim.
 BILINGUAL_EDITED = (
     "Bilingual Markdown was edited; rebuild the EPUB from it with: "
-    "python tools/pdf_to_book.py export {bundle}, then copy {bundle_epub} "
+    f"{COMMAND} export {{bundle}}, then copy {{bundle_epub}} "
     "over {copy}."
 )
 # The same refusal from the staged harness (`translate`, `run`), where there
 # is no copy beside a PDF: only the export.
 BILINGUAL_EDITED_EXPORT = (
     "Bilingual Markdown was edited; rebuild the EPUB from it with: "
-    "python tools/pdf_to_book.py export {bundle}"
+    f"{COMMAND} export {{bundle}}"
 )
 # The export's check refuses a structure in the finished book_bilingual.md
 # (a translation can make one: `[PEAA] (...)` written back as `[PEAA](...)`
@@ -47,14 +48,14 @@ BILINGUAL_EDITED_EXPORT = (
 BILINGUAL_UNSUPPORTED = (
     "The translation is complete and saved, but the EPUB cannot be built "
     "from it: {kind} at {where} of {bilingual}. Edit that line, then rebuild "
-    "with: python tools/pdf_to_book.py export {bundle}, then copy "
+    f"with: {COMMAND} export {{bundle}}, then copy "
     "{bundle_epub} over {copy}."
 )
 # The same refusal from the staged harness (`export`, `run`): only the export.
 BILINGUAL_UNSUPPORTED_EXPORT = (
     "The translation is complete and saved, but the EPUB cannot be built "
     "from it: {kind} at {where} of {bilingual}. Edit that line, then rebuild "
-    "with: python tools/pdf_to_book.py export {bundle}"
+    f"with: {COMMAND} export {{bundle}}"
 )
 # An edited bundle source.md is never replaced by a re-extraction or a
 # re-import (lead 260928, astra consult): refused before anything in the
@@ -64,7 +65,7 @@ SOURCE_EDITED = (
     "source.md in {bundle} was edited after extraction, and this run would "
     "extract again ({reason}), which would overwrite it. Nothing was changed. "
     "To keep the edits, rerun with the extraction settings the bundle was made "
-    "with, or translate the bundle as it is: python tools/pdf_to_book.py "
+    f"with, or translate the bundle as it is: {COMMAND} "
     "translate {bundle}. To extract afresh, move the bundle aside first."
 )
 # A source.md with no recorded baseline (a bundle from before
@@ -124,8 +125,8 @@ PANDOC_TOO_OLD = (
     "{found} is too old for EPUB export; Pandoc 3.1.12 or newer is required "
     "(its table of contents points at headings, older releases point at "
     "files). Install a current release from https://pandoc.org/installing.html "
-    "and put a Pandoc ≥ 3.1.12 first on PATH (or run the harness "
-    "tools/pdf_to_book.py with --pandoc PATH)."
+    "and put a Pandoc ≥ 3.1.12 first on PATH (or pass --pandoc PATH before "
+    f"the subcommand in {COMMAND})."
 )
 NAV_INVALID = "EPUB navigation is invalid: "
 PDF_OPTIONS_INERT = (
@@ -573,7 +574,7 @@ HELP_ZH_PUNCTUATION = "With a Chinese target: " + _ZH_PUNCTUATION_BODY
 ZH_PUNCTUATION_CHANGED = (
     "Chinese punctuation: {count} ASCII marks written full-width in "
     "{bilingual} ({commas} commas, {parentheses} parentheses, {others} "
-    "others). Rebuild the EPUB with: python tools/pdf_to_book.py export "
+    f"others). Rebuild the EPUB with: {COMMAND} export "
     "{bundle}"
 )
 ZH_PUNCTUATION_DRY_RUN = (

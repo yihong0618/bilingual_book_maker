@@ -91,7 +91,10 @@ def test_a_too_old_pandoc_names_path_first_and_the_harness_flag_as_such():
     # PATH and --pandoc is offered as the harness's
     text = PANDOC_TOO_OLD.format(found="pandoc 3.1.3")
     assert "put a Pandoc ≥ 3.1.12 first on PATH" in text
-    assert "(or run the harness tools/pdf_to_book.py with --pandoc PATH)" in text
+    assert (
+        "(or pass --pandoc PATH before the subcommand in python -m book_maker.pipeline)"
+        in text
+    )
     assert "or provide --pandoc PATH" not in text
 
 

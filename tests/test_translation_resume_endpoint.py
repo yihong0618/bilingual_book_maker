@@ -215,7 +215,7 @@ def test_a_second_interruption_keeps_the_history_and_repays_nothing(
 def test_finished_endpoint_reuse_and_explicit_redo(
     tmp_path, pandoc, formats, capsys, mixed, monkeypatch
 ):
-    from tools.pdf_to_book import main
+    from book_maker.pipeline.cli import main
 
     bundle = prepared(tmp_path, pandoc)
     if mixed:
@@ -463,7 +463,7 @@ def test_a_failed_checkpoint_replacement_does_not_publish_a_model(
 def test_settings_refusal_precedes_preflight_and_any_manifest_write(
     tmp_path, pandoc, formats, monkeypatch, capsys, missing_image
 ):
-    from tools.pdf_to_book import main
+    from book_maker.pipeline.cli import main
 
     bundle = prepared(tmp_path, pandoc)
     interrupted(bundle, FIRST, pandoc, ModelTranslator, after=2)

@@ -32,6 +32,7 @@ from pipeline_helpers import (  # noqa: E402
     write_pdf,
 )
 
+from book_maker.pipeline import cli as harness
 from book_maker.pipeline import docling_parser, pdf_common, stages  # noqa: E402
 from book_maker.pipeline.bundle import DOCLING_PROVENANCE, Bundle  # noqa: E402
 from book_maker.pipeline.epub_export import export_epub  # noqa: E402
@@ -66,8 +67,6 @@ from book_maker.pipeline.pdf_common import (  # noqa: E402
 from book_maker.pipeline.pdf_settings import ExtractionSettings  # noqa: E402
 from book_maker.pipeline.translate import translate_bundle  # noqa: E402
 
-HARNESS = Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py"
-
 BREAK = docling_parser.PAGE_BREAK
 
 # What the parser returns: Markdown with its own page-break placeholder
@@ -88,15 +87,6 @@ PAGE_TWO = """## Notes
 A closing paragraph under the second heading."""
 
 CONVERTED = f"{PAGE_ONE}\n{BREAK}\n{PAGE_TWO}\n"
-
-
-def load_harness():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("pdf_to_book", HARNESS)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 @pytest.fixture
@@ -1146,7 +1136,6 @@ def test_the_harness_and_the_adapter_name_the_same_parser():
     `stages.py` must not import the adapter for a Markdown run, so the
     string is written twice; this is what holds the two copies equal.
     """
-    harness = load_harness()
     assert harness.PDF_PARSER == docling_parser.PARSER == "docling"
     assert stages.PDF_PARSER == docling_parser.PARSER
 
@@ -1164,7 +1153,6 @@ def test_a_pdf_goes_to_docling_with_no_flag_at_all(tmp_path, pandoc, pdf, monkey
         raise PipelineError("stopped before the models", stage="extract")
 
     monkeypatch.setattr(docling_parser, "extract_pdf", record)
-    harness = load_harness()
     code = harness.main(
         ["--pandoc", pandoc, "extract", str(pdf), "--output", str(tmp_path / "b")]
     )
@@ -1182,7 +1170,6 @@ def test_the_device_and_the_page_selection_reach_the_parser(
         raise PipelineError("stopped before the models", stage="extract")
 
     monkeypatch.setattr(docling_parser, "extract_pdf", record)
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -1289,7 +1276,6 @@ def test_a_non_pdf_run_imports_neither_docling_nor_torch(tmp_path, pandoc, monke
         if name in HEAVY or any(name.startswith(f"{h}.") for h in HEAVY):
             monkeypatch.delitem(sys.modules, name)
 
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -1329,7 +1315,6 @@ def test_the_parser_selector_names_docling_or_datalab_only(
     unknown value before anything looks for Pandoc, so this pin runs on a
     base install too rather than skipping where it is least watched.
     """
-    harness = load_harness()
     with pytest.raises(SystemExit) as exited:
         harness.main(
             [
@@ -1369,7 +1354,6 @@ def test_a_pdf_only_option_on_markdown_is_refused_not_ignored(
         raise AssertionError("a Markdown input reached the PDF parser")
 
     monkeypatch.setattr(docling_parser, "extract_pdf", refuse)
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -1408,7 +1392,6 @@ def test_a_finished_run_does_not_extract_again_or_clobber_an_edited_source(
         raise AssertionError("a finished extraction was bought again")
 
     monkeypatch.setattr(docling_parser, "extract_pdf", refuse)
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -1439,7 +1422,6 @@ def test_a_rerun_with_a_different_page_selection_extracts_again(
     docling_parser.extract_pdf(
         bundle, pdf, pandoc=pandoc, page_range="1-2", convert=fake_convert()
     )
-    harness = load_harness()
     assert harness.already_prepared(bundle, pdf, "docling", "1-2")
     assert not harness.already_prepared(bundle, pdf, "docling", "3-4")
     # A bundle another parser wrote is not this parser's to resume; the
@@ -2369,7 +2351,6 @@ def test_ocr_on_a_typed_pdf_is_named_in_the_progress_label(
 def test_the_harness_hands_the_formula_setting_to_the_stage(
     tmp_path, pandoc, pdf, monkeypatch
 ):
-    harness = load_harness()
     seen = {}
 
     def record(bundle, path, **kwargs):

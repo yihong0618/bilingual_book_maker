@@ -6,7 +6,6 @@ Markdown parsing or the EPUB packaging is simulated. Only the model is
 fixed, because a translation has to be deterministic to be asserted.
 """
 
-import importlib.util
 import json
 import multiprocessing
 import re
@@ -26,6 +25,7 @@ from pipeline_helpers import (  # noqa: E402
     write_fixture,
 )
 
+from book_maker.pipeline import cli as harness
 from book_maker.pipeline.bundle import (
     TRANSLATE_STATE,
     Bundle,
@@ -44,15 +44,6 @@ from book_maker.pipeline.messages import (  # noqa: E402
 )
 from book_maker.pipeline.preflight import parse_markdown  # noqa: E402
 from book_maker.pipeline.translate import check_options, translate_bundle  # noqa: E402
-
-HARNESS = Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py"
-
-
-def load_harness():
-    spec = importlib.util.spec_from_file_location("pdf_to_book", HARNESS)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 @pytest.fixture
@@ -237,7 +228,7 @@ def test_import_keeps_outside_images_and_links_as_text(tmp_path, pandoc, capsys,
     book = source / "book.md"
     book.write_text(f"# Title\n\n![Plate]({target}) and [Appendix]({target}).")
     bundle = Bundle(tmp_path / "bundle")
-    assert load_harness().main(["import", str(book), "--output", str(bundle.root)]) == 0
+    assert harness.main(["import", str(book), "--output", str(bundle.root)]) == 0
     assert capsys.readouterr().out.count(target) == 1
     assert not list(bundle.assets.iterdir())
     assert bundle.raw_source.read_text() == book.read_text()
@@ -509,7 +500,7 @@ def test_front_matter_above_the_first_heading_does_not_break_the_nav(
     before = bundle.bilingual_markdown.read_text(encoding="utf-8")
     assert before.index("NVIDIA") < before.index("# Title")
 
-    assert load_harness().main(["export", str(bundle.root)]) == 0
+    assert harness.main(["export", str(bundle.root)]) == 0
 
     assert bundle.bilingual_markdown.read_text(encoding="utf-8") == before
     with zipfile.ZipFile(bundle.epub) as archive:
@@ -598,7 +589,6 @@ def test_missing_pandoc_stops_the_run_before_any_translation(
     tmp_path, pandoc, fake_format, capsys
 ):
     write_fixture(tmp_path / "src")
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -916,7 +906,6 @@ def test_a_translation_command_line_that_does_not_parse_is_refused_early():
 
 def test_harness_run_produces_both_deliverables(tmp_path, pandoc, fake_format, capsys):
     write_fixture(tmp_path / "src")
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -945,7 +934,6 @@ def test_harness_run_produces_both_deliverables(tmp_path, pandoc, fake_format, c
 
 def test_harness_rejects_an_unknown_input_suffix(tmp_path, pandoc, capsys):
     (tmp_path / "book.docx").write_bytes(b"x")
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -1450,7 +1438,7 @@ def test_harness_export_rebuilds_the_bundle_s_book_and_nothing_beside_the_pdf(
     FakeTranslator.instances = []
     request.getfixturevalue("nothing_translates")
 
-    assert load_harness().main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
+    assert harness.main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
 
     assert EDIT_TO in epub_text(bundle.epub)
     assert EDIT_FROM not in epub_text(bundle.epub)
@@ -1470,7 +1458,7 @@ def test_after_the_export_an_ordinary_rerun_still_refuses_and_names_both_steps(
     pdf, bundle = route_bundle(tmp_path, pandoc, "1-2")
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     edit(bundle)
-    assert load_harness().main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
+    assert harness.main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
 
     with pytest.raises(PipelineError) as refused:
         pdf_to_epub(
@@ -1484,7 +1472,7 @@ def test_after_the_export_an_ordinary_rerun_still_refuses_and_names_both_steps(
     assert refused.value.stage == "translate"
     assert refused.value.detail == (
         "Bilingual Markdown was edited; rebuild the EPUB from it with: "
-        f"python tools/pdf_to_book.py export {bundle.root}, then copy "
+        f"python -m book_maker.pipeline export {bundle.root}, then copy "
         f"{bundle.root / 'book_bilingual.epub'} over "
         f"{tmp_path / 'paper_pages-1-2_bilingual.epub'}."
     )
@@ -1527,7 +1515,7 @@ def test_a_sample_stays_a_sample_through_the_harness_export(
     bundle.bilingual_markdown.write_text(
         text.replace("译：Chapter One", "译：手工修订的标题"), encoding="utf-8"
     )
-    assert load_harness().main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
+    assert harness.main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
 
     assert bundle.read_manifest()["translation"]["sample"] is True
     book = epub_text(bundle.epub)
@@ -1574,7 +1562,6 @@ def test_quiet_keeps_preexisting_translation(
     options = ["--api_format", "fake", "--language", "ja"]
     if sample:
         options.append("--test")
-    harness = load_harness()
     command = ["translate", str(bundle.root), "--", *options]
     assert harness.main(command) == 0
     expected = bundle.bilingual_markdown.read_bytes()
@@ -1631,6 +1618,6 @@ def test_old_quiet_checkpoint_does_not_hide_another_change(
         path.write_text("Example → Sample\n", encoding="utf-8")
         options += ["--glossary", str(path)]
     capsys.readouterr()
-    assert load_harness().main(["translate", str(bundle.root), "--", *options]) == 1
+    assert harness.main(["translate", str(bundle.root), "--", *options]) == 1
     assert SETTINGS_CHANGED in capsys.readouterr().out
     assert len(FakeTranslator.instances) == 1

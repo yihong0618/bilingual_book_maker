@@ -694,14 +694,9 @@ def test_the_harness_hands_the_structure_request_to_the_stage(
     tmp_path, fake_pdf, monkeypatch
 ):
     pandoc = pandoc_or_skip()
-    import importlib.util
 
-    spec = importlib.util.spec_from_file_location(
-        "pdf_to_book",
-        Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py",
-    )
-    harness = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(harness)
+    from book_maker.pipeline import cli as harness
+
     seen = {}
 
     def record(bundle, path, **kwargs):
@@ -725,15 +720,10 @@ def test_the_harness_hands_the_structure_request_to_the_stage(
 def test_the_harness_resolves_no_image_model_for_datalab(fake_pdf, monkeypatch):
     """A provider entry's img_model is docling's; `run` with Datalab must
     not resolve it (and be refused for its endpoint or key)."""
-    import importlib.util
     from types import SimpleNamespace
 
-    spec = importlib.util.spec_from_file_location(
-        "pdf_to_book",
-        Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py",
-    )
-    harness = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(harness)
+    from book_maker.pipeline import cli as harness
+
     made = []
     monkeypatch.setattr(
         docling_parser,

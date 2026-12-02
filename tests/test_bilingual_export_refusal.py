@@ -11,7 +11,6 @@ the check itself, and what it refuses, are unchanged. Nothing is repaired.
 Real bundles and the real Pandoc; only the model is fixed.
 """
 
-import importlib.util
 import shlex
 import sys
 import zipfile
@@ -28,6 +27,7 @@ from pipeline_helpers import (  # noqa: E402
     write_fixture,
 )
 
+from book_maker.pipeline import cli as harness
 from book_maker.pipeline import preflight  # noqa: E402
 from book_maker.pipeline.bundle import Bundle, sha256_file  # noqa: E402
 from book_maker.pipeline.epub_export import (  # noqa: E402
@@ -43,7 +43,6 @@ from book_maker.pipeline.messages import (  # noqa: E402
 )
 from book_maker.pipeline.translate import translate_bundle  # noqa: E402
 
-HARNESS = Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py"
 OPTIONS = ["--api_format", "faketest", "--language", "zh-hans"]
 
 # The reported pair (a real book's run, 261201): the source is fine, the
@@ -84,13 +83,6 @@ class _LinkMakingTranslator(FakeTranslator):
         if "[PEAA] (including the domain layer)" in text:
             return f"服務層(Service Layer){BROKEN}的元件。"
         return super()._answer(text)
-
-
-def load_harness():
-    spec = importlib.util.spec_from_file_location("pdf_to_book", HARNESS)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def flat(text):
@@ -203,12 +195,12 @@ def test_the_harness_names_the_line_and_the_export_alone(
     _, bundle, _ = failed_route_run(tmp_path, capsys)
     line = line_of(bundle.bilingual_markdown, BROKEN)
 
-    assert load_harness().main(["--pandoc", pandoc, "export", str(bundle.root)]) == 1
+    assert harness.main(["--pandoc", pandoc, "export", str(bundle.root)]) == 1
     assert capsys.readouterr().out == (
         "export failed: The translation is complete and saved, but the EPUB "
         f"cannot be built from it: missing link target '包含領域層' at line {line} "
         f"of {quoted(bundle.bilingual_markdown)}. Edit that line, then rebuild "
-        f"with: python tools/pdf_to_book.py export {quoted(bundle.root)}\n"
+        f"with: python -m book_maker.pipeline export {quoted(bundle.root)}\n"
     )
 
 
@@ -221,7 +213,7 @@ def test_the_edited_line_builds_the_book_without_a_request(
     before = bundle.read_manifest()["translation"]
     request.getfixturevalue("nothing_translates")
 
-    assert load_harness().main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
+    assert harness.main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
 
     with zipfile.ZipFile(bundle.epub) as archive:
         body = "".join(
