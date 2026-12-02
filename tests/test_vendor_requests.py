@@ -508,7 +508,7 @@ def test_a_refusal_stops_the_run_before_the_next_unit(
     book = tmp_path / "book.txt"
     book.write_text("One.\nTwo.\nThree.\n", encoding="utf-8")
 
-    with pytest.raises(Exception) as caught:
+    with pytest.raises(SystemExit) as caught:
         cli.main(
             [
                 "--book_name",
@@ -521,13 +521,11 @@ def test_a_refusal_stops_the_run_before_the_next_unit(
             ]
         )
 
-    # an exception out of `main` is make_book.py's non-zero exit
-    refused = caught.value.__cause__
-    assert isinstance(refused, RequestRefused)
+    assert caught.value.code == 1
+    output = capsys.readouterr().out
     reason = refusal_detail(401, keyed=route.env is not None)
-    assert "HTTP 401" in str(refused)
-    assert reason.replace(KEY, "<redacted>") in str(refused)
-    assert KEY not in str(refused) and KEY not in capsys.readouterr().out
+    assert output.count("HTTP 401") == 1 and reason.replace(KEY, "<redacted>") in output
+    assert KEY not in output
     assert len(wire.sent) == 2
     assert not any("Three." in sent for sent in wire.sent)
     assert retry_lines(caplog) == []

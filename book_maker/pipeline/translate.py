@@ -31,6 +31,7 @@ from pathlib import Path
 
 from book_maker.loader.md_loader import MarkdownCheckpointRefused
 from book_maker.redaction import redact
+from book_maker.request_retry import refusal_message, refused_by_provider
 from book_maker.translator.claude_batch import state_path_beside
 
 from .bundle import TRANSLATE_RESULT, TRANSLATE_STATE, sha256_file, sha256_text
@@ -610,7 +611,12 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         raise
     except Exception as err:
         bundle.set_stage(STAGE, "failed")
-        raise PipelineError(f"{type(err).__name__}: {err}", stage=STAGE) from err
+        detail = (
+            refusal_message(err)
+            if refused_by_provider(err)
+            else f"{type(err).__name__}: {redact(err)}"
+        )
+        raise PipelineError(detail, stage=STAGE) from None
 
     record = _completion_record(bundle, completion)
     bundle.update_manifest(

@@ -4,7 +4,7 @@ import sys
 from os import environ as env
 from pathlib import Path
 
-from rich import print
+from rich import get_console, print
 from rich.markup import escape
 
 from book_maker.compat import (
@@ -94,7 +94,7 @@ from book_maker.translator import (
 )
 from book_maker.redaction import redact
 from book_maker.translator.base_translator import Base, builtin_pair
-from book_maker.request_retry import refused_by_provider
+from book_maker.request_retry import refusal_message, refused_by_provider
 from book_maker.translator.claude_batch import BatchFailed
 from book_maker.utils import LANGUAGES, TO_LANGUAGE_CODE, parse_language_spec
 
@@ -2113,9 +2113,11 @@ def main(argv=None, *, markdown_loader_class=None):
         raise SystemExit(1)
 
     except Exception as err:
-        if not refused_by_provider(err):
+        if not refused_by_provider(err) or markdown_loader_class is not None:
             raise
-        print(f"[bold red]{escape(redact(err))}[/bold red]")
+        get_console().print(
+            f"[bold red]{escape(refusal_message(err))}[/bold red]", soft_wrap=True
+        )
         raise SystemExit(1) from None
 
 

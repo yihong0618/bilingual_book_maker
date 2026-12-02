@@ -2020,7 +2020,7 @@ class EPUBBookLoader(BaseBookLoader):
             if refused_by_provider(e.__cause__):
                 raise e.__cause__ from None
             print(
-                f"[bold red]{e}[/bold red]\n"
+                f"[bold red]{escape(redact(e))}[/bold red]\n"
                 f"[yellow]{len(e.resolved)} decided verdict(s) were saved to "
                 f"{plan_path}"
                 + (f", plus {named} named-but-undecided row(s)" if named else "")
@@ -2051,7 +2051,7 @@ class EPUBBookLoader(BaseBookLoader):
             if refused_by_provider(e.__cause__):
                 raise e.__cause__ from None
             print(
-                f"[bold red]plan classification failed: {e}[/bold red]\n"
+                f"[bold red]plan classification failed: {escape(redact(e))}[/bold red]\n"
                 + (
                     f"[yellow]{named} row(s) were named before the failure and "
                     f"saved to {plan_path} as open questions.[/yellow]\n"
@@ -4143,17 +4143,11 @@ class EPUBBookLoader(BaseBookLoader):
         except Exception as e:
             # Handle connection errors gracefully
             error_msg = redact(e)
-            if getattr(e, "user_facing", False):
-                # The message is the whole explanation — a traceback on top
-                # of it only buries what the reader needs.
+            refused = refused_by_provider(e)
+            if refused:
+                pass  # printed by the command after the checkpoint is saved
+            elif getattr(e, "user_facing", False):
                 print(f"[bold red]{escape(error_msg)}[/bold red]")
-            elif refused_by_provider(e):
-                # The endpoint's own reason for a rejected key, model or
-                # request, said once; nothing in our code explains it better.
-                _print_whole_line(
-                    "[bold red]The endpoint refused the request: "
-                    f"{escape(redact(error_msg))}[/bold red]"
-                )
             elif "Connection" in error_msg or "connection" in error_msg:
                 print(
                     "[bold red]Translation failed: Connection error - "
@@ -4175,6 +4169,8 @@ class EPUBBookLoader(BaseBookLoader):
                     # exit code — letting it escape would lose the sys.exit
                     # below and report the wrong cause.
                     traceback.print_exc()
+            if refused:
+                raise
             # the run failed and there is no output book; exiting 0 would
             # tell every caller the opposite
             sys.exit(1)

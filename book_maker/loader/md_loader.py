@@ -15,7 +15,6 @@ from rich.markup import escape
 from tqdm import tqdm
 
 from book_maker.request_retry import (
-    RequestRefused,
     check_running,
     refused_by_provider,
     run_parallel,
@@ -395,10 +394,9 @@ class MarkdownBookLoader(BaseBookLoader):
             self._save_temp_book()
             sys.exit(130)
         except Exception as e:
-            print(f"Error: {escape(redact(e))}")
+            if not refused_by_provider(e):
+                print(f"Error: {escape(redact(e))}")
             self._save_temp_book()
-            if refused_by_provider(e) and redact(e) != str(e):
-                raise RequestRefused(redact(e)) from None
             raise
 
     def _render_bilingual_result(self, translate_missing):

@@ -614,10 +614,9 @@ def test_a_refusal_mid_book_stops_the_run(
     previous = b"the edition an earlier run finished"
     output.write_bytes(previous)
 
-    with pytest.raises(SystemExit) as stopped:
+    with pytest.raises(RequestRefused, match="403"):
         loader.make_bilingual_book()
 
-    assert stopped.value.code == 1
     captured = capsys.readouterr()
     lines = captured.out.splitlines()
     # the reason alone, in the loader's own words: no traceback
@@ -628,7 +627,7 @@ def test_a_refusal_mid_book_stops_the_run(
     # checkpoints are unit-keyed. Only a run whose slots can be trusted
     # leaves a checkpoint behind, and only a sequential one a recovery book.
     keeps_progress = accumulated_num == 1 or route.endswith("plan")
-    assert lines.count(REFUSAL) == 1
+    assert lines.count(REFUSAL) == 0
     recovery = output.with_name("book_bilingual_temp.epub")
     assert (tmp_path / ".book.temp.bin").exists() == keeps_progress
     assert recovery.exists() == (keeps_progress and not parallel)
@@ -683,13 +682,12 @@ def test_no_chapter_starts_after_one_has_failed(tmp_path, monkeypatch, capsys, r
 
     monkeypatch.setattr(loader, "_process_chapter_parallel", noting_the_failure)
 
-    with pytest.raises(SystemExit) as stopped:
+    with pytest.raises(RequestRefused, match="403"):
         loader.make_bilingual_book()
 
-    assert stopped.value.code == 1
     assert sorted(loader.translate_model.calls) == ["one", "three", "two"]
     lines = capsys.readouterr().out.splitlines()
-    assert lines.count(REFUSAL) == 1
+    assert lines.count(REFUSAL) == 0
     assert not output.exists()
     # chapter three was translated, but the prefix ends at chapter two
     resumed, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
@@ -730,10 +728,13 @@ def test_a_translation_exception_is_reported_by_kind_and_recovered(
     chapters = [("chapter.xhtml", ["one", "two"])]
     loader, output = _make_loader(tmp_path, monkeypatch, chapters, model=StopAfterOne)
     loader.quiet = True
-    with pytest.raises(SystemExit) as stopped:
+    with pytest.raises(
+        AuthenticationError if kind == "provider-refusal" else SystemExit
+    ) as stopped:
         loader.make_bilingual_book()
 
-    assert stopped.value.code == 1
+    if kind != "provider-refusal":
+        assert stopped.value.code == 1
     captured = capsys.readouterr()
     lines = captured.out.splitlines()
     if kind == "unexpected":
@@ -744,10 +745,7 @@ def test_a_translation_exception_is_reported_by_kind_and_recovered(
     if kind == "user-facing":
         assert "Set the API key and run again" in lines
     if kind == "provider-refusal":
-        # the endpoint's reason, once, and nothing else about the error
-        assert [line for line in lines if "401" in line] == [
-            f"The endpoint refused the request: {SDK_REFUSAL}"
-        ]
+        assert not any("401" in line for line in lines)
     if kind == "connection":
         assert (
             "Translation failed: Connection error - Connection refused by the server"

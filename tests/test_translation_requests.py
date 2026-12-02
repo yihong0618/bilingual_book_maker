@@ -212,7 +212,7 @@ def test_unauthorized_txt_run_does_not_send_the_next_line(tmp_path, monkeypatch)
     loader.batch_size = 1
     with pytest.raises(Exception) as caught:
         loader.make_bilingual_book()
-    assert isinstance(caught.value.__cause__, AuthenticationError)
+    assert isinstance(caught.value, AuthenticationError)
     assert len(sent) == 1 and not output.exists()
 
 
@@ -442,17 +442,17 @@ def test_parallel_run_wakes_a_waiting_sibling(
             ]
         )
     caplog.handler.removeFilter(notice)
-    if interrupt or route in ("epub", "bundle"):
-        assert stopped.value.code == (130 if interrupt else 1)
+    assert stopped.value.code == (130 if interrupt else 1)
+    if not interrupt:
+        capture = capsys.readouterr()
+        assert capture.out.count("refused [red]") == 1
+        assert "offline-secret" not in capture.out and "Traceback" not in capture.err
     assert sorted(sent) == sorted(words[:3])
     if route == "epub":
         import pickle
 
         state = pickle.loads((tmp_path / ".book.temp.bin").read_bytes())
         assert "Accepted." in str(state)
-        if not interrupt:
-            text = capsys.readouterr().out
-            assert "offline-secret" not in text and text.count("refused [red]") == 1
     else:
         state = (
             Bundle(bundle_path(book)).work_file(TRANSLATE_STATE)

@@ -6,6 +6,7 @@ from tqdm import tqdm
 
 from book_maker.files import sha256_file, sha256_text
 from book_maker.redaction import redact
+from book_maker.request_retry import refused_by_provider
 from book_maker.session_context import handoff_path
 from book_maker.utils import prompt_config_to_kwargs
 
@@ -436,10 +437,12 @@ class PDFBookLoader(BaseBookLoader):
             )
 
         except (KeyboardInterrupt, Exception) as e:
-            print(redact(e))
-            print("you can resume it next time")
             self._save_progress()
             self._save_temp_book()
+            if refused_by_provider(e):
+                raise
+            print(redact(e))
+            print("you can resume it next time")
             sys.exit(130 if isinstance(e, KeyboardInterrupt) else 1)
 
     def _save_temp_book(self):

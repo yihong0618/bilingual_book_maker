@@ -150,6 +150,16 @@ def refused_by_provider(error):
     )
 
 
+ENDPOINT_REFUSED = "The endpoint refused the request: {detail}"
+
+
+def refusal_message(error):
+    detail = " ".join(redact(error).splitlines())
+    if getattr(error, "user_facing", False):
+        return detail
+    return ENDPOINT_REFUSED.format(detail=detail)
+
+
 def is_refusal(status):
     """Whether an HTTP status is the provider's last word, not weather."""
     return 400 <= status < 500 and status not in TRANSIENT_CLIENT_STATUSES

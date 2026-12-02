@@ -6,7 +6,7 @@ from book_maker.utils import prompt_config_to_kwargs
 
 from .base_loader import BaseBookLoader
 from book_maker.redaction import redact
-from book_maker.request_retry import RequestRefused, refused_by_provider
+from book_maker.request_retry import refused_by_provider
 
 from .plain_progress import (
     progress_path,
@@ -114,8 +114,9 @@ class TXTBookLoader(BaseBookLoader):
             self._save_temp_book()
             sys.exit(130)
         except Exception as e:
-            print(e)
-            print("you can resume it next time")
+            if not refused_by_provider(e):
+                print(redact(e))
+                print("you can resume it next time")
             self._save_progress()
             self._save_temp_book()
             raise
@@ -138,11 +139,9 @@ class TXTBookLoader(BaseBookLoader):
             elif translate_missing:
                 try:
                     translated_text = self.translate_model.translate(batch_text)
-                except KeyboardInterrupt:
-                    raise
                 except Exception as e:
-                    if refused_by_provider(e) and redact(e) != str(e):
-                        raise RequestRefused(redact(e)) from None
+                    if refused_by_provider(e):
+                        raise
                     print(redact(e))
                     raise Exception("Something is wrong when translate") from e
                 self.p_to_save.append(translated_text)
