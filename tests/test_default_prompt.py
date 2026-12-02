@@ -1094,3 +1094,20 @@ class TestThePdfBundleIdentity:
         with pytest.raises(PipelineError) as refused:
             translate_bundle(bundle, self.OPTIONS, pandoc=bundle.pandoc)
         assert refused.value.detail == SETTINGS_CHANGED
+
+
+def test_supplied_builtin_pair_unwraps_without_changing_the_bundle_identity(tmp_path):
+    from book_maker.pipeline.translate import option_identity, parse_bbm_options
+
+    path = tmp_path / "prompt.json"
+    path.write_text(json.dumps(dict(BUILTIN_PROMPT)), encoding="utf-8")
+    prompt = json.loads(path.read_text())
+    translator = _claude_replying(
+        ["```\n译文\n```"],
+        prompt_template=prompt["user"],
+        prompt_sys_msg=prompt["system"],
+    )
+    assert translator.translate("The quick fox.") == "译文"
+    recorded = dict(option_identity(parse_bbm_options(["--prompt", str(path)])))
+    assert recorded["prompt_arg"].startswith("file:")
+    assert "prompt_arg" not in dict(option_identity(parse_bbm_options([])))

@@ -12,7 +12,7 @@ from anthropic import (
 )
 
 from . import reasoning
-from .base_translator import BUILTIN_PROMPT, Base, BatchMismatch, resolve_prompt
+from .base_translator import BUILTIN_PROMPT, Base, BatchMismatch
 from .capabilities import REASONING_ALLOWANCE_TOKENS
 from .claude_batch import usable_reply
 from ..request_retry import RequestRefused, request_attempts
@@ -254,7 +254,7 @@ class Claude(Base):
         # batch prompts have extra instructions but a stock-prompt batch must
         # still unwrap a fence.
         self.prompt_template, self.prompt_sys_msg, self._uses_stock_prompt = (
-            resolve_prompt((prompt_template,), (prompt_sys_msg,))
+            self.translation_prompt(prompt_template, prompt_sys_msg)
         )
         self.temperature = temperature
         self.context_flag = context_flag

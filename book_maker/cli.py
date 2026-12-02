@@ -93,6 +93,7 @@ from book_maker.translator import (
     ROUTE_DICT,
 )
 from book_maker.redaction import redact
+from book_maker.translator.base_translator import Base, builtin_pair
 from book_maker.translator.capabilities import ModelUnavailable
 from book_maker.translator.claude_batch import BatchFailed
 from book_maker.utils import LANGUAGES, TO_LANGUAGE_CODE, parse_language_spec
@@ -1456,6 +1457,19 @@ def run_to_epub(options, argv):
         raise SystemExit(130)
 
 
+def preview_has_custom_prompt(facts):
+    if not facts.options.prompt_arg:
+        return any(map(env.get, PROMPT_ENV_VARS))
+    prompt = facts.prompt_config or {}
+    resolve = getattr(
+        facts.translate_model, "translation_prompt", Base.translation_prompt
+    )
+    if not prompt or prompt.get("style"):
+        return True
+    user, system, _ = resolve(prompt.get("user"), prompt.get("system"))
+    return not builtin_pair(user, system)
+
+
 def main(argv=None, *, markdown_loader_class=None):
     """The command line, and the one seam an in-process caller may use.
 
@@ -1563,6 +1577,17 @@ def main(argv=None, *, markdown_loader_class=None):
         # optimistic one — and the notice names both numbers.
         from book_maker.loader.plan import derived_token_budget, plan_budget_notice
 
+        dry_format, dry_model = preview_endpoint(options)
+        dry_facts = run_facts(
+            options,
+            given,
+            book_type="epub",
+            api_format=dry_format,
+            translate_model=dry_model,
+            batch_units=batch_units,
+            # C32 asks it; the preview is an epub by construction
+            classify_mode=resolve_classify_mode(options, "epub")[0],
+        )
         dry_route = "session" if options.context_mode == "session" else None
         if accumulated_num_given:
             # 0, not None: an explicit 1 turns every grouping rule off, and
@@ -1573,7 +1598,7 @@ def main(argv=None, *, markdown_loader_class=None):
             # prompt overhead: None, and the floor stands.
             dry_budget = derived_token_budget(None, dry_route or "schema")
             print(plan_budget_notice(None, dry_route))
-            if options.prompt_arg or any(map(env.get, PROMPT_ENV_VARS)):
+            if preview_has_custom_prompt(dry_facts):
                 # The real run measures its own prompt; a fat custom one —
                 # flag or environment — can raise the budget past the floor
                 # and group differently.
@@ -1607,20 +1632,7 @@ def main(argv=None, *, markdown_loader_class=None):
         # What this preview cannot know: whether the real run will be in plan
         # mode at all, and how far the endpoint will be trusted with one
         # request. Both change the numbers just printed.
-        dry_format, dry_model = preview_endpoint(options)
-        check_compatibility(
-            run_facts(
-                options,
-                given,
-                book_type="epub",
-                api_format=dry_format,
-                translate_model=dry_model,
-                batch_units=batch_units,
-                # C32 asks it; the preview is an epub by construction
-                classify_mode=resolve_classify_mode(options, "epub")[0],
-            ),
-            rules=DRY_RUN_RULES,
-        )
+        check_compatibility(dry_facts, rules=DRY_RUN_RULES)
         plan_path = f"{os.path.splitext(options.book_name)[0]}_plan.json"
         if os.path.exists(plan_path):
             print(

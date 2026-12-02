@@ -79,6 +79,10 @@ BUILTIN_PROMPT = MappingProxyType(
 )
 
 
+def builtin_pair(user, system):
+    return user == BUILTIN_PROMPT["user"] and system == BUILTIN_PROMPT["system"]
+
+
 def resolve_prompt(user_sources, system_sources, no_system=""):
     """The prompt a route sends: `(user template, system message, stock)`.
 
@@ -98,7 +102,7 @@ def resolve_prompt(user_sources, system_sources, no_system=""):
     still does; a system message given on its own still gets the built-in
     user template beneath it. Decided by where each section came from, never
     by what it says: a supplied template that happens to read like the
-    built-in one is still the operator's.
+    built-in one does not implicitly select a different system message.
 
     A system message counts as supplied when any source holds one at all, so
     an explicitly empty one stays empty (`no_system`, the route's spelling of
@@ -112,7 +116,8 @@ def resolve_prompt(user_sources, system_sources, no_system=""):
         system = BUILTIN_PROMPT["system"]
     else:
         system = no_system
-    return custom_user or BUILTIN_PROMPT["user"], system, stock
+    user = custom_user or BUILTIN_PROMPT["user"]
+    return user, system, stock or builtin_pair(user, system)
 
 
 class BatchMismatch(Exception):
@@ -1094,6 +1099,10 @@ class Base(ABC):
 
     # Refusals of one rung, by one model, before we stop offering it.
     RUNG_REFUSAL_THRESHOLD = 2
+
+    @staticmethod
+    def translation_prompt(user, system):
+        return resolve_prompt((user,), (system,))
 
     def __init__(self, key, language) -> None:
         # Registered before the first request: an endpoint that refuses a key

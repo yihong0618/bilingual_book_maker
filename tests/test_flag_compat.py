@@ -1696,3 +1696,15 @@ def test_the_codex_preamble_warning_needs_the_codex_model_to_classify(
         **resolved,
     )
     assert ("A11" in tripped(f)) is fires
+
+
+def test_a_preview_with_the_builtin_pair_file_needs_no_custom_budget_notice(tmp_path):
+    proc = _cli(
+        "--book_name",
+        str(_book(tmp_path)),
+        "--plan-dry-run",
+        "--prompt",
+        str(REPO / "prompt_template.json"),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "assumes the stock prompt overhead" not in _flat(proc)

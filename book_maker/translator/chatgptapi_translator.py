@@ -469,6 +469,17 @@ class ChatGPTAPI(Base):
     quiet = False
     style_note = None
 
+    @staticmethod
+    def translation_prompt(user, system):
+        return resolve_prompt(
+            (user, environ.get(PROMPT_ENV_MAP["user"])),
+            (
+                system,
+                environ.get("OPENAI_API_SYS_MSG"),  # deprecated; prefer BBM_*
+                environ.get(PROMPT_ENV_MAP["system"]),
+            ),
+        )
+
     def __init__(
         self,
         key,
@@ -503,13 +514,8 @@ class ChatGPTAPI(Base):
         # message translated a whole book under an exported variable instead.
         # It is a deprecated fallback now, and the CLI says so when both are
         # present.
-        self.prompt_template, self.prompt_sys_msg, _ = resolve_prompt(
-            (prompt_template, environ.get(PROMPT_ENV_MAP["user"])),
-            (
-                prompt_sys_msg,
-                environ.get("OPENAI_API_SYS_MSG"),  # deprecated; prefer BBM_*
-                environ.get(PROMPT_ENV_MAP["system"]),
-            ),
+        self.prompt_template, self.prompt_sys_msg, _ = self.translation_prompt(
+            prompt_template, prompt_sys_msg
         )
         self.temperature = temperature
         self.model_list = None

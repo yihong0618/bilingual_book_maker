@@ -183,6 +183,14 @@ class Gemini(Base):
     # __init__ — a subclass, a test double — still answers.
     style_note = None
 
+    @staticmethod
+    def translation_prompt(user, system):
+        return resolve_prompt(
+            (user, environ.get(PROMPT_ENV_MAP["user"])),
+            (system, environ.get(PROMPT_ENV_MAP["system"])),
+            no_system=None,  # Allow None, but not empty string
+        )
+
     def __init__(
         self,
         key,
@@ -201,10 +209,8 @@ class Gemini(Base):
         # generativelanguage.googleapis.com regardless.
         self.api_base = api_base
         self.context_flag = context_flag
-        self.prompt, self.prompt_sys_msg, _ = resolve_prompt(
-            (prompt_template, environ.get(PROMPT_ENV_MAP["user"])),
-            (prompt_sys_msg, environ.get(PROMPT_ENV_MAP["system"])),
-            no_system=None,  # Allow None, but not empty string
+        self.prompt, self.prompt_sys_msg, _ = self.translation_prompt(
+            prompt_template, prompt_sys_msg
         )
         # `--prompt`'s style section. It used to fall into **kwargs and be
         # discarded here, so a style this route was given was never sent.
