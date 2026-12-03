@@ -41,25 +41,17 @@ from rich import print
 
 from book_maker.glossary import Glossary
 
-
-# Until the loader first calls after_checkpoint(), run a due handoff before
-# the next translation request. From that first call on, wait for checkpoints.
-@dataclass
-class _RunHandoffs:
-    pending: list
-    checkpoint_seen: bool = False
-
-    def finish_pending(self):
-        while self.pending:
-            self.pending.pop(0)()
-
-
+# A handoff that is due runs when the loader reports a checkpoint or before
+# the next translation request, whichever comes first, so no loader path can
+# leave it out. A unit that needs several requests may therefore hand off
+# between them; if the endpoint refuses that handoff, the requests that unit
+# has made so far are not saved.
 _handoffs = ContextVar("checkpoint_handoffs", default=None)
 
 
 @contextmanager
 def checkpoint_handoffs():
-    token = _handoffs.set(_RunHandoffs([]))
+    token = _handoffs.set([])
     try:
         yield
     finally:
@@ -67,31 +59,25 @@ def checkpoint_handoffs():
 
 
 def schedule_handoff(compact):
-    run = _handoffs.get()
-    if run is None:
+    pending = _handoffs.get()
+    if pending is None:
         compact()
-    elif compact not in run.pending:
-        run.pending.append(compact)
+    elif compact not in pending:
+        pending.append(compact)
 
 
 def handoff_due():
-    run = _handoffs.get()
-    return bool(run and run.pending)
+    return bool(_handoffs.get())
 
 
-def after_checkpoint():
-    run = _handoffs.get()
-    if run is not None:
-        run.checkpoint_seen = True
-        run.finish_pending()
+def finish_pending_handoffs():
+    pending = _handoffs.get()
+    while pending:
+        pending.pop(0)()
 
 
-def before_translation_request():
-    # No loader opts in. Once it has reported a checkpoint, even if no handoff
-    # was due there, do not compact between requests for the next saved unit.
-    run = _handoffs.get()
-    if run is not None and not run.checkpoint_seen:
-        run.finish_pending()
+after_checkpoint = finish_pending_handoffs
+before_translation_request = finish_pending_handoffs
 
 
 # Estimated, never billed. A chars-based estimate is what the budget table was
