@@ -202,6 +202,17 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   python3 make_book.py --book_name test_books/animal_farm.epub --api_base http://localhost:11434/v1 --model ${ollama_model_name} --use_context session
   ```
 
+* [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX)
+
+  Translate on Apple Silicon with a local [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX)
+  server, which serves MLX models over an OpenAI-compatible API on port 8000.
+  No key is needed; `--model` is an id from `http://localhost:8000/v1/models`.
+
+  ```shell
+  rapid-mlx serve qwen3.5-4b-4bit
+  python3 make_book.py --book_name test_books/animal_farm.epub --api_base http://localhost:8000/v1 --model mlx-community/Qwen3.5-4B-MLX-4bit --use_context session --no-thinking
+  ```
+
 * [groq](https://console.groq.com/keys)
 
   `--model` is required: GroqCloud's catalogue turns over, so pick a current
