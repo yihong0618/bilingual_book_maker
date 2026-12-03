@@ -1,13 +1,16 @@
 import json
 import re
 import time
-import typing
 from os import environ
 from itertools import cycle
 
 from google import genai
 from google.genai import types, errors
 from rich import print
+
+# pydantic, which the SDK builds the reply schema with, takes only this
+# TypedDict before Python 3.12.
+from typing_extensions import TypedDict
 
 from .contributions import record_model
 from .base_translator import BUILTIN_PROMPT, Base, BatchMismatch, resolve_prompt
@@ -149,7 +152,7 @@ PROMPT_ENV_MAP = {
 BATCH_REPLY_SHAPE = "the reply did not contain a list of translated paragraphs"
 
 
-class TranslationResponse(typing.TypedDict):
+class TranslationResponse(TypedDict):
     """Schema for batch translation response."""
 
     translated_paragraphs: list[str]
