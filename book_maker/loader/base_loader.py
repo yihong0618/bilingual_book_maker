@@ -11,6 +11,7 @@ class BaseBookLoader(ABC):
     # What `save_file` joins its content lines with. The text writers all
     # join with a newline; srt separates its blocks with a blank line.
     SAVE_FILE_SEPARATOR = "\n"
+    output_encoding = "utf-8"
 
     @staticmethod
     def _is_special_text(text):
@@ -18,7 +19,7 @@ class BaseBookLoader(ABC):
 
     def save_file(self, book_path, content):
         try:
-            with open(book_path, "w", encoding="utf-8") as f:
+            with open(book_path, "w", encoding=self.output_encoding) as f:
                 f.write(self.SAVE_FILE_SEPARATOR.join(content))
         except Exception as e:
             raise Exception("can not save file") from e
@@ -51,33 +52,36 @@ class BaseBookLoader(ABC):
     def make_bilingual_book(self):
         pass
 
-    def load_state(self):
-        """The resume file as a list of already-translated pieces.
+    def _resolved_prompt(self):
+        """The prompt the run sends, not the one the command typed.
 
-        JSON, with a plain-lines fallback for the files earlier versions
-        wrote. Overridden where a loader keeps another shape on disk.
+        `--prompt` is only one of the places a prompt comes from: the
+        environment (`$OPENAI_API_SYS_MSG`, `$BBM_CHATGPTAPI_*_MSG`), the
+        route's own default and the `--source_lang` note all settle
+        into it. Hashing the raw `--prompt` config missed every one of
+        them, so exporting a different system message and resuming spliced
+        two sets of instructions into one book without a word.
+
+        A route that cannot answer (a fixed MT engine, a test double built
+        without the base's `__init__`) falls back to the raw config, which
+        is what the fingerprint had before and still binds `--prompt`.
         """
+        model = self.translate_model
         try:
-            with open(self.bin_path, encoding="utf-8") as f:
-                content = f.read()
-                try:
-                    state = json.loads(content)
-                except json.JSONDecodeError:
-                    state = content.splitlines()
-                if not isinstance(state, list):
-                    raise ValueError("resume file must contain a list")
-                self.p_to_save = state
-        except Exception as e:
-            raise Exception("can not load resume file") from e
+            return model.resolved_prompt_parts()
+        except Exception:
+            return self._prompt_config or {}
+
+    @staticmethod
+    def _legacy_state(content):
+        try:
+            state = json.loads(content)
+        except json.JSONDecodeError:
+            state = content.splitlines()
+        if not isinstance(state, list):
+            raise ValueError("resume file must contain a list")
+        return state
 
     @abstractmethod
     def _save_temp_book(self):
         pass
-
-    def _save_progress(self):
-        """Write the resume file `load_state` reads back."""
-        try:
-            with open(self.bin_path, "w", encoding="utf-8") as f:
-                json.dump(self.p_to_save, f, ensure_ascii=False)
-        except Exception as e:
-            raise Exception("can not save resume file") from e

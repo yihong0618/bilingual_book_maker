@@ -214,7 +214,7 @@ class TestPatience:
         assert len(sleeps) == 40
         assert max(sleeps) == backend.wait_cap
 
-    @pytest.mark.parametrize("status", [400, 401, 403, 422])
+    @pytest.mark.parametrize("status", [400, 401, 402, 403, 422])
     def test_the_request_s_own_fault_is_fatal_at_once(self, status):
         sleeps = []
         transport = Transport(

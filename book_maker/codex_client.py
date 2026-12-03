@@ -756,9 +756,18 @@ class CodexAppServer:
         if status != "completed":
             message = (turn.get("error") or {}).get("message") or status
             raise CodexTurnFailed(f"the codex turn did not complete: {message}")
-        for item in turn.get("items") or []:
-            if item.get("type") == "agentMessage" and item.get("text"):
+        messages = [
+            m for m in turn.get("items") or [] if m.get("type") == "agentMessage"
+        ]
+        for item in reversed(messages):
+            if item.get("phase") == "final_answer" and item.get("text"):
                 return item["text"]
+        if (
+            len(messages) == 1
+            and messages[0].get("phase") is None
+            and messages[0].get("text")
+        ):
+            return messages[0]["text"]
         raise CodexTurnFailed("the codex turn produced no assistant message")
 
     def _await_notification(self, matches, timeout, mark):

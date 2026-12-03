@@ -19,6 +19,7 @@ from openai import (
     APITimeoutError,
     AuthenticationError,
     BadRequestError,
+    InternalServerError,
     NotFoundError,
     PermissionDeniedError,
     RateLimitError,
@@ -126,10 +127,36 @@ class TestProbeErrorTaxonomy:
         with pytest.raises(ProbeDeferred):
             probe_structured_output(_client(Mock(side_effect=error)), "m")
 
+    @pytest.mark.parametrize("status", [502, 503, 504])
+    def test_gateway_outage_does_not_persist_a_verdict(self, status):
+        client = _client(
+            Mock(
+                side_effect=[
+                    _api_error(InternalServerError, status),
+                    _completion('{"probe":"schema_ok"}'),
+                ]
+            )
+        )
+        ledger = CapabilityLedger()
+
+        def probe(model):
+            return probe_structured_output(client, model)
+
+        assert ledger.ensure_verdict("m", probe) is False
+        assert ledger.ensure_verdict("m", probe) == "strict"
+
+    @pytest.mark.parametrize(
+        "degree,method",
+        [("shape", "JSON schema for grouped"), ("json", "JSON object mode")],
+    )
+    def test_probe_names_the_grouped_method(self, degree, method, capsys):
+        CapabilityLedger().record("model", degree)
+        assert method in " ".join(capsys.readouterr().out.split())
+
     def test_ambiguous_failures_grade_as_unusable(self):
         """A 500 from a quirky local server: not usable, but not fatal either."""
         verdict = probe_structured_output(
-            _client(Mock(side_effect=RuntimeError("boom"))), "m"
+            _client(Mock(side_effect=_api_error(InternalServerError, 500))), "m"
         )
         assert verdict.startswith("request rejected")
 
@@ -452,76 +479,27 @@ class TestRouteVerification:
 
         assert [c.kwargs["model"] for c in create.call_args_list] == ["a", "b", "c"]
 
-    def test_a_partial_list_narrows_to_what_answers(self):
-        client = _route_client(
-            Mock(
-                side_effect=[
-                    _completion("PONG"),
-                    _api_error(NotFoundError, 404, "no such model"),
-                    _completion("PONG"),
-                ]
-            ),
-            ids=["a", "c"],
+    def test_a_refusal_stops_before_another_model_or_a_listing(self):
+        create = Mock(
+            side_effect=[
+                _completion("PONG"),
+                _api_error(NotFoundError, 404, "no model"),
+            ]
         )
+        client = _route_client(create, ids=["a", "c"])
+        with pytest.raises(ModelUnavailable):
+            verify_model_routes(client, ["a", "ghost", "c"])
+        assert create.call_count == 2
 
-        result = verify_model_routes(client, ["a", "ghost", "c"])
-
-        assert result["success"] is True
-        assert result["available_models"] == ["a", "c"]
-        assert result["unavailable_models"] == ["ghost"]
-
-    def test_a_model_only_a_transport_error_stood_between_is_kept(self, capsys):
-        """Not an answer about the model, so it is not evidence against it."""
-        client = _route_client(Mock(side_effect=APIConnectionError(request=REQUEST)))
-
-        result = verify_model_routes(client, ["m"])
-
-        assert result["success"] is True
+    def test_a_transport_error_retries_the_same_model(self, monkeypatch):
+        waits = []
+        monkeypatch.setattr("time.sleep", waits.append)
+        create = Mock(
+            side_effect=[APIConnectionError(request=REQUEST), _completion("PONG")]
+        )
+        result = verify_model_routes(_route_client(create), ["m"])
         assert result["available_models"] == ["m"]
-        assert "could not confirm" in capsys.readouterr().out
-
-    def test_nothing_usable_fails_loud_and_quotes_the_listing(self, capsys):
-        client = _route_client(
-            Mock(side_effect=_api_error(NotFoundError, 404, "no such model")),
-            ids=["real-model"],
-        )
-
-        result = verify_model_routes(client, ["a", "b"])
-
-        assert result["success"] is False
-        assert result["available_models"] == []
-        assert result["unavailable_models"] == ["a", "b"]
-        # the one place the listing is still useful: a hint in the refusal
-        assert result["api_models"] == ["real-model"]
-        assert "real-model" in capsys.readouterr().out
-
-    def test_an_endpoint_with_no_listing_still_reports_the_refusal(self, capsys):
-        """A server with only /chat/completions must still say what happened."""
-        client = _route_client(
-            Mock(side_effect=_api_error(NotFoundError, 404, "no such model"))
-        )
-
-        result = verify_model_routes(client, ["ghost"])
-
-        assert result["success"] is False
-        assert result["api_models"] is None
-        assert "ghost" in capsys.readouterr().out
-
-    def test_a_broken_listing_does_not_break_the_verdict(self):
-        """The hint is best effort; it must not turn a refusal into a crash."""
-        client = SimpleNamespace(
-            models=SimpleNamespace(list=Mock(side_effect=RuntimeError("boom"))),
-            chat=SimpleNamespace(
-                completions=SimpleNamespace(
-                    create=Mock(side_effect=_api_error(NotFoundError, 404, "nope"))
-                )
-            ),
-        )
-
-        result = verify_model_routes(client, ["ghost"])
-
-        assert result["success"] is False
-        assert result["api_models"] is None
+        assert waits == [1]
 
 
 class TestBadRequestClassification:
@@ -567,3 +545,27 @@ class TestProbesCarryTheRunsExtraBody:
         probe_model_route(_route_client(create), "m")
 
         assert create.call_args.kwargs["extra_body"] is None
+
+
+@pytest.mark.parametrize(
+    "statuses", [(502, 503, 504, 429), (408, 409, "timeout", "connection")]
+)
+def test_deferrals_share_one_limit_for_the_optional_probe(capsys, statuses):
+    errors = {
+        "timeout": APITimeoutError(request=REQUEST),
+        "connection": APIConnectionError(request=REQUEST),
+    }
+    create = Mock(
+        side_effect=[
+            errors[s] if s in errors else _api_error(InternalServerError, s)
+            for s in statuses
+        ]
+    )
+    client = _client(create)
+    ledger = CapabilityLedger()
+    for _ in range(10):
+        assert not ledger.ensure_verdict(
+            "model", lambda model: probe_structured_output(client, model)
+        )
+    assert create.call_count == 4
+    assert "using delimiter method" in " ".join(capsys.readouterr().out.split())

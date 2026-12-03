@@ -42,6 +42,7 @@ def no_docling_pass(monkeypatch):
 
 def stages(seen):
     def prepare_stage(bundle, source, **kwargs):
+        bundle.create()
         seen.append(("prepare", Path(source).suffix, kwargs.get("parser")))
         bundle.source.write_text("# Title\n\nProse.\n", encoding="utf-8")
 
@@ -90,7 +91,7 @@ def test_datalab_reaches_the_extract_stage_and_docling_is_never_loaded(
     monkeypatch.chdir(pdf.parent)
     to_epub.pdf_to_epub(
         pdf,
-        [*TRANSLATION, "--provider", "openai"],
+        ["--language", "zh-hans", "--provider", "openai"],
         pdf_parser="datalab",
         **stages(seen),
     )

@@ -32,9 +32,11 @@ import math
 import os
 import re
 import shutil
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from book_maker.files import replacement_for
 from .bundle import ASSETS_DIR, sha256_bytes, sha256_file
 from .errors import PipelineError
 from .messages import (
@@ -435,6 +437,7 @@ def forget(bundle):
     is no longer there, and the next run would draw nothing.
     """
     data = bundle.read_manifest()
+    bundle.work_file(PENDING_DRAWING).unlink(missing_ok=True)
     old = data.pop("figures", None)
     if old is None:
         return
@@ -480,7 +483,53 @@ def shown_markdown(text):
     return _HIDDEN.sub("", text)
 
 
-def render_figures(bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT):
+def extracted_pdf(bundle):
+    """The PDF this bundle was extracted from, the same bytes, or a refusal."""
+    source = bundle.read_manifest().get("source") or {}
+    origin = source.get("origin")
+    if source.get("kind") != "pdf" or not origin:
+        raise PipelineError(
+            "--figure-policy needs a bundle extracted from a PDF", stage="export"
+        )
+    pdf = Path(origin)
+    if not pdf.is_file() or sha256_file(pdf) != source.get("origin_sha256"):
+        raise PipelineError(
+            f"the PDF this bundle was extracted from is not at {pdf} as it "
+            f"was; the figures cannot be drawn again",
+            stage="export",
+        )
+    return pdf
+
+
+PENDING_DRAWING = "export-figures.json"
+
+
+def _stage_drawing(bundle, block):
+    with replacement_for(bundle.work_file(PENDING_DRAWING)) as temporary:
+        temporary.write_text(json.dumps(block), encoding="utf-8")
+
+
+@contextmanager
+def export_figures(bundle, policy):
+    """Commit a requested redraw's record only when its EPUB passes validation."""
+    pending = bundle.work_file(PENDING_DRAWING)
+    staged = (
+        json.loads(pending.read_text(encoding="utf-8")) if pending.is_file() else None
+    )
+    if policy is None and staged is None:
+        yield
+        return
+    pdf = extracted_pdf(bundle) if policy is not None else None
+    policy = policy or FigurePolicy.from_manifest(staged["policy"])
+    block = render_figures(bundle, pdf, policy, publish=False, staged=staged)
+    yield
+    record_drawing(bundle, block)
+    pending.unlink(missing_ok=True)
+
+
+def render_figures(
+    bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT, *, publish=True, staged=None
+):
     """Draw the bundle's figures at `policy`, unless they already are.
 
     Called after the extraction (whether it ran or was reused) and before
@@ -529,12 +578,21 @@ def render_figures(bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT):
     digest = records_digest(records)
     old = manifest.get("figures")
     wanted = policy.to_manifest()
+    if staged and _still_drawn(bundle, staged, wanted, digest, records):
+        return staged
     if _still_drawn(bundle, old, wanted, digest, records):
+        bundle.work_file(PENDING_DRAWING).unlink(missing_ok=True)
         return old
 
     # Forgotten before the first file is touched: a drawing interrupted
     # half-way is then drawn again on the next run, whatever it asks for.
-    forget(bundle)
+    if not publish:
+        # Keep the requested policy across an interruption during the draw;
+        # after the last file is complete its record replaces this intent.
+        pdf_path = pdf_path or extracted_pdf(bundle)
+        _stage_drawing(bundle, {"policy": wanted})
+    else:
+        forget(bundle)
     failed, lines, total, files, native = [], [], 0, {}, 0
     # Only a drawing reads the PDF's bytes.
     masked = masked_sizes(pdf_path) if records else None
@@ -587,8 +645,10 @@ def render_figures(bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT):
         "records_sha256": digest,
         "files": files,
     }
-    bundle.update_manifest(figures=block)
-    bundle.add_limitations(lines)
+    if not publish:
+        _stage_drawing(bundle, block)
+    else:
+        record_drawing(bundle, block)
     if records:
         if (
             old
@@ -611,6 +671,19 @@ def render_figures(bundle, pdf_path, policy=FIGURE_POLICY_DEFAULT):
         if native:
             print(FIGURES_NATIVE.format(count=native, policy=policy.describe()))
     return block
+
+
+def record_drawing(bundle, block):
+    """Commit a finished drawing, after archive validation for explicit export."""
+    data = bundle.read_manifest()
+    old = data.get("figures") or {}
+    if block is None or block == old:
+        return
+    previous = old.get("limitations", [])
+    retained = [line for line in data.get("limitations", []) if line not in previous]
+    data["limitations"] = list(dict.fromkeys(retained + block["limitations"]))
+    data["figures"] = block
+    bundle.write_manifest(data)
 
 
 def _read_records(path, named):

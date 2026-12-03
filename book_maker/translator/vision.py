@@ -26,6 +26,7 @@ import re
 from rich import print
 from rich.markup import escape
 
+from ..request_retry import refused_by_provider
 from ..redaction import redact
 from .capabilities import (
     PROBE_FATAL_ERRORS,
@@ -210,6 +211,8 @@ def probe_image(client, model, extra_body=None, *, rng=None, on_usage=None):
                 return "unsupported"
             raise
         except Exception as e:
+            if refused_by_provider(e):
+                raise
             _say_unsupported(model, f"request rejected: {redact(e)}")
             return "unsupported"
 

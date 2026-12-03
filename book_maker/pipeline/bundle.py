@@ -14,15 +14,16 @@ book: fingerprints of what went in, what each stage produced, and the
 limitations that were reported. It never holds a credential.
 """
 
-import hashlib
 import json
 import os
 import re
 import time
 from pathlib import Path
 
+from book_maker.files import sha256_bytes, sha256_text, sha256_file
+
 from .errors import PipelineError
-from .messages import OCR_LANG_EMPTY
+from .messages import OCR_LANG_EMPTY, PAGES_OUT_OF_ORDER
 
 SCHEMA_VERSION = 1
 
@@ -38,24 +39,9 @@ WORK_DIR = ".work"
 TRANSLATE_STATE = "translate.state.json"
 TRANSLATE_RESULT = "translate.result.json"
 TRANSLATE_TEMP = "translate.partial.txt"
+DOCLING_PROVENANCE = "docling.provenance.json"
 EXTRACTION_JOB = "extraction.job.json"
 SUBMIT_UNKNOWN = "extraction.submit-unknown.json"
-
-
-def sha256_bytes(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def sha256_text(text):
-    return sha256_bytes(text.encode("utf-8"))
-
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def contained_path(root, relative, *, what="path"):
@@ -117,6 +103,8 @@ def parse_pages(spec):
             raise PipelineError("pages are numbered from 1; page 0 does not exist")
         if end < start:
             raise PipelineError(f"page range {part.strip()!r} ends before it starts")
+        if ranges and start < ranges[-1][0]:
+            raise PipelineError(PAGES_OUT_OF_ORDER)
         ranges.append((start, end))
     return ranges
 
@@ -230,7 +218,9 @@ class Bundle:
         os.replace(temporary, self.manifest_path)
 
     def update_manifest(self, **sections):
-        data = self.read_manifest()
+        return self._write_updates(self.read_manifest(), sections)
+
+    def _write_updates(self, data, sections):
         for key, value in sections.items():
             if isinstance(value, dict) and isinstance(data.get(key), dict):
                 data[key].update(value)
@@ -239,15 +229,15 @@ class Bundle:
         self.write_manifest(data)
         return data
 
-    def set_stage(self, stage, status, **fields):
+    def set_stage(self, stage, status, *, sections=None, **fields):
+        """Publish a transition and any accompanying manifest sections together."""
         data = self.read_manifest()
         stages = data.setdefault("stages", {})
         record = stages.setdefault(stage, {})
         record["status"] = status
         record["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         record.update(fields)
-        self.write_manifest(data)
-        return data
+        return self._write_updates(data, sections or {})
 
     def stage_status(self, stage):
         return (self.read_manifest().get("stages", {}).get(stage) or {}).get("status")

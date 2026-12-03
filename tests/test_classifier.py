@@ -6,6 +6,8 @@ preference order that can take it; the reply is linted once for everybody
 id means stays the caller's.
 """
 
+from types import SimpleNamespace
+
 import pytest
 
 from book_maker.classifier import (
@@ -156,6 +158,23 @@ def test_describe_names_model_address_backends_and_source():
     assert c.describe() == (
         "gpt-5.6-luna at https://api.openai.com/v1 via schema/session (cli)"
     )
+
+
+@pytest.mark.parametrize("own_base", [True, False], ids=["own", "translator"])
+def test_the_address_shown_has_no_credentials(own_base):
+    # Printed in the "classifier:" line, the plan mode line and the usage
+    # line: userinfo or a query string may carry a key, so neither is shown.
+    private = "https://name:secret@classify.example:8443/v1?token=secret"
+    translator = SimpleNamespace(api_base=private)
+    c = Classifier(
+        translator,
+        "m",
+        backends=[Fake("schema")],
+        source="cli",
+        base=private if own_base else None,
+    )
+    assert c.where() == "https://classify.example:8443/v1"
+    assert c.describe() == "m at https://classify.example:8443/v1 via schema (cli)"
 
 
 def test_the_classifier_reports_its_backend_s_meter():

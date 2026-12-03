@@ -10,6 +10,7 @@ Stdlib only, deliberately: the check runs before the book is handed to any
 reader, so it cannot depend on one.
 """
 
+import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -121,3 +122,10 @@ def check_epub(path):
         if any(algorithm not in FONT_OBFUSCATION for algorithm in algorithms):
             return "drm"
     return "ok"
+
+
+def require_unprotected_epub(path):
+    """Give every reader the same refusal, before reading protected content."""
+    if check_epub(path) == "drm":
+        print(DRM_MESSAGE, file=sys.stderr)
+        raise SystemExit(1)

@@ -274,9 +274,6 @@ class TestStructuredIdEcho:
 class _HalvingFake:
     """Raises BatchMismatch for any batch containing the poison text."""
 
-    TRANSLATION_ERROR_MARKER = "[Translation failed for this paragraph]"
-    _fatal_error_detected = False
-
     def __init__(self):
         self.batch_calls = []
         self.single_calls = []
@@ -354,9 +351,6 @@ class _MarkerBatchFake:
     the ladder converges.
     """
 
-    TRANSLATION_ERROR_MARKER = None
-    _fatal_error_detected = False
-
     def __init__(self, shift_at=None, drop_markers=False, duplicate_into=None):
         self.shift_at = shift_at
         self.drop_markers = drop_markers
@@ -399,9 +393,7 @@ def _marker_loader():
     loader.translation_style = ""
     loader.single_translate = False
     loader.exclude_translate_tags = "sup,code"
-    loader.helper = EPUBBookLoaderHelper(
-        SimpleNamespace(TRANSLATION_ERROR_MARKER=None), "", False, "zh-Hans"
-    )
+    loader.helper = EPUBBookLoaderHelper(SimpleNamespace(), "", False, "zh-Hans")
     return loader
 
 
@@ -548,7 +540,6 @@ class TestShiftedReplyIsCaughtByItsMarkers:
         # owning no markers, so a stray token reached reader-visible prose
         soup, units = _three_units()
         loader = _marker_loader()
-        loader.translate_model = SimpleNamespace(TRANSLATION_ERROR_MARKER=None)
         token = next(iter(units[1].markers))
 
         loader._insert_plan_translation(units[0], f"T[alpha] {token}")
@@ -623,9 +614,6 @@ class _MergingBatchFake:
     the tail so the count still matches. Halves are answered straight, so the
     ladder converges.
     """
-
-    TRANSLATION_ERROR_MARKER = None
-    _fatal_error_detected = False
 
     def __init__(self, merge_at=None):
         self.merge_at = merge_at
@@ -724,8 +712,6 @@ class TestCountCompensatedShiftIsCaughtByItsNumbers:
 
         loader = EPUBBookLoader.__new__(EPUBBookLoader)
         loader.translate_model = SimpleNamespace(
-            TRANSLATION_ERROR_MARKER=None,
-            _fatal_error_detected=False,
             translate_list=lambda _texts: list(cjk),
         )
         assert loader._translate_texts_aligned(texts) == cjk

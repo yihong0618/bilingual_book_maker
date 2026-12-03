@@ -11,7 +11,7 @@
 ## 你会得到什么
 
 - 输入文件旁边的 `<name>_bilingual.srt`。每一块都保留序号和时间轴，原文后面紧跟译文。使用 `--single_translate` 时只有译文。
-- 按 Ctrl+C 或出错时：`<name>_bilingual_temp.srt` 和一个检查点。用 `--resume` 重跑。
+- 按 Ctrl+C 或出错时：`<name>_bilingual_temp.srt` 和一个检查点。用 `--resume` 重跑。检查点属于这个文件、`--accumulated_num`、语言和提示词：为另一组设置保存的进度会被拒绝，换一个模型或 key 则可以接着翻完。
 
 ## 推荐命令
 
@@ -41,7 +41,7 @@ bbook_maker \
 | `--source_lang LANGUAGE` | 明确给出源语言。会写进每一个大模型提示词；在 `qwen` 和 `customapi` 上作为一个字段发送。 |
 | `--prompt VALUE_OR_FILE` | 自定义提示词：`user` 模板（必须包含 `{text}`）、`system`、`style`。 |
 | `--temperature FLOAT` | 采样温度，用于接受这一参数的格式。 |
-| `--no-thinking` | 要求模型回答之前不做推理。在 OpenAI 形式的路线上，这个字段会自动协商；anthropic 上是 `thinking: disabled`；codex 上会被拒绝。 |
+| `--no-thinking` | 要求模型回答之前不做推理。在 OpenAI 形式的路线上，这个字段会自动协商；anthropic 上协商的是 `thinking` 的值（先 `disabled`，再 `between_tools`，最后不带）；codex 上会被拒绝。 |
 | `--extra_body JSON` | openai 和 anthropic 路线上额外的请求体字段。 |
 | `--extra_headers JSON` | openai 和 anthropic 路线上额外的 HTTP 头。 |
 | `--interval SECONDS` | 请求之间的间隔。只有 gemini 格式使用它。 |
@@ -73,5 +73,5 @@ bbook_maker \
 - `--no_disclosure`、`--translation-metadata`：输出不带署名行，也不带元数据文件；运行时会给出警告。
 - `--retranslate`：仅用于 EPUB；会被拒绝。
 - `--quiet`：仅用于 EPUB；运行时会给出警告。
-- `--batch`、`--batch-use`：SRT 加载器没有实现 Batch API。
+- `--batch`、`--batch-use`：SRT 加载器没有实现 Batch API；会被拒绝。
 - `--to-epub`、`--pdf-ocr`、`--ocr-replace-layer`、`--device`、`--ocr-lang`、`--pages`、`--no-formula-images`、`--pdf_layout`、`--img-model`、`--img-base-url`、`--img-key`：仅用于 PDF。在这种格式上，`--to-epub` 会让运行停止；其余的会给出警告或不起作用（三个图像参数：运行时会警告只有 PDF 路线有图像这一步）。

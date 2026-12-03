@@ -46,15 +46,17 @@ bbook_maker --book_name book.epub \
 
 ## 命名端点：`--provider`
 
-用到不止一次的端点可以写下来，而不必每次重敲。先读工作目录下的 `bbm_providers.json`，再读 `~/.bbm/providers.json`；同名时项目里的条目优先。
+用到不止一次的端点可以写下来，而不必每次重敲。先读 `~/.bbm/providers.json`，再读工作目录下的 `bbm_providers.json`；同名时项目里的条目优先。
 
 ```json
 {
-  "nvidia": {
-    "api_style": "openai",
-    "base_url": "https://integrate.api.nvidia.com/v1",
-    "default_models": ["moonshotai/kimi-k2-thinking"],
-    "env_key": "NVIDIA_API_KEY"
+  "providers": {
+    "nvidia": {
+      "api_style": "openai",
+      "base_url": "https://integrate.api.nvidia.com/v1",
+      "default_models": ["moonshotai/kimi-k2-thinking"],
+      "env_key": "NVIDIA_API_KEY"
+    }
   }
 }
 ```
@@ -63,7 +65,7 @@ bbook_maker --book_name book.epub \
 bbook_maker --book_name book.epub --provider nvidia --language ja
 ```
 
-`api_style` 可以是任何指明端点的 `--api_format`——`openai`、`anthropic`、`gemini`、`qwen`、`groq`、`xai`、`litellm`——另外 `claude` 是 `anthropic` 的旧写法。其他任何 OpenAI 兼容主机都是 `openai`，地址写在 `base_url`。随仓库提供的 `bbm_providers.example.json` 为每种都准备了一个条目。明确传入的参数仍然优先于条目，而条目的 `env_key` 只跟着条目的地址走，不会更远。在条目自己的网关上要求另一种传输格式，并没有移动任何东西，所以仍会读取这个 key。`--api_base` 指向别处就会移动这次运行；在没有 `base_url` 的条目上用 `--api_format` 覆盖格式也会，因为这时地址是由格式提供的——key 不会为另一家厂商的主机读取，运行会说明它在比较哪两个地址。如果你本意是继续用它，请传 `--key`。`default_models` 只有一个 ID 时充当 `--model`，有多个时充当 `--model_list`；`env_key` 指明从哪个变量读取 key；文件里不放任何密钥。明确传入的一切都优先，所以 `--provider nvidia --model <id>` 会保留那个模型。未知的名字会报错，并列出两个文件。
+`api_style` 可以是任何指明端点的 `--api_format`——`openai`、`anthropic`、`gemini`、`qwen`、`groq`、`xai`、`litellm`——另外 `claude` 是 `anthropic` 的旧写法。其他任何 OpenAI 兼容主机都是 `openai`，地址写在 `base_url`。随仓库提供的 `bbm_providers.example.json` 为每种都准备了一个条目。明确传入的参数仍然优先于条目，而条目的 `env_key` 只跟着条目的地址走，不会更远。在条目自己的网关上要求另一种传输格式，并没有移动任何东西，所以仍会读取这个 key。`--api_base` 指向别处就会移动这次运行；在没有 `base_url` 的条目上用 `--api_format` 覆盖格式也会，因为这时地址是由格式提供的——条目的 `env_key` 就不会为另一家厂商的主机读取，运行会说明它在比较哪两个地址。格式自己的备用变量仍然有效：内置 `openai` 条目的 `OPENAI_API_KEY` 仍会作为 openai 格式的备用变量读取，运行也会说明这一点。如果你本意是在别处继续用条目的 key，请传 `--key`。`default_models` 只有一个 ID 时充当 `--model`，有多个时充当 `--model_list`；`env_key` 指明从哪个变量读取 key；文件里不放任何密钥。明确传入的一切都优先，所以 `--provider nvidia --model <id>` 会保留那个模型。未知的名字会报错，并列出读过的文件。
 
 ## OrcaRouter
 

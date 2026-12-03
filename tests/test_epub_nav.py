@@ -28,7 +28,7 @@ from book_maker.pipeline import epub_export, epub_nav  # noqa: E402
 from book_maker.pipeline.bundle import Bundle, sha256_file  # noqa: E402
 from book_maker.pipeline.epub_export import export_epub, validate_epub  # noqa: E402
 from book_maker.pipeline.errors import PipelineError  # noqa: E402
-from book_maker.pipeline.messages import NAV_INVALID  # noqa: E402
+from book_maker.pipeline.messages import NAV_INVALID, EXPORT_SAVED  # noqa: E402
 from book_maker.pipeline.preflight import inspect  # noqa: E402
 from book_maker.pipeline.translate import translate_bundle  # noqa: E402
 
@@ -313,14 +313,15 @@ def test_a_translated_heading_joins_its_entry_and_is_not_a_second_one(
         "Grain 1.1.1.1.1",
         "Chapter Two",
     ]
-    assert [t for _, t, _ in entries] == [f"{h} / 译:{h}" for h in headings]
+    # the fake's `译:` is written `译：` for a Chinese target
+    assert [t for _, t, _ in entries] == [f"{h} / 译：{h}" for h in headings]
     with zipfile.ZipFile(bundle.epub) as archive:
         body = "".join(
             archive.read(name).decode("utf-8")
             for name in archive.namelist()
             if name.endswith(".xhtml") and "nav" not in name
         )
-    assert "译:Book Title" in body
+    assert "译：Book Title" in body
 
 
 # --------------------------------------------------------------------------
@@ -472,7 +473,7 @@ def test_a_candidate_with_broken_navigation_never_replaces_the_book(
     monkeypatch.setattr(epub_export, "run_tool", break_the_nav)
     with pytest.raises(PipelineError) as refused:
         export_epub(bundle, pandoc=pandoc, title="A Book", language="zh-hans")
-    assert refused.value.detail.startswith(NAV_INVALID)
+    assert refused.value.detail.startswith(EXPORT_SAVED + NAV_INVALID)
     assert sha256_file(bundle.epub) == before
     assert bundle.epub.read_bytes() == good
     assert not bundle.work_file("book_bilingual.epub.part").exists()
@@ -488,7 +489,7 @@ def test_a_shallow_table_of_contents_is_not_a_publishable_book(
     monkeypatch.setattr(epub_export, "MAX_HEADING_LEVEL", 3)
     with pytest.raises(PipelineError) as refused:
         export_epub(bundle, pandoc=pandoc, title="A Book", language="zh-hans")
-    assert refused.value.detail.startswith(NAV_INVALID)
+    assert refused.value.detail.startswith(EXPORT_SAVED + NAV_INVALID)
     assert "7 heading(s)" in refused.value.detail
     assert sha256_file(bundle.epub) == before
 
@@ -542,7 +543,7 @@ def test_heading_shapes_survive_translation_then_navigation(
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     export_epub(bundle, pandoc=pandoc)
     entries = toc_entries(bundle.epub)
-    assert [label for _, label, _ in entries] == [f"{l} / 译:{l}" for l in labels]
+    assert [label for _, label, _ in entries] == [f"{l} / 译：{l}" for l in labels]
     assert [href.partition("#")[2] for _, _, href in entries] == anchors
     ast = parse_markdown(pandoc, bundle.bilingual_markdown.read_text())
     divs = [b for b in ast["blocks"] if b["t"] == "Div"]

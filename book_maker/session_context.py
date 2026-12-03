@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,6 +40,45 @@ from typing import NamedTuple
 from rich import print
 
 from book_maker.glossary import Glossary
+
+# A handoff that is due runs when the loader reports a checkpoint or before
+# the next translation request, whichever comes first, so no loader path can
+# leave it out. A unit that needs several requests may therefore hand off
+# between them; if the endpoint refuses that handoff, the requests that unit
+# has made so far are not saved.
+_handoffs = ContextVar("checkpoint_handoffs", default=None)
+
+
+@contextmanager
+def checkpoint_handoffs():
+    token = _handoffs.set([])
+    try:
+        yield
+    finally:
+        _handoffs.reset(token)
+
+
+def schedule_handoff(compact):
+    pending = _handoffs.get()
+    if pending is None:
+        compact()
+    elif compact not in pending:
+        pending.append(compact)
+
+
+def handoff_due():
+    return bool(_handoffs.get())
+
+
+def finish_pending_handoffs():
+    pending = _handoffs.get()
+    while pending:
+        pending.pop(0)()
+
+
+after_checkpoint = finish_pending_handoffs
+before_translation_request = finish_pending_handoffs
+
 
 # Estimated, never billed. A chars-based estimate is what the budget table was
 # derived from, so the knob and the math agree by construction; reading

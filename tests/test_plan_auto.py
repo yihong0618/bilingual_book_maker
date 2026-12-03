@@ -166,9 +166,6 @@ def test_a_probe_that_fails_is_not_the_same_as_an_endpoint_found_bare():
 class FakeModel:
     """Minimal translator satisfying EPUBBookLoader's expectations."""
 
-    TRANSLATION_ERROR_MARKER = None
-    _fatal_error_detected = False
-
     def __init__(self, key, language, **kwargs):
         pass
 
@@ -313,7 +310,7 @@ def test_auto_resuming_a_tag_mode_cache_never_pays_for_a_plan(tmp_path, capsys):
     loader.make_bilingual_book()
     out = " ".join(capsys.readouterr().out.split())
 
-    assert "plan mode skipped (resuming a tag-mode run)" in out
+    assert "this run continues in tag mode" in out
     assert ClassifyingModel.asked == 0
     assert not (src.parent / (src.stem + "_plan.json")).exists()
     assert not loader.plan_mode
@@ -544,3 +541,214 @@ def test_a_model_the_endpoint_refuses_is_one_line_not_a_traceback(tmp_path):
     assert "served none of the models" in " ".join(out.split())
     assert "Traceback" not in out
     assert not plan.exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "edited verdict",
+        "edited verdict and sentence",
+        "missing plan",
+        "missing plan and sentence",
+        "tag mode",
+        "tag and sentence",
+        "incompatible flag",
+    ],
+)
+def test_cli_cannot_replace_saved_plan_work_with_tag_translations(
+    tmp_path, monkeypatch, capsys, change
+):
+    from make_book import main
+    from book_maker.loader.epub_loader import EPUBBookLoader
+    from book_maker.translator import FORMAT_DICT
+
+    source = tmp_path / BOOK.name
+    shutil.copy(BOOK, source)
+    first = EPUBBookLoader(
+        str(source), ClassifyingModel, "dummy", False, language="zh-hans"
+    )
+    first.plan_mode = True
+    first.translate_tags = "auto"
+    first.plan_classify = "model"
+    first.only_filelist = "index_split_004.html"
+    first.is_test = True
+    first.test_num = 2
+    first.make_bilingual_book()
+    checkpoint = Path(first.bin_path)
+    progress = checkpoint.read_bytes()
+    edition = source.with_name(f"{source.stem}_bilingual.epub")
+    original = edition.read_bytes()
+    plan = source.with_name(f"{source.stem}_plan.json")
+    flags = ["--sentence_mode"] if change.endswith(" and sentence") else []
+    if change.startswith("missing plan"):
+        plan.unlink()
+    elif change.startswith("edited verdict"):
+        data = json.loads(plan.read_text())
+        data["signatures"][0]["action"] = "skip"
+        plan.write_text(json.dumps(data))
+    elif change == "tag and sentence":
+        flags = ["--translate-tags", "p", "--sentence_mode"]
+    elif change == "incompatible flag":
+        flags = ["--sentence_mode"]
+    else:
+        flags = ["--plan-classify", "none"]
+
+    calls = []
+
+    class RecordingEndpoint(ClassifyingModel):
+        def unexpected(self, *args, **kwargs):
+            calls.append(args)
+            raise AssertionError("the saved plan must be checked first")
+
+        _probe_verdict = preflight = structured_json = translate = translate_list = (
+            unexpected
+        )
+
+        def set_model_list(self, models):
+            pass
+
+    monkeypatch.setitem(FORMAT_DICT, "openai", RecordingEndpoint)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as refused:
+        main(
+            [
+                "--book_name",
+                str(source),
+                "--api_format",
+                "openai",
+                "--key",
+                "dummy",
+                "--resume",
+                "--only_filelist",
+                first.only_filelist,
+                *flags,
+            ]
+        )
+    assert refused.value.code == 1
+    assert not calls
+    assert checkpoint.read_bytes() == progress
+    assert edition.read_bytes() == original
+    out = " ".join(capsys.readouterr().out.split())
+    assert "plan mode skipped" not in out
+    assert {
+        "edited verdict": "different plan",
+        "missing plan": "If that run used --plan-classify all, resume with --plan-classify all",
+        "tag mode": "plan settings of that run",
+        "tag and sentence": "plan settings of that run",
+        "incompatible flag": "does not work with --sentence_mode",
+    }[
+        (
+            change.removesuffix(" and sentence")
+            if change.startswith(("edited", "missing"))
+            else change
+        )
+    ] in out
+
+
+@pytest.mark.parametrize(
+    "mode,first_flags", [("plan", []), ("tag", ["--plan-classify", "none"])]
+)
+def test_command_resumes_in_saved_mode(tmp_path, mode, first_flags):
+    flags = ["--test", "--test_num", "2", "--only_filelist", "index_split_004.html"]
+    first, _ = _cli(tmp_path, *flags, *first_flags, BBM_FAKE_PROBE="strict")
+    assert first.returncode == 0, first.stdout + first.stderr
+    resumed, _ = _cli(tmp_path, *flags, "--resume", BBM_FAKE_PROBE="strict")
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert resumed.stdout.count(f"this run continues in {mode} mode") == 1
+    assert (tmp_path / (BOOK.stem + "_bilingual.epub")).is_file()
+
+
+def test_command_can_still_fall_back_from_a_fresh_automatic_plan(tmp_path):
+    proc, plan = _cli(
+        tmp_path,
+        "--sentence_mode",
+        "--test",
+        "--test_num",
+        "1",
+        BBM_FAKE_PROBE="strict",
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "plan mode skipped" in proc.stdout and not plan.exists()
+    assert (tmp_path / (BOOK.stem + "_bilingual.epub")).is_file()
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--api_format", "groq", "--model", "fixture"],
+        ["--plan-classify", "model"],
+        ["--plan-classify", "all"],
+        ["--provider", "fixture"],
+    ],
+)
+def test_refused_classifier_never_falls_back_to_translation(
+    tmp_path, monkeypatch, flags
+):
+    import httpx
+    from make_book import main
+    from book_maker import endpoints
+    from book_maker.provider_loader import ProviderRoute
+
+    monkeypatch.setattr(
+        endpoints,
+        "resolve_provider",
+        lambda name: ProviderRoute(
+            "openai",
+            "http://localhost:8080",
+            ["run"],
+            "",
+            classify_model="side",
+            classify_base_url="http://localhost:8081",
+        ),
+    )
+    src = tmp_path / BOOK.name
+    shutil.copy(BOOK, src)
+    sent = []
+
+    def send(client, request, **kwargs):
+        sent.append(request.url)
+        assert len(sent) == 1, "another request on a refused run"
+        return httpx.Response(
+            401, json={"error": {"message": "declined key"}}, request=request
+        )
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    with pytest.raises(SystemExit) as stopped:
+        main(["--book_name", str(src), "--key", "test", *flags])
+    assert stopped.value.code == 1 and len(sent) == 1
+    if "--provider" in flags:
+        assert sent[0].port == 8081
+    assert not src.with_name(src.stem + "_bilingual.epub").exists()
+
+
+def test_payment_refusal_from_jev_stops_the_book(tmp_path, monkeypatch):
+    import requests
+    from make_book import main
+
+    src = tmp_path / BOOK.name
+    shutil.copy(BOOK, src)
+    requests_seen = []
+
+    def post(url, **kwargs):
+        requests_seen.append(url)
+        response = requests.Response()
+        response.status_code = 402
+        response._content = b"payment required"
+        return response
+
+    monkeypatch.setattr(requests, "post", post)
+    with pytest.raises(SystemExit) as stopped:
+        main(
+            [
+                "--book_name",
+                str(src),
+                "--model",
+                "google",
+                "--classify-model",
+                "jev",
+                "--classify-key",
+                "offline",
+            ]
+        )
+    assert stopped.value.code == 1 and len(requests_seen) == 1
+    assert not src.with_name(src.stem + "_bilingual.epub").exists()

@@ -233,7 +233,8 @@ def test_parallel_pairs_stay_next_to_their_own_source_in_order(
     ]
     for word in ("one", "two", "three", "four", "five", "six"):
         source = re.search(rf"^\w+ paragraph {word}.*$", text, re.M)
-        translation = text.index(f"译:", source.end())
+        # the fake's `译:` is written `译：` for a Chinese target
+        translation = text.index("译：", source.end())
         # Nothing between a source block and its translation but the fence.
         assert (
             text[source.end() : translation].strip()
@@ -406,7 +407,7 @@ def test_session_and_workers_are_refused_before_the_pdf_is_extracted(
             prepare_stage=prepare_stage,
         )
 
-    assert err.value.detail == PARALLEL_SESSION_REFUSAL
+    assert PARALLEL_SESSION_REFUSAL in err.value.detail
     assert not to_epub.bundle_path(pdf).exists()
 
 

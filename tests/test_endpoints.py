@@ -989,3 +989,66 @@ def test_the_flag_help_is_the_leads_text():
         "Confidence gate for a Jev-compatible classifier, 0 to 1:"
     )
     assert "Default 0.95, measured 260924" in HELP_CLASSIFY_MIN_CONFIDENCE
+
+
+def test_validation_preview_and_bundle_identity_do_not_authenticate(
+    monkeypatch, tmp_path
+):
+    """An unconfigured machine can inspect a route without asking any server."""
+    import builtins
+    import io
+    import os
+
+    from book_maker import cli
+    from book_maker.pipeline.translate import provider_endpoint_digest
+    from book_maker.translator import FORMAT_DICT
+
+    monkeypatch.chdir(tmp_path)
+    from book_maker import endpoints
+    from book_maker.provider_loader import ProviderRoute
+
+    entry = ProviderRoute(
+        "openai",
+        "https://book.example",
+        ["book-model"],
+        "BOOK_CREDENTIAL",
+        img_model="vision",
+        img_env_key="IMAGE_CREDENTIAL",
+        classify_model="jev",
+        classify_env_key="CLASSIFY_CREDENTIAL",
+    )
+    monkeypatch.setattr(endpoints, "resolve_provider", lambda name: entry)
+    options = cli.parse_args(["--provider", "fixture"])
+    key_names = {name for names in endpoints.FORMAT_ENV_KEYS.values() for name in names}
+    key_names.update(
+        (
+            *endpoints.JEV_ENV_KEYS,
+            endpoints.CF_AIG_ENV_KEY,
+            "BBM_ORCAROUTER_API_KEY",
+            entry.env_key,
+            entry.img_env_key,
+            entry.classify_env_key,
+        )
+    )
+    lookup = type(os.environ).__getitem__
+
+    def guard_lookup(environ, name):
+        assert name not in key_names, f"unexpected credential lookup: {name}"
+        return lookup(environ, name)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail(
+            "keyless resolution attempted file access, client construction or a probe"
+        )
+
+    monkeypatch.setattr(type(os.environ), "__getitem__", guard_lookup)
+    monkeypatch.setattr(builtins, "open", forbidden)
+    monkeypatch.setattr(io, "open", forbidden)
+    translator = FORMAT_DICT["openai"]
+    monkeypatch.setattr(translator, "__init__", forbidden)
+    monkeypatch.setattr(translator, "_probe_verdict", forbidden)
+    assert cli.compat_stops(options, "epub") == []
+    lines = cli.endpoint_preview_lines(options)
+    assert any("jev-latest" in line for line in lines)
+    assert any("vision at" in line for line in lines)
+    assert provider_endpoint_digest(options)

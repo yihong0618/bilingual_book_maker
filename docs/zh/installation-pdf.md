@@ -1,6 +1,6 @@
 # 安装 PDF 扩展
 
-如果你想把 PDF 变成双语 EPUB（`--to-epub`），请在仓库的克隆里安装 PDF 扩展：
+如果你想把 PDF 变成双语 EPUB（`--to-epub`），请在仓库的克隆里安装 PDF 扩展（也可以从 PyPI 安装：[不克隆直接安装](#不克隆直接安装)）：
 
 ```bash
 pip install ".[pdf]"
@@ -10,7 +10,7 @@ pip install ".[pdf]"
 
 ## 1. 获取代码
 
-这条路线还没有进入已发布的包，所以要从克隆安装。
+下面的步骤从克隆安装。没有克隆时，见[不克隆直接安装](#不克隆直接安装)。
 
 ```bash
 git clone https://github.com/yihong0618/bilingual_book_maker.git
@@ -151,16 +151,15 @@ python -c "import torch; print(torch.__version__, torch.version.cuda)"
 
 `--device cuda` 能把这两种失败区分开，因为它们的解决办法不同：只支持 CPU 的版本要重新安装；没有显卡的机器则不是重装能解决的。
 
-## 不克隆直接安装：暂时不行
+## 不克隆直接安装
 
-`pip install "bbook_maker[pdf]"` **不会**安装这条路线，也不会报错。pip 把未知的扩展当作警告处理，安装不带 docling 的最新发布版，然后以 0 退出：
+PDF 扩展也在 PyPI 上：
 
-```text
-WARNING: bbook-maker 1.2.1 does not provide the extra 'pdf'
-Successfully installed bbook-maker-1.2.1
+```bash
+pip install "bbook_maker[pdf]"
 ```
 
-下一次处理 PDF 时，运行会以缺少扩展的信息拒绝。在某个发布版包含这条路线之前，请克隆仓库（第 1 步），并从克隆安装 `".[pdf]"`。
+按第 3 步为你的系统加上同样的 PyTorch 索引。Pandoc（第 2 步）仍然需要；命令则是 `bbook_maker`，而不是 `python make_book.py`。
 
 ## 保留 CPU 版
 
@@ -213,9 +212,9 @@ PDF 这一步在 PyTorch 2.7.1 下要下载的内容，按各平台分别解析�
 
 下面是工具会打印的信息，以及该怎么做。
 
-- **`reading a PDF needs the pdf extra, which is not installed.`** 第 3 步没有做。如果你运行的是 `pip install "bbook_maker[pdf]"`，而它说安装成功了，那就是上面说的陷阱。
+- **`Reading a PDF needs the pdf extra, which is not installed. …`** 第 3 步没有做。没有克隆时，运行 `pip install "bbook_maker[pdf]"`。
 - **`Pandoc is required for --to-epub. Install it and make sure pandoc is on PATH.`** 做第 2 步。
-- **`… is too old for EPUB export; Pandoc 3.1.12 or newer is required`** 你的 Pandoc 来自 apt。从 pandoc.org 安装发布版（第 2 步），并把它放在 PATH 的最前面；这条信息还提到了另一种办法：分步脚本 `tools/pdf_to_book.py --pandoc PATH`。
+- **`… is too old for EPUB export; Pandoc 3.1.12 or newer is required`** 你的 Pandoc 来自 apt。从 pandoc.org 安装发布版（第 2 步），并把它放在 PATH 的最前面；这条信息还提到了另一种办法：在 `python -m book_maker.pipeline` 的子命令之前加上 `--pandoc PATH`。
 - **`--device cuda was asked for, but the installed PyTorch is a CPU-only build.`** 用 CUDA 版重新安装扩展：Linux 上用普通的那行命令，Windows 上用 `cu126` 索引（第 3 步）。
 - **`--device cuda was asked for, but this machine has no cuda accelerator available.`** 这个版本带有 CUDA，但机器或驱动提供不了。运行 `nvidia-smi`：没有输出说明没有驱动；CUDA 版本低于你的渠道说明驱动太旧。否则就用 `--device cpu`。
 - **在 Windows 上，机器明明有显卡，`torch.version.cuda` 却是 `None`。** 用的是普通的那行命令。指定 `cu126` 索引重新安装（第 3 步）。

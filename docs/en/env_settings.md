@@ -38,10 +38,10 @@ git-ignored file before running: `set -a; source .env; set +a; bbook_maker ...`
 directory, else `~/.bbm/providers.json`. When that entry has an `env_key`,
 the named variable is consulted for the key ahead of `BBM_API_KEY` and the
 fallbacks above — it names the endpoint being called, so its own key is the
-right one. It is consulted only while the run still calls that endpoint: an
-`--api_base` elsewhere, or an `--api_format` override on an entry that names
-no `base_url`, moves the request to another host, and the entry's key is not
-sent there. The run says so; pass `--key` when you meant to reuse it. The file holds the address and the variable name, never a secret.
+right one. If `--api_base` or `--api_format` moves the run to another
+endpoint, the entry no longer selects its key variable. The format's normal
+fallbacks still apply: for example, the shipped `openai` entry's
+`OPENAI_API_KEY` is still read as an OpenAI-format fallback. The file holds the address and the variable name, never a secret.
 See [Endpoints, models and languages](./model_lang.md#named-endpoints-provider).
 `--model orcarouter` reads `BBM_ORCAROUTER_API_KEY` the same way.
 

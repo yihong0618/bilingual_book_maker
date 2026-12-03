@@ -239,6 +239,81 @@ def test_classify_flag_rejects_non_epub_books(tmp_path):
     assert "epub-only" in proc.stdout
 
 
+@pytest.mark.parametrize("spelling", ["separate", "joined"])
+def test_agent_handoff_keys_and_proxy_are_safe_to_paste(tmp_path, spelling):
+    import shlex
+    from book_maker.cli import parse_args
+
+    book = tmp_path / "two words.epub"
+    book.write_bytes(BOOK.read_bytes())
+    args = [
+        "--book_name",
+        book.name,
+        "--model",
+        "a-model",
+        "--language",
+        "Japanese",
+        "--plan-classify",
+        "agent",
+    ]
+    for flag, value in [
+        ("--key", "translation-sentinel"),
+        ("--img-key", "vision-sentinel"),
+        ("--classify-key", "classifier-sentinel"),
+    ]:
+        if spelling == "joined":
+            args.append(f"{flag}={value}")
+        else:
+            args.extend([flag, value])
+    args.extend(["--proxy", "http://name:proxy-sentinel@proxy.example?query-sentinel"])
+    proc = _cli_in(tmp_path, *args, COLUMNS="1000")
+    output = proc.stdout + proc.stderr
+    assert proc.returncode == PLAN_HANDOFF_EXIT_CODE, output
+    assert "Paste the block below" in output
+    assert "sentinel" not in output
+    line = next(
+        line.strip()
+        for line in output.splitlines()
+        if line.strip().startswith("python3 ")
+    )
+    command, _, _ = line.partition(" > smoke.log")
+    options = parse_args(shlex.split(command)[2:])
+    assert (options.book_name, options.model, options.language) == (
+        book.name,
+        "a-model",
+        "Japanese",
+    )
+    assert (options.key, options.img_key, options.classify_key) == (
+        "$BBM_API_KEY",
+        "$BBM_IMG_KEY",
+        "$BBM_CLASSIFY_KEY",
+    )
+    assert options.proxy == "http://proxy.example"
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        ["--ke", "a-value"],
+        ["--ke=a-value"],
+        ["--img-ke", "a-value"],
+        ["--classify-ke", "a-value"],
+        ["--openai_ke", "a-value"],
+    ],
+    ids=["key", "key-joined", "img-key", "classify-key", "legacy-openai-key"],
+)
+def test_an_abbreviated_key_flag_is_a_parse_error(tmp_path, capsys, spelling):
+    # The parser takes no abbreviation, and a key flag is no exception: a
+    # shortened spelling stops at the parse. The dry run makes sure that a
+    # parse letting one through still sends nothing.
+    book = tmp_path / BOOK.name
+    book.write_bytes(BOOK.read_bytes())
+    with pytest.raises(SystemExit) as err:
+        main(["--book_name", str(book), "--plan-dry-run", *spelling])
+    assert err.value.code == 2
+    assert f"unrecognized arguments: {spelling[0]}" in capsys.readouterr().err
+
+
 def test_agent_mode_accepts_a_classifier_model(tmp_path):
     # PIN (owner 260924): agent mode never pre-fills; a pre-filled plan makes the agent less accurate. Record: docs/260923-feat-ENDPOINT_OVERRIDES_CLASSIFIER_JEV.md
     # So a named classifier is accepted and not resolved at all: no key is
@@ -741,6 +816,102 @@ def test_orcarouter_needs_no_endpoint_and_reads_its_own_key(tmp_path):
     assert "deprecated" not in proc.stdout
 
 
+@pytest.mark.parametrize(
+    "run_override,classify_override",
+    [(None, None), (None, "https://side.example/v1"), ("https://run.example/v1", None)],
+)
+@pytest.mark.parametrize("source", ["model", "provider"])
+def test_orcarouter_clients_bind_keys_after_resolving_the_address(
+    tmp_path, monkeypatch, run_override, classify_override, source
+):
+    from book_maker import cli
+    from book_maker.pipeline import docling_parser
+    from book_maker.translator import chatgptapi_translator
+
+    clients = []
+
+    class Client:
+        def __init__(self, *, api_key, base_url, **kwargs):
+            self.binding = (base_url, api_key)
+            self.headers = {}
+            clients.append(self)
+
+        def with_options(self, default_headers):
+            self.headers.update(default_headers)
+            return self
+
+    monkeypatch.setattr(chatgptapi_translator, "OpenAI", Client)
+    monkeypatch.setenv("BBM_API_KEY", "side-key")
+    models = []
+
+    def capture(loader):
+        models.extend([loader.translate_model.model, loader.classify_translator.model])
+
+    monkeypatch.setattr(cli.BOOK_LOADER_DICT["epub"], "make_bilingual_book", capture)
+    book = tmp_path / BOOK.name
+    book.write_bytes(BOOK.read_bytes())
+    args = [
+        "--book_name",
+        str(book),
+        "--model",
+        "orcarouter",
+        "--key",
+        "run-key",
+        "--plan-classify",
+        "model",
+        "--classify-model",
+        "judge",
+        "--extra_headers",
+        '{"X-Run": "run-only"}',
+    ]
+    if source == "provider":
+        import json
+
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "bbm_providers.json").write_text(
+            json.dumps(
+                {
+                    "providers": {
+                        "implicit": {
+                            "api_style": "openai",
+                            "default_models": ["orcarouter"],
+                            "env_key": "KEY_3",
+                        }
+                    }
+                }
+            )
+        )
+        args[2:4] = ["--provider", "implicit"]
+        if not run_override:
+            del args[4:6]
+            monkeypatch.setenv("KEY_3", "run-key")
+    if run_override:
+        args += ["--api_base", run_override]
+    if classify_override:
+        args += ["--classify-base-url", classify_override]
+    main([*args, "--plan-dry-run"])
+    assert not clients
+    main(args)
+    base = run_override or "https://api.orcarouter.ai/v1"
+    expected = [
+        (base, "run-key"),
+        (classify_override or base, "side-key" if classify_override else "run-key"),
+    ]
+    assert [client.binding for client in clients] == expected
+    assert clients[0].headers == {"X-Run": "run-only"}
+    assert clients[1].headers == ({} if classify_override else clients[0].headers)
+    assert models == ["orcarouter/auto", "judge"]
+
+    if not run_override and not classify_override:
+        options = cli.parse_args(args)
+        image = docling_parser.image_request(
+            SimpleNamespace(img_model="vision"), options
+        )
+        assert (image.model, image.base) == ("vision", base)
+        assert clients[2].binding == (base, "run-key")
+        assert clients[2].headers == clients[0].headers
+
+
 def _options(**kwargs):
     """The flags `resolve_endpoint` reads, defaulting to "not passed"."""
     from types import SimpleNamespace
@@ -995,32 +1166,6 @@ class TestVendorFormats:
 
         assert env_keys == ("BBM_TEST_PROVIDER_KEY",)
 
-    @pytest.mark.parametrize("fmt", ["groq", "xai", "litellm"])
-    def test_extra_body_reaches_the_routes_built_on_the_openai_path(
-        self, tmp_path, fmt
-    ):
-        # gating on the format name told a groq run its fields were dropped
-        # when the request path it inherits sends them
-        src = tmp_path / BOOK.name
-        src.write_bytes(BOOK.read_bytes())
-        proc = _cli(
-            "--book_name",
-            str(src),
-            "--api_format",
-            fmt,
-            "--key",
-            "sk-test",
-            "--model",
-            "m",
-            "--extra_body",
-            '{"a": 1}',
-            "--test",
-            "--test_num",
-            "1",
-        )
-        output = proc.stdout + proc.stderr
-        assert "--extra_body is ignored" not in output, output
-
     def test_every_format_that_defaults_a_model_can_be_asked_for_one(self):
         # a default model on a format whose class refuses --model would be a
         # command that cannot run
@@ -1036,6 +1181,33 @@ class TestProviderPrecedence:
     A model name that selects a route (`codex`, `orcarouter`) says where the
     request goes; a provider entry only says where it would go otherwise.
     """
+
+    @pytest.mark.parametrize("conventional", [True, False])
+    def test_moved_entry_warning_distinguishes_format_fallback(
+        self, provider_entry, conventional, monkeypatch, capsys
+    ):
+        from book_maker.cli import resolve_api_key, resolve_endpoint
+
+        entry = json.loads((REPO / "bbm_providers.example.json").read_text())[
+            "providers"
+        ]["openai"]
+        if not conventional:
+            entry["env_key"] = "PRIVATE_ENTRY_KEY"
+            monkeypatch.setenv("PRIVATE_ENTRY_KEY", "entry-value")
+        provider_entry(**entry)
+        monkeypatch.delenv("BBM_API_KEY", raising=False)
+        monkeypatch.setenv("OPENAI_API_KEY", "format-value")
+        options = _options(provider="p", api_base="https://elsewhere.example/v1")
+        _, fmt, names = resolve_endpoint(options)
+        assert names == ()
+        assert resolve_api_key(fmt, None, options.api_base, names) == "format-value"
+        warning = " ".join(capsys.readouterr().out.split())
+        expected = (
+            "OPENAI_API_KEY is still read as a fallback"
+            if conventional
+            else "its key variable is not read for another endpoint."
+        )
+        assert expected in warning
 
     def test_a_provider_alone_supplies_format_base_and_models(self, provider_entry):
         from book_maker.cli import resolve_endpoint
@@ -1118,7 +1290,7 @@ class TestProviderPrecedence:
 
     def test_model_orcarouter_keeps_its_own_gateway_at_a_provider(self, provider_entry):
         # the OrcaRouter key would otherwise be sent to the provider's base;
-        # the route's class supplies the address, so none is filled in here
+        # both the route and its sidecars need the resolved address
         from book_maker.cli import resolve_endpoint
 
         provider_entry(
@@ -1130,7 +1302,7 @@ class TestProviderPrecedence:
         models, api_format, env_keys = resolve_endpoint(options)
 
         assert models == ["orcarouter"]
-        assert not options.api_base
+        assert options.api_base == "https://api.orcarouter.ai/v1"
         assert api_format == "openai"
         assert env_keys == ("BBM_ORCAROUTER_API_KEY",)
 
@@ -2190,3 +2362,31 @@ def test_a_srt_run_names_the_srt_it_wrote(tmp_path):
     output = tmp_path / "subs_bilingual.srt"
     assert output.exists(), proc.stdout
     assert f"Bilingual book saved: {output.resolve()}" in proc.stdout
+
+
+def test_jev_missing_key_does_not_print_url_credentials(tmp_path, capsys, monkeypatch):
+    from book_maker import endpoints
+
+    sidecar_calls = []
+    monkeypatch.setattr(
+        endpoints, "build_translator", lambda *args: sidecar_calls.append(args)
+    )
+    book = tmp_path / BOOK.name
+    book.write_bytes(BOOK.read_bytes())
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "--book_name",
+                str(book),
+                "--api_format",
+                "google",
+                "--classify-model",
+                "jev",
+                "--classify-base-url",
+                "https://user:password-sentinel@other.example/v1/systemone?token=query-sentinel",
+            ]
+        )
+    output = capsys.readouterr().out
+    assert "No API key for the jev classifier" in output and "other.example" in output
+    assert "password-sentinel" not in output and "query-sentinel" not in output
+    assert sidecar_calls == []

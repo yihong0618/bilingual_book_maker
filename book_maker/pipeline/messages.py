@@ -4,14 +4,21 @@ Every string a person reads on this path lives here, verbatim, so the
 wording is owned in one place rather than scattered through the stages.
 """
 
+COMMAND = "python -m book_maker.pipeline"
 STAGE_COMPLETE = "Stage complete: {stage}"
 BILINGUAL_MARKDOWN_SAVED = "Bilingual Markdown saved: {path}"
 BILINGUAL_EPUB_SAVED = "Bilingual EPUB saved: {path}"
 STAGE_FAILED = "{stage} failed: {detail}"
 PRESERVED_WITHOUT_TRANSLATION = "Preserved without translation: {kind} ({count})."
+HTML_RESOURCE_KIND = "HTML image"
 UNSUPPORTED_STRUCTURE = (
     "Unsupported Markdown structure: {kind} at {location}. "
     "Normalize the source before translation."
+)
+EARLIER_PROMPT_UNFINISHED = (
+    "The saved translation in {path} was started under an earlier built-in prompt and cannot be continued "
+    "under the current one. Finish it with the version of bilingual_book_maker that started it, or delete "
+    "{path} to translate the book again."
 )
 SETTINGS_CHANGED = (
     "Source or translation settings changed; start a new translation bundle."
@@ -25,15 +32,42 @@ SETTINGS_CHANGED = (
 # PDF this run would have written. The lead's text, verbatim.
 BILINGUAL_EDITED = (
     "Bilingual Markdown was edited; rebuild the EPUB from it with: "
-    "python tools/pdf_to_book.py export {bundle}, then copy {bundle_epub} "
+    f"{COMMAND} export {{bundle}}, then copy {{bundle_epub}} "
     "over {copy}."
 )
 # The same refusal from the staged harness (`translate`, `run`), where there
 # is no copy beside a PDF: only the export.
 BILINGUAL_EDITED_EXPORT = (
     "Bilingual Markdown was edited; rebuild the EPUB from it with: "
-    "python tools/pdf_to_book.py export {bundle}"
+    f"{COMMAND} export {{bundle}}"
 )
+# The export's check refuses a structure in the finished book_bilingual.md
+# (a translation can make one: `[PEAA] (...)` written back as `[PEAA](...)`
+# is a link to a file that is not there). The translation is kept; the fix
+# is an edit to that file and the export, never a new translation. One
+# sentence per problem. {kind} is the problem as the check names it,
+# {where} is "line N" of book_bilingual.md (where its block starts, or the
+# problem's own line), else the location the check gave; {bilingual} is
+# book_bilingual.md; the other paths as in BILINGUAL_EDITED, every one
+# shell-quoted. The `--to-epub` route's sentence names the copy too. The
+# lead's text, verbatim.
+EXPORT_SAVED = (
+    "The translation is complete and saved, but the EPUB cannot be built from it: "
+)
+EXPORT_UNOWNED = (
+    "The translation is complete and saved, but the EPUB was not written: it would carry {entry}, "
+    "which is not one of the book's own files. Raw HTML in {bilingual} names a file outside the "
+    "book's folder; remove that reference, then rebuild with: "
+)
+EXPORT_LOCATION = "{kind} at {where} of {bilingual}"
+EXPORT_COMMAND = f"{COMMAND} export {{bundle}}"
+EXPORT_EDIT_LINE = ". Edit that line, then rebuild with: "
+EXPORT_REBUILD = "\nRebuild the EPUB with: "
+EXPORT_COPY = ", then copy {bundle_epub} over {copy}."
+BILINGUAL_UNSUPPORTED_EXPORT = (
+    EXPORT_SAVED + EXPORT_LOCATION + EXPORT_EDIT_LINE + EXPORT_COMMAND
+)
+BILINGUAL_UNSUPPORTED = BILINGUAL_UNSUPPORTED_EXPORT + EXPORT_COPY
 # An edited bundle source.md is never replaced by a re-extraction or a
 # re-import (lead 260928, astra consult): refused before anything in the
 # bundle is touched. {bundle} is the bundle root, shell-quoted; {reason} is
@@ -42,7 +76,7 @@ SOURCE_EDITED = (
     "source.md in {bundle} was edited after extraction, and this run would "
     "extract again ({reason}), which would overwrite it. Nothing was changed. "
     "To keep the edits, rerun with the extraction settings the bundle was made "
-    "with, or translate the bundle as it is: python tools/pdf_to_book.py "
+    f"with, or translate the bundle as it is: {COMMAND} "
     "translate {bundle}. To extract afresh, move the bundle aside first."
 )
 # A source.md with no recorded baseline (a bundle from before
@@ -65,6 +99,10 @@ SOURCE_REASON_EXTRACT = "extraction requested again"
 DATALAB_KEY_MISSING = (
     "--pdf-parser datalab sends the PDF to Datalab Convert, which needs a key: "
     "set DATALAB_API_KEY (https://www.datalab.to/app/keys)."
+)
+DATALAB_POLL_ORIGIN = (
+    "Refusing to send the Datalab API key: the check URL must have the same "
+    "origin as the submission URL configured for this run. The job handle is kept."
 )
 PDF_PARSER_DOCLING_ONLY = (
     "--pdf-parser datalab does not run docling, and these options only "
@@ -98,8 +136,8 @@ PANDOC_TOO_OLD = (
     "{found} is too old for EPUB export; Pandoc 3.1.12 or newer is required "
     "(its table of contents points at headings, older releases point at "
     "files). Install a current release from https://pandoc.org/installing.html "
-    "and put a Pandoc ≥ 3.1.12 first on PATH (or run the harness "
-    "tools/pdf_to_book.py with --pandoc PATH)."
+    "and put a Pandoc ≥ 3.1.12 first on PATH (or pass --pandoc PATH before "
+    f"the subcommand in {COMMAND})."
 )
 NAV_INVALID = "EPUB navigation is invalid: "
 PDF_OPTIONS_INERT = (
@@ -122,20 +160,13 @@ DEVICE_UNAVAILABLE = (
     "accelerator available. Use --device cpu to run on the processor, or "
     "--device auto to take whatever is here."
 )
-# The install line names the checkout route FIRST and on purpose. The
-# published bbook_maker carries no `pdf` extra yet, and pip answers a
-# missing extra with a warning and a successful install of the release
-# without it -- so an operator told to run that command would land back
-# on this very message, having changed nothing. Naming it as the thing
-# that does not work is what breaks the loop.
 PDF_ROUTE_NOT_INSTALLED = (
-    "reading a PDF needs the pdf extra, which is not installed. From a "
-    'checkout: pip install ".[pdf]" (on Linux without an NVIDIA GPU add '
-    "--extra-index-url https://download.pytorch.org/whl/cpu, or the extra "
-    "downloads about 3 GB of CUDA there). The published package does not "
-    'carry this route yet, so pip install "bbook_maker[pdf]" will only warn '
-    "about the unknown extra and install the release without it. Every case, "
-    "per platform, in docs/en/installation-pdf.md. Detail: {err}"
+    "Reading a PDF needs the pdf extra, which is not installed. From a "
+    'checkout, run pip install ".[pdf]"; from PyPI, run pip install '
+    '"bbook_maker[pdf]". On Linux without an NVIDIA GPU add '
+    "--extra-index-url https://download.pytorch.org/whl/cpu to avoid "
+    "downloading the CUDA build. See docs/en/installation-pdf.md for "
+    "platform-specific instructions. Detail: {err}"
 )
 PDFIUM_UNUSABLE = (
     "pypdfium2 is installed but unusable (no PdfDocument); reinstall it with "
@@ -425,10 +456,38 @@ PANDOC_ON_PATH = (
 )
 TO_EPUB_BUNDLE = "Working bundle: {path}"
 TO_EPUB_COPY = "Bilingual EPUB saved beside the source file: {path}"
-TRANSLATION_REUSED = (
-    "Translation reused: {path} (same source and settings; delete it to "
-    "translate again)."
+MISSING_SAVED_ASSETS = (
+    "The saved translation needs {files}. Put the missing files back to resume the run."
 )
+TRANSLATION_REUSED = (
+    "This book is already translated (by {models}); the finished translation is reused. "
+    "Delete book_bilingual.md in the bundle to translate it again."
+)
+FINISHED_EARLIER_PROMPT_REUSED = (
+    TRANSLATION_REUSED + " It was translated under an earlier built-in prompt."
+)
+UNSPECIFIED_MODEL = "an unspecified model"
+# An interrupted translation resumed on another endpoint (lead 261130):
+# {changes} is "; "-joined `name: before -> after` items, a credential
+# named as changed and never shown. The lead's text, verbatim.
+TRANSLATION_ENDPOINT_CHANGED = (
+    "Resuming on another endpoint ({changes}): the batches already "
+    "translated are kept and the rest are translated on this one, so the "
+    "book mixes the two; the session context starts fresh."
+)
+# Any settings change on an unfinished bundle is refused while it holds
+# Message Batches (`--batch-api`): they were paid for under the old settings
+# and can be collected only with them, also when a kill left no other
+# checkpoint (Astra re-check 261130). {path} is the batch file,
+# shell-quoted. The lead's text, verbatim.
+MESSAGE_BATCHES_PENDING = (
+    "{path} holds Message Batches this bundle submitted under its previous "
+    "settings; rerun with those settings to collect them before changing "
+    "anything, or move the file aside to give them up."
+)
+ENDPOINT_CREDENTIAL_CHANGED = "{name} changed"
+ENDPOINT_VALUE_CHANGED = "{name}: {before} -> {after}"
+ENDPOINT_DEFAULT = "default"
 
 # Argument and subcommand help, as authored.
 DESCRIPTION = "Create bilingual Markdown and a reflowable EPUB from PDF or Markdown."
@@ -498,3 +557,63 @@ HELP_PANDOC = "Pandoc executable; defaults to PATH lookup."
 HELP_TITLE = "Book title; otherwise use source metadata or the filename."
 HELP_LANGUAGE = "Target language tag for EPUB metadata."
 HELP_TRAILING = "BBM translation options after --."
+
+# Full-width punctuation for a Chinese target (`book_maker.zh_punctuation`):
+# ASCII marks next to Chinese text in a translation the reading edition
+# writes. The lead's text, verbatim (261201); the harness has no --to-epub,
+# so its copy of the help opens with its own condition (not the lead's).
+ZH_PUNCTUATION_WRITTEN = (
+    "Chinese punctuation: {count} ASCII marks next to Chinese text were "
+    "written full-width (--no-zh-punctuation keeps them)."
+)
+_ZH_PUNCTUATION_BODY = (
+    "keep the translation's punctuation as the model wrote it. By default "
+    "ASCII , : ; ! ? ( ) next to Chinese text are written full-width."
+)
+HELP_ZH_PUNCTUATION_CLI = "With --to-epub and a Chinese target: " + _ZH_PUNCTUATION_BODY
+HELP_ZH_PUNCTUATION = "With a Chinese target: " + _ZH_PUNCTUATION_BODY
+# The harness's `punctuation` command, for a finished bundle: the same pass
+# over book_bilingual.md's translation blocks, translating nothing.
+# {bilingual} and {bundle} are shell-quoted; a parenthesis pair counts once.
+# The lead's text, verbatim (261201), except the two help lines, the word
+# for a language the manifest does not record and the missing-file refusal
+# (the export's own sentence).
+ZH_PUNCTUATION_CHANGED = (
+    "Chinese punctuation: {count} ASCII marks written full-width in "
+    "{bilingual} ({commas} commas, {parentheses} parentheses, {others} "
+    f"others). Rebuild the EPUB with: {COMMAND} export "
+    "{bundle}"
+)
+ZH_PUNCTUATION_DRY_RUN = (
+    "Chinese punctuation: {count} ASCII marks would be written full-width in "
+    "{bilingual} ({commas} commas, {parentheses} parentheses, {others} "
+    "others)."
+)
+ZH_PUNCTUATION_NOTHING = "Chinese punctuation: nothing to change in {bilingual}."
+ZH_PUNCTUATION_NOT_CHINESE = (
+    "This bundle's target language is {language}; the punctuation pass is "
+    "for Chinese targets."
+)
+ZH_PUNCTUATION_LANGUAGE_UNKNOWN = "unknown"
+BILINGUAL_MISSING = "no bilingual Markdown at {path}; translate the bundle first"
+HELP_PUNCTUATION = (
+    "Write ASCII punctuation next to Chinese text full-width in a finished "
+    "bundle's book_bilingual.md; nothing is translated."
+)
+HELP_DRY_RUN = "Count the marks that would change, and change nothing."
+
+OUTSIDE_ASSET = "{path} is outside the book's folder, so it was not copied; the reference stays as text."
+PAGES_OUT_OF_ORDER = (
+    "The page selection is out of order. List pages from first to last."
+)
+
+EXTRACTION_UNVERIFIED = (
+    "Extraction reading order, headings and diacritics are not verified "
+    "by this pipeline; inspect source.md before translating."
+)
+
+EXTRACTION_REPETITION = (
+    "The extraction may hold text that is not the book's: {labels} short lines that repeat "
+    "beside page breaks, {echoes} copies of a heading beside a page break, {runs} places where one line repeats many "
+    "times ({examples}). Headings: {headings}. Read source.md before translating; nothing was removed."
+)

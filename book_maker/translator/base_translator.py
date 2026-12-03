@@ -1,6 +1,7 @@
 import itertools
 import re
 import threading
+from ..request_retry import HANDOFF_REFUSALS, HANDOFF_WINDOW_REJECTED, checked_requests
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from ..redaction import redact, remember
 from ..session_context import (
     GLOSSARY_MAX_PER_COMPACT,
     HandoffReport,
+    schedule_handoff,
     parse_handoff_glossary,
     parse_snapshot,
     seed_cap,
@@ -68,7 +70,7 @@ BUILTIN_PROMPT = MappingProxyType(
     {
         "system": (
             "You are a professional book translator. Translate given "
-            "paragraphs into {language} and be accurate, faithful, and fluent. "
+            "paragraphs into {language} and be faithful and fluent. "
             "Return translated {language} paragraphs only."
         ),
         "user": (
@@ -77,6 +79,13 @@ BUILTIN_PROMPT = MappingProxyType(
         ),
     }
 )
+
+
+HANDOFF_DECLINED = "the model declined the handoff report"
+
+
+def builtin_pair(user, system):
+    return user == BUILTIN_PROMPT["user"] and system == BUILTIN_PROMPT["system"]
 
 
 def resolve_prompt(user_sources, system_sources, no_system=""):
@@ -98,7 +107,7 @@ def resolve_prompt(user_sources, system_sources, no_system=""):
     still does; a system message given on its own still gets the built-in
     user template beneath it. Decided by where each section came from, never
     by what it says: a supplied template that happens to read like the
-    built-in one is still the operator's.
+    built-in one does not implicitly select a different system message.
 
     A system message counts as supplied when any source holds one at all, so
     an explicitly empty one stays empty (`no_system`, the route's spelling of
@@ -112,7 +121,8 @@ def resolve_prompt(user_sources, system_sources, no_system=""):
         system = BUILTIN_PROMPT["system"]
     else:
         system = no_system
-    return custom_user or BUILTIN_PROMPT["user"], system, stock
+    user = custom_user or BUILTIN_PROMPT["user"]
+    return user, system, stock or builtin_pair(user, system)
 
 
 class BatchMismatch(Exception):
@@ -228,7 +238,7 @@ class UsageMeter:
         self.unpriced = set()
         self._lock = threading.Lock()
 
-    def note(self, prompt=0, completion=0, cached=0, model=None):
+    def note(self, prompt=0, completion=0, cached=0, model=None, *, rate=1):
         prompt, completion, cached = _count(prompt), _count(completion), _count(cached)
         with self._lock:
             self.prompt += prompt
@@ -240,7 +250,7 @@ class UsageMeter:
                 if cost is None:
                     self.unpriced.add(model or "(unnamed model)")
                 else:
-                    self.spent += cost
+                    self.spent += cost * rate
 
     def _priced(self):
         return self.prices is not None and not self.unpriced
@@ -278,6 +288,21 @@ class UsageMeter:
 
 class AsyncTranslationUnsupported(NotImplementedError):
     """Raised when a provider has no native asynchronous implementation."""
+
+
+@dataclass(frozen=True)
+class DelimiterRequest:
+    """The rendered prompt and history policy for one joined group."""
+
+    user_content: str
+    system: str
+    record: str  # none, window (per paragraph), or session (one exchange)
+
+    def messages(self, session):
+        # Window context is recorded by paragraph after alignment, not sent
+        # with a joined group. A session always sends its existing prefix.
+        history = session.messages() if session is not None else []
+        return [*history, {"role": "user", "content": self.user_content}]
 
 
 @dataclass(frozen=True)
@@ -332,9 +357,6 @@ def service_name(translator):
 
 
 class Base(ABC):
-    # Default values for fatal error handling - subclasses can override
-    TRANSLATION_ERROR_MARKER = None
-
     # Does this format implement `--use_context session` — one append-only
     # history, compacted into a handoff report at --context-compact-at? A
     # format that does not gets the flag refused rather than accepting it
@@ -597,7 +619,20 @@ class Base(ABC):
         if self.no_context_compact:
             self._start_empty_window()
         else:
+            schedule_handoff(self._finish_handoff)
+
+    def _finish_handoff(self):
+        try:
             self._compact_session()
+        except Exception as error:
+            status = getattr(error, "status_code", None)
+            if status in HANDOFF_REFUSALS:
+                raise
+            self._compact_failed(
+                error,
+                self._session_budget(),
+                force_give_up=status in HANDOFF_WINDOW_REJECTED,
+            )
 
     def restore_session_handoff(self, path=None):
         """Open this run's first window on what the interrupted one handed off.
@@ -698,7 +733,7 @@ class Base(ABC):
             )
         )
         print(
-            f"[yellow]ℹ handoff report failed ({reason}); "
+            f"[yellow]ℹ handoff report failed ({escape(redact(reason))}); "
             + (
                 "starting the next context window without a summary"
                 if give_up
@@ -900,15 +935,17 @@ class Base(ABC):
             return ""
         return f"{self.STYLE_HEADING} {self.fill_optional(note)}"
 
-    def _standing_text(self):
+    def _standing_text(self, system_message=None):
         """Everything this run says once rather than per paragraph.
 
         The operator's `system` section, the `--source_lang` note it carries,
         and the style — joined, before anything decides which channel they go
         on.
         """
+        if system_message is None:
+            system_message = self._system_message()
         parts = (
-            self._augment_system_content(self._system_message()),
+            self._augment_system_content(system_message),
             self.style_section(),
         )
         return "\n\n".join(part for part in parts if part)
@@ -1081,6 +1118,10 @@ class Base(ABC):
     # Refusals of one rung, by one model, before we stop offering it.
     RUNG_REFUSAL_THRESHOLD = 2
 
+    @staticmethod
+    def translation_prompt(user, system):
+        return resolve_prompt((user,), (system,))
+
     def __init__(self, key, language) -> None:
         # Registered before the first request: an endpoint that refuses a key
         # routinely quotes it back, and this run prints an endpoint's words
@@ -1088,7 +1129,6 @@ class Base(ABC):
         remember(*key.split(","))
         self.keys = itertools.cycle(key.split(","))
         self.language = language
-        self._fatal_error_detected = False
         # {model: {rung name: refusal count}} — see _retire_rung. Dict writes
         # are atomic under the GIL, which is all the synchronization this
         # needs: the worst a race costs is one repeated rejection, never a
@@ -1263,7 +1303,7 @@ class Base(ABC):
         Translate a list of texts. Default implementation translates one by one.
         Subclasses can override for batch efficiency.
         """
-        return [self.translate(t) for t in text_list]
+        return [self.translate(t) for t in checked_requests(text_list)]
 
     @staticmethod
     def _check_batch(texts, replies):
@@ -1410,126 +1450,37 @@ class Base(ABC):
         # item, which is a mismatch, which the loader's ladder divides.
         return result_list
 
-    def _do_batch_translate(
-        self, text_list, prompt_template, system_content, default_prompt, translate_func
-    ):
-        """
-        Send one delimiter-separated request for a whole group.
-
-        Args:
-            text_list: List of texts to translate
-            prompt_template: User's custom prompt template
-            system_content: User's custom system message
-            default_prompt: Default prompt template
-            translate_func: Function to call for actual translation (single or batch)
-
-        Returns:
-            List of exactly `len(text_list)` translations.
-
-        Raises:
-            BatchMismatch: the reply did not come back in `len(text_list)`
-                aligned pieces. Nothing is repaired here — the loader's
-                ladder halves the chunk and asks again, which is one place
-                instead of one per route, and costs ~2x the batch rather
-                than N singles.
-        """
-        plist_len = len(text_list)
-
-        if plist_len == 0:
+    def _do_batch_translate(self, text_list, default_prompt, render_user, send):
+        """Send a delimiter group; only aligned answers may enter history."""
+        if not text_list:
             return []
+        if len(text_list) == 1:
+            return [self.translate(str(text_list[0]).strip())]
 
-        if plist_len == 1:
-            return [translate_func(str(text_list[0]).strip())]
-
-        # Build batch prompt
-        batch_prompt, batch_sys_msg, batch_text = self._build_batch_prompt(
-            text_list, prompt_template, system_content, default_prompt
+        prompt, system, text = self._build_batch_prompt(
+            text_list, self.prompt_template, self._system_message(), default_prompt
         )
+        if self.BATCH_SYS_MSG_PER_REQUEST:
+            system = self._standing_text(self.fill_optional(system))
+        else:
+            system = self.standing_instructions()
 
-        # One spelling on every route: `prompt_template` for the user
-        # template, `prompt_sys_msg` for the system message. ChatGPT used to
-        # keep a second system attribute for `$OPENAI_API_SYS_MSG`, and this
-        # rung had to guess which one it was installing over.
-        prompt_attr = "prompt_template"
-        sys_msg_attr = "prompt_sys_msg"
-
-        # Store original values — read off the instance, not off the arguments.
-        # The two are the same wherever a caller hands its own attribute
-        # straight in, and differ where it hands the *effective* value it
-        # assembled (the openai route hands in `_system_message()`, and only
-        # the assembled form carries the `--source_lang` note and a `--prompt`
-        # system message onto this rung). Restoring the argument there would
-        # write the assembled string back over the attribute it came from.
-        original_prompt = getattr(self, prompt_attr, prompt_template)
-        original_sys_msg = getattr(self, sys_msg_attr, system_content)
-
-        # --use_context must see one pair per paragraph. translate() saves
-        # whatever it was handed, so letting it run on the joined batch would
-        # store a single entry full of "@@" markers and evict three real
-        # paragraphs of context. Suppress it here; save per pair on success,
-        # the way the structured batch path already does.
-        #
-        # A history that is replayed verbatim rather than windowed wants the
-        # joined exchange saved exactly as it was sent, and says so through
-        # BATCH_CONTEXT_PER_LINE; there translate() is left to do its own
-        # saving and nothing is suppressed.
-        context_flag = getattr(self, "context_flag", False)
-        per_line = context_flag and self.BATCH_CONTEXT_PER_LINE
-        # A replayed history records the batch as the one exchange it was —
-        # but only once the reply is known to be usable. A misaligned
-        # exchange left in the prefix is worse than the cache miss its
-        # absence costs, so the recording happens here, after the check,
-        # while the batch prompt is still installed: `_save_session_context`
-        # re-derives the user content from it and must derive exactly what
-        # was sent.
-        session_batch = (
-            context_flag
-            and not self.BATCH_CONTEXT_PER_LINE
-            and getattr(self, "session", None) is not None
-        )
-        translated_paragraphs = None
-
-        try:
-            # Set batch values
-            setattr(self, prompt_attr, batch_prompt)
-            if (
-                batch_sys_msg
-                and self.BATCH_SYS_MSG_PER_REQUEST
-                and hasattr(self, sys_msg_attr)
-            ):
-                setattr(self, sys_msg_attr, batch_sys_msg)
-            if per_line or session_batch:
-                self.context_flag = False
-
-            translated_text = translate_func(batch_text)
-            if translated_text:
-                translated_paragraphs = self._extract_paragraphs(
-                    translated_text, plist_len
-                )
-                self._check_batch(text_list, translated_paragraphs)
-                if session_batch:
-                    self._save_session_context(batch_text, translated_text)
-        finally:
-            # Restore original values
-            setattr(self, prompt_attr, original_prompt)
-            # Restored even when it was None. A translator that carries no
-            # system message of its own — codex, whose voice lives in the
-            # thread instructions — would otherwise keep the batch one, and
-            # describe "@@"-separated segments to every later request.
-            if hasattr(self, sys_msg_attr):
-                setattr(self, sys_msg_attr, original_sys_msg)
-            if per_line or session_batch:
-                self.context_flag = True
-
-        # Handle None or empty response
-        if not translated_text:
+        record = "none"
+        if getattr(self, "context_flag", False):
+            record = "window" if self.BATCH_CONTEXT_PER_LINE else "session"
+        request = DelimiterRequest(render_user(text, prompt), system, record)
+        translated = send(text, batch=request)
+        if not translated:
             print(
                 "[bold red]Error: Translation API returned empty response for batch request.[/bold red]"
             )
             raise Exception("Translation API returned empty response")
 
-        if per_line:
-            for original, translated in zip(text_list, translated_paragraphs):
-                self.save_context(str(original).strip(), translated)
-
-        return translated_paragraphs
+        paragraphs = self._extract_paragraphs(translated, len(text_list))
+        self._check_batch(text_list, paragraphs)
+        if request.record == "session":
+            self._record_session_exchange(request.user_content, translated)
+        elif request.record == "window":
+            for original, paragraph in zip(text_list, paragraphs):
+                self.save_context(str(original).strip(), paragraph)
+        return paragraphs

@@ -32,10 +32,11 @@ import posixpath
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
+from pathlib import Path
 from xml.sax.saxutils import escape
 from urllib.parse import quote, unquote
 
-from .helper import read_package
+from .helper import EMPTY_PACKAGE, read_package
 from .rights import local_name
 
 ENCRYPTION_PATH = "META-INF/encryption.xml"
@@ -267,10 +268,19 @@ def build_encryption_xml(members):
 def reobfuscate_written_epub(path, fonts):
     """Scramble `fonts` inside the epub at `path` and declare them.
 
-    Returns the container-relative members it obfuscated, empty when there
-    was nothing to do — in which case the file is not touched at all, so a
-    book that shipped no obfuscated font is byte-for-byte what ebooklib
-    wrote.
+    Returns `(obfuscated, untreated)`: the container-relative members it
+    obfuscated and declared, and the fonts it left as ebooklib wrote them —
+    plain, and absent from the declaration, which describes only the bytes
+    that are scrambled. A font is left so when there is no key for it (the
+    written package names no identifier, the algorithm is neither of the
+    two known, or the Adobe key finds no UUID) or when it is not in the
+    archive; the caller says so. Refusing the book instead would not help:
+    the same book fails the same way on every run, after every request has
+    been paid for. When nothing is obfuscated the file is not touched at
+    all, so it is byte-for-byte what ebooklib wrote.
+
+    A package that cannot be read at all is not a book without an
+    identifier but a broken write, and raises.
 
     This runs *after* `write_epub` because ebooklib offers no hook for a
     META-INF member: `encryption.xml` is not in the manifest, so there is no
@@ -285,19 +295,25 @@ def reobfuscate_written_epub(path, fonts):
     than taken on trust from the object that was handed to the writer.
     """
     if not fonts:
-        return []
+        return [], []
 
-    identifier = read_package(path).unique_identifier
+    package = read_package(path)
+    if package is EMPTY_PACKAGE:
+        raise ValueError("the written package cannot be read")
+    identifier = package.unique_identifier
     if not identifier:
         # Nothing to derive a key from. Leaving the fonts plain is worse
         # than the alternative only in theory: a package with no usable
         # unique-identifier is broken in ways this cannot repair.
-        return []
+        return [], list(fonts)
 
     opf_dir = _written_opf_dir(path)
+
+    def member_of(font):
+        return posixpath.normpath(posixpath.join(opf_dir, font.file_name))
+
     plan = {}
     for font in fonts:
-        member = posixpath.normpath(posixpath.join(opf_dir, font.file_name))
         if font.algorithm == IDPF_ALGORITHM:
             key, window = _idpf_key(identifier), IDPF_WINDOW
         elif font.algorithm == ADOBE_ALGORITHM:
@@ -305,20 +321,18 @@ def reobfuscate_written_epub(path, fonts):
         else:
             continue
         if key is not None:
-            plan[member] = (key, window, font.algorithm)
+            plan[member_of(font)] = (key, window, font.algorithm)
 
     if not plan:
-        return []
+        return [], list(fonts)
 
     temp_path = f"{path}.reobfuscating"
     try:
         with zipfile.ZipFile(path) as source:
             present = set(source.namelist())
-            declared = [
-                (member, plan[member][2]) for member in plan if member in present
-            ]
+            declared = [member for member in plan if member in present]
             if not declared:
-                return []
+                return [], list(fonts)
             with zipfile.ZipFile(temp_path, "w") as target:
                 for info in source.infolist():
                     if info.filename == ENCRYPTION_PATH:
@@ -331,10 +345,13 @@ def reobfuscate_written_epub(path, fonts):
                     # the ZipInfo carries the original compress_type, so
                     # `mimetype` stays stored and every member keeps its place
                     target.writestr(info, data)
-                target.writestr(ENCRYPTION_PATH, build_encryption_xml(declared))
+                target.writestr(
+                    ENCRYPTION_PATH,
+                    build_encryption_xml(
+                        [(member, plan[member][2]) for member in declared]
+                    ),
+                )
         os.replace(temp_path, path)
-    except Exception:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        raise
-    return [member for member, _ in declared]
+    finally:
+        Path(temp_path).unlink(missing_ok=True)
+    return declared, [font for font in fonts if member_of(font) not in declared]

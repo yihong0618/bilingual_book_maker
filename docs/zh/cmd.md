@@ -36,6 +36,7 @@
 | `--ocr-lang LANGS` | 仅限 PDF，配合 `--to-epub --pdf-ocr`：OCR 引擎在没有文字层的页面上（加 `--ocr-replace-layer` 时是每一页）识别的语言，逗号分隔，使用引擎自己的代码（rapidocr：`ch`、`en`、`latin`；easyocr：`ch_sim`、`ja`、`ko`；ocrmac：`zh-Hans`、`ja-JP`），或加 `iso:` 前缀的通用 BCP-47 标签（`iso:zh-Hans`、`iso:zh-Hant`、`iso:ja`、`iso:ko`），docling 2.129 会把它映射到实际运行的引擎上。rapidocr 每次运行只识别一种语言，取第一个。引擎是 docling 在当前安装中选中的那个（装了 PDF 扩展时，Mac 上是 ocrmac，默认识别英语、西班牙语、法语和德语；其他系统上是 rapidocr，默认识别中文和英文），运行会打印它用的引擎和语言。其他文字的扫描件需要这个参数；运行遇到没加它的扫描页时会提示。未知的代码在读取任何页面之前就会被拒绝。每个引擎的代码，以及该选哪个引擎：[选择 OCR 引擎](features/pdf-ocr-engines.md)。 |
 | `--ocr-engine ENGINE` | 仅限 PDF，配合 `--to-epub --pdf-ocr`：用于没有文字层的页面（加 `--ocr-replace-layer` 时是每一页）的 OCR 引擎。`auto`（默认）按 ocrmac、rapidocr、easyocr 的顺序取第一个已安装的；`pdf` 扩展会安装带 onnxruntime 的 `rapidocr`（模型已包含），在 macOS 上还会安装 `ocrmac`（Apple 的 Vision 框架）；两者都不下载任何东西，所以 `auto` 在 Mac 上用 ocrmac 识别，在其他系统上用 rapidocr；`easyocr` 首次使用时下载模型（`pip install easyocr`）；`tesseract` 使用 PATH 上的 tesseract 程序及其语言数据。未安装的引擎，或在 macOS 之外指定 `ocrmac`，都会在读取任何页面之前被拒绝。语言代码因引擎而异（`--ocr-lang`）；运行会说明它用的引擎。该选哪个，有测量数据：[选择 OCR 引擎](features/pdf-ocr-engines.md)。 |
 | `--pages PAGES` | 仅限 PDF，配合 `--to-epub`：要读取的页，从 1 开始编号（`12-30`、`1,3,5-7`）；其余页不处理。所选页码会写进包名和书名（`<name>_pages-12-30_…`），所以翻译一章永远不会覆盖整本书。如果所选范围从某节中间开始，`source.md` 里会在它的第一段正文上方加一个 `Page N` 标题。 |
+| `--no-zh-punctuation` | 保留模型输出的标点。默认情况下，目标语言为中文时，译文中紧邻中文的 ASCII 标点 `, : ; ! ? ( )` 会写成全角。已完成的书：先运行 `python -m book_maker.pipeline punctuation <bundle>`，再运行 `export`。 |
 | `--retranslate OUT FILE START END` | 在已有的输出中重新翻译一段 EPUB 范围。仅限 EPUB——其他格式会拒绝。 |
 
 ### EPUB 计划模式
@@ -57,7 +58,7 @@
 |---|---|
 | `--test` | 只翻译一小段预览样本。 |
 | `--test_num N` | 测试的单元数；默认 `10`。 |
-| `--resume` | 从加载器保存的检查点继续。EPUB 检查点会记录本次运行的语言、提示词和模型；不一致时拒绝续跑（旧检查点只警告一次，然后继续）。与 `--parallel-workers` 以及大于 1 的 `--accumulated_num` 同用会被拒绝，因为那两种情况从不写检查点。 |
+| `--resume` | 从加载器保存的检查点继续。EPUB 检查点会记录本次运行的语言、提示词和模型；不一致时拒绝续跑（旧检查点只警告一次，然后继续）。与 `--parallel-workers` 以及大于 1 的 `--accumulated_num` 同用会被拒绝，因为那两种情况从不写检查点。续跑的 EPUB 保持其检查点写入时的模式（计划模式或标签模式），并会说明。TXT、SRT 和 PDF（纯文本路线）的检查点属于源文件、分组（`--batch_size`；SRT 上是 `--accumulated_num`）、语言和提示词：为另一组设置保存的进度会被拒绝，换一个模型或 key 则可以接着翻完。没有保存任何进度时，运行从头开始。 |
 | `--prompt VALUE_OR_FILE` | 提示词配置：`user`（必须包含 `{text}`）、`system` 和 `style`。`style` 是常驻指令，只在窗口开始时说一次（API 路线上放在 system 消息里，codex 上放在线程指令里），从不在每个请求里重复；用户写的 style 会替换交接报告里模型自己的文风说明。某个部分在某条路线上没有原生位置时（`codex` 格式上的 `system`），会附加到 user 消息里，而不是被丢弃；带 `--prompt` 的运行会打印它采用了哪些部分、放在哪里。不传时，`openai` 格式（包括 `groq`、`xai`、`litellm` 和 `--model orcarouter`）、`anthropic` 和 `gemini` 会发送内置提示词，即 `prompt_template.json` 里的 `system` 和 `user`；这个文件就是可供复制的示例。 |
 | `--temperature FLOAT` | 采样温度，仅用于接受该参数的格式；默认 `1.0`。anthropic 格式总会发送它。openai 格式在它等于 API 默认值时，以及模型拒绝显式设置时（gpt-5.x、o 系列），不发送它，由 API 默认值生效。codex 格式没有这项设置，会忽略它。 |
 | `--use_context [window\|session]` | 把前面的段落作为上下文发送。不带值或 `window`：重发最近几对原文与译文（一贯的行为）。`session`：一份只追加的历史，按端点的提示缓存价重读。 |
@@ -72,10 +73,10 @@
 | `--block_size N` | 把段落合并成用分隔符方式翻译的块。 |
 | `--sentence_mode` | 把 EPUB 段落逐句翻译；与计划模式不兼容。 |
 | `--parallel-workers N` | 并行处理 EPUB 章节或 Markdown 批次/分节；默认 `1`。与 `--use_context session` 同用（只有一份历史）以及在 `codex` 格式上（只有一个线程）会被拒绝。 |
-| `--batch` | 提交一个 ChatGPT Batch API 任务。在 EPUB 上会被拒绝（那里走不到队列路径：运行会按全价实时翻译，并提交一个空任务，而不是写出书），在不支持 Batch API 的路线上也会被拒绝。TXT、SRT 和 Markdown 加载器也没有实现它（运行会实时翻译），所以目前没有任何格式用到它。 |
-| `--batch-use` | 使用之前提交的批量任务。在 EPUB 上会被拒绝，与 `--batch` 相同。 |
+| `--batch` | 提交一个 ChatGPT Batch API 任务。在 EPUB 上会被拒绝（那里走不到队列路径：运行会按全价实时翻译，并提交一个空任务，而不是写出书），在不支持 Batch API 的路线上也会被拒绝。TXT、SRT、Markdown 和 PDF 加载器也没有实现它，会在发出任何请求之前拒绝它，所以目前没有任何格式用到它。 |
+| `--batch-use` | 使用之前提交的批量任务。在所有类型的书上都会被拒绝，与 `--batch` 相同。 |
 | `--batch-api` | anthropic 格式，EPUB 书、Markdown 书和 `--to-epub`：通过 Anthropic 的 Message Batches API 翻译，价格减半。一次运行收集全部请求、提交一个批次（状态文件在续跑文件旁边，`--to-epub` 时在书包的 `.work/` 里）、等待它完成并写出书；中断后重跑会继续轮询同一个批次，而不会重新提交。批次没有给出可用译文的请求，以及对未对齐回复的修复，会实时发送。`--parallel-workers` 会被搁置。与 `--use_context`、`--batch`/`--batch-use`、`--retranslate`、其他格式和其他书籍类型同用会被拒绝。 |
-| `--no-thinking` | 让模型回答前不要先推理。在 OpenAI 形态的路线上，请求字段根据端点自己的拒绝来协商，并按端点和模型缓存；如果每种写法都被拒绝，运行会警告一次，然后不带该字段继续。在 `anthropic` 上是 `thinking: {"type": "disabled"}`。在 `codex` 上会被拒绝（子进程没有请求体）；在自行构建请求的路线上会被警告为不起作用。`--extra_body` 中设置的字段优先。 |
+| `--no-thinking` | 让模型回答前不要先推理。在 OpenAI 形态的路线上，请求字段根据端点自己的拒绝来协商，并按端点和模型缓存；如果每种写法都被拒绝，运行会警告一次，然后不带该字段继续。在 `anthropic` 上是 `thinking: {"type": "disabled"}`；模型拒绝 `disabled` 时改发 `{"type": "between_tools"}`，两者都拒绝时不带这个字段，同样只警告一次。在 `codex` 上会被拒绝（子进程没有请求体）；在自行构建请求的路线上会被警告为不起作用。`--extra_body` 中设置的字段优先。小模型无法思考时，可能会对标题这样的极短文本给出评论，而不是译文。 |
 | `--extra_body JSON` | 附加到每个请求体上的字段，适用于构建请求体的路线（`openai`、`groq`、`xai`、`litellm`、`--model orcarouter`、`anthropic`）；其他路线会忽略它并说明。它也会进入能力探测和 JSON 各级请求，所以端点是按本次运行实际发出的请求来评定的。它合并在具名参数之上，所以这里的字段优先于对应的参数。 |
 | `--extra_headers JSON` | 附加到每个请求上的 HTTP 头，适用路线同上。它设在客户端上，所以能力探测、模型检查和模型列表都会带上它们。值必须是字符串。 |
 | `--quiet` | 不显示 EPUB/Markdown 进度条和段落回显，报告和错误照常显示。 |

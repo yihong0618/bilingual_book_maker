@@ -1,12 +1,24 @@
+import json
 import sys
 from pathlib import Path
 
 from tqdm import tqdm
 
+from book_maker.session_context import after_checkpoint
+from book_maker.files import sha256_file, sha256_text
+from book_maker.redaction import redact
+from book_maker.request_retry import refused_by_provider
 from book_maker.session_context import handoff_path
 from book_maker.utils import prompt_config_to_kwargs
 
 from .base_loader import BaseBookLoader
+from .plain_progress import (
+    progress_path,
+    read_progress,
+    resume_available,
+    settings,
+    write_progress,
+)
 
 import fitz
 
@@ -194,6 +206,8 @@ class PDFBookLoader(BaseBookLoader):
             raise Exception("PyMuPDF (fitz) is required to use PDF loader")
 
         self.pdf_name = pdf_name
+        self._prompt_config = prompt_config
+        self.language = language
         self.translate_model = model(
             key,
             language,
@@ -221,6 +235,7 @@ class PDFBookLoader(BaseBookLoader):
         self.pdf_layout = pdf_layout
 
         try:
+            self._source_sha256 = sha256_file(self.pdf_name)
             doc = fitz.open(self.pdf_name)
             lines = []
             total_pages = len(doc)
@@ -235,9 +250,7 @@ class PDFBookLoader(BaseBookLoader):
             raise Exception("can not load file") from e
 
         self.resume = resume
-        self.bin_path = f"{Path(pdf_name).parent}/.{Path(pdf_name).stem}.temp.bin"
-        if self.resume:
-            self.load_state()
+        self.bin_path = progress_path(pdf_name)
 
     def _make_new_book(self, book):
         pass
@@ -351,37 +364,55 @@ class PDFBookLoader(BaseBookLoader):
             if create_bilingual_pdf(pairs, out_path, Path(self.pdf_name).stem, layout):
                 print(f"created pdf: {out_path.name}")
 
-    def make_bilingual_book(self):
-        index = 0
-        p_to_save_len = len(self.p_to_save)
+    def _source_batches(self):
+        requested_lines = 0
+        for offset in range(0, len(self.origin_book), self.batch_size):
+            text = "\n".join(self.origin_book[offset : offset + self.batch_size])
+            if text.strip():
+                yield text
+                requested_lines += self.batch_size
+                if self.is_test and requested_lines > self.test_num:
+                    break
 
+    def _render_batches(self, batches):
+        result = []
+        for index, text in enumerate(batches):
+            if not self.single_translate:
+                result.append(text)
+            if index < len(self.p_to_save):
+                result.append(self.p_to_save[index])
+        return result
+
+    def make_bilingual_book(self):
+        batches = list(self._source_batches())
+        self._binding = settings(
+            self._source_sha256,
+            self.language,
+            self._resolved_prompt(),
+            batch_size=self.batch_size,
+            partition_sha256=sha256_text(json.dumps(batches, ensure_ascii=False)),
+        )
+        if self.resume and resume_available(self.bin_path, self.pdf_name):
+            with read_progress(self.bin_path) as state:
+                results = state["translated_batches"]
+                if (
+                    state["extraction"] != self._binding
+                    or not isinstance(results, dict)
+                    or len(results) > len(batches)
+                ):
+                    raise ValueError
+                saved = [results[str(index)] for index in range(len(results))]
+                if not all(isinstance(text, str) for text in saved):
+                    raise ValueError
+                self.p_to_save = saved
         try:
-            sliced_list = [
-                self.origin_book[i : i + self.batch_size]
-                for i in range(0, len(self.origin_book), self.batch_size)
-            ]
-            with tqdm(total=len(sliced_list), desc="Translating", unit="b") as pbar:
-                for i in sliced_list:
-                    # fix the format thanks https://github.com/tudoujunha
-                    batch_text = "\n".join(i)
-                    if not batch_text.strip():
-                        pbar.update(1)
-                        continue
-                    if not self.resume or index >= p_to_save_len:
-                        try:
-                            temp = self.translate_model.translate(batch_text)
-                        except Exception as e:
-                            print(e)
-                            raise Exception("Something is wrong when translate") from e
-                        self.p_to_save.append(temp)
-                        if not self.single_translate:
-                            self.bilingual_result.append(batch_text)
-                        self.bilingual_result.append(temp)
-                        self._save_progress()
-                    index += self.batch_size
-                    pbar.update(1)
-                    if self.is_test and index > self.test_num:
-                        break
+            for index, text in enumerate(tqdm(batches, desc="Translating", unit="b")):
+                if index < len(self.p_to_save):
+                    continue
+                self.p_to_save.append(self.translate_model.translate(text))
+                self._save_progress()
+                after_checkpoint()
+            self.bilingual_result = self._render_batches(batches)
 
             txt_out = (
                 f"{Path(self.pdf_name).parent}/{Path(self.pdf_name).stem}_bilingual.txt"
@@ -408,41 +439,26 @@ class PDFBookLoader(BaseBookLoader):
             )
 
         except (KeyboardInterrupt, Exception) as e:
-            print(e)
-            print("you can resume it next time")
             self._save_progress()
             self._save_temp_book()
-            sys.exit(0)
+            if refused_by_provider(e):
+                raise
+            print(redact(e))
+            print("you can resume it next time")
+            sys.exit(130 if isinstance(e, KeyboardInterrupt) else 1)
 
     def _save_temp_book(self):
-        index = 0
-        sliced_list = [
-            self.origin_book[i : i + self.batch_size]
-            for i in range(0, len(self.origin_book), self.batch_size)
-        ]
-
-        for i in range(len(sliced_list)):
-            batch_text = "".join(sliced_list[i])
-            self.bilingual_temp_result.append(batch_text)
-            if index < len(self.p_to_save):
-                self.bilingual_temp_result.append(self.p_to_save[index])
-            index += 1
-
+        self.bilingual_temp_result = self._render_batches(self._source_batches())
         self.save_file(
             f"{Path(self.pdf_name).parent}/{Path(self.pdf_name).stem}_bilingual_temp.txt",
             self.bilingual_temp_result,
         )
 
     def _save_progress(self):
-        try:
-            with open(self.bin_path, "w", encoding="utf-8") as f:
-                f.write("\n".join(self.p_to_save))
-        except Exception as e:
-            raise Exception("can not save resume file") from e
-
-    def load_state(self):
-        try:
-            with open(self.bin_path, encoding="utf-8") as f:
-                self.p_to_save = f.read().splitlines()
-        except Exception as e:
-            raise Exception("can not load resume file") from e
+        write_progress(
+            self.bin_path,
+            {
+                "extraction": self._binding,
+                "translated_batches": dict(enumerate(self.p_to_save)),
+            },
+        )

@@ -22,7 +22,7 @@ A rerun of the same command reuses the extraction and a finished translation. Ed
 
 ### What you get
 
-- `<name>_book/` beside the PDF: `source.md`, `images/`, `book_bilingual.md`, a manifest, and `.work/`.
+- `<name>_book/` beside the PDF: `source.md`, `assets/`, `book_bilingual.md`, a manifest, and `.work/`.
 - `<name>_bilingual.epub` beside the PDF, a copy of the finished book.
 - In `source.md`, a `<!-- page N -->` comment where each page starts, numbered as in the PDF file (from 1, as `--pages` counts), empty pages included. Items docling gave no page, which is rare, come last, under `<!-- unplaced -->`; the run says how many.
 - With `--pages 12-30`: `<name>_pages-12-30_book/` and `<name>_pages-12-30_bilingual.epub`, so a chapter never overwrites the whole book.
@@ -43,6 +43,7 @@ The route's own flags:
 | `--img-model MODEL` | A vision model that corrects region roles from the page image. Off unless named here or as the provider entry's `img_model` (the shipped `openai` entry names one); `none` turns that off. Never the translating model by fallback. About 3,000 prompt tokens per page. |
 | `--img-base-url URL` | Where that model is served, when it is not the run's endpoint (OpenAI-compatible only). |
 | `--img-key KEY` | The key for `--img-base-url`; defaults to the run's key on the run's own endpoint. |
+| `--no-zh-punctuation` | For a Chinese target: keep the translation's punctuation as the model wrote it. By default ASCII `, : ; ! ? ( )` next to Chinese text are written full-width. For a book translated without it: [Mend a translation by hand](../features/pdf-to-epub.md#mend-a-translation-by-hand). |
 | `--quiet` | No live progress line during extraction. |
 
 Every other flag goes to the Markdown translation unchanged. These are the ones that do something there:
@@ -60,15 +61,13 @@ Every other flag goes to the Markdown translation unchanged. These are the ones 
 | `--source_lang LANGUAGE` | Source language, stated. Reaches every LLM prompt; sent as a field on `qwen` and `customapi`. |
 | `--prompt VALUE_OR_FILE` | Custom prompt: `user` template (must contain `{text}`), `system`, `style`. |
 | `--temperature FLOAT` | Sampling temperature, on the formats that take one. |
-| `--no-thinking` | Ask the model not to reason before answering. The field is negotiated on the OpenAI-shaped routes; `thinking: disabled` on anthropic; refused on codex. |
+| `--no-thinking` | Ask the model not to reason before answering. The field is negotiated on the OpenAI-shaped routes, and the `thinking` value on anthropic (`disabled`, then `between_tools`, then none); refused on codex. |
 | `--extra_body JSON` | Extra request-body fields on the openai and anthropic routes. |
 | `--extra_headers JSON` | Extra HTTP headers on the openai and anthropic routes. |
 | `--interval SECONDS` | Pause between requests. Only the gemini format uses it. |
 | `-p`, `--proxy URL` | HTTP proxy for the run. |
 | `--test` | Translate only the first paragraphs. |
 | `--test_num N` | How many, with `--test` (default 10). |
-| `--resume` | Continue an interrupted run from its checkpoint. |
-| `--single_translate` | Write the translation only, without the original. |
 | `--batch_size N` | Prose blocks per request (default 10). |
 | `--use_context [window\|session]` | Carry earlier text. `session` is recommended: a PDF extracts into many short blocks. |
 | `--context_paragraph_limit N` | Window mode: pairs to re-send. |
@@ -88,7 +87,8 @@ Every other flag goes to the Markdown translation unchanged. These are the ones 
 - `--accumulated_num`, `--max-batch-units` and the plan flags (`--plan-classify`, `--plan-dry-run`, `--plan-min-coverage`): plan mode is EPUB only; the Markdown loader groups with `--batch_size`.
 - `--classify-model`, `--classify-base-url`, `--classify-key`: nothing on this route classifies yet. The run warns that the flag is ignored.
 - `--translate-tags`, `--exclude-translate-tags`, `--allow_navigable_strings`, `--only_filelist`, `--exclude_filelist`, `--block_size`, `--sentence_mode`, `--translation_style`, `--translation_color`, `--retranslate`: EPUB input only.
-- `--batch`, `--batch-use`: not implemented on this route.
+- `--batch`, `--batch-use`: not implemented on this route; refused before extraction.
+- `--resume`, `--single_translate`: refused before extraction. A rerun of the same command resumes by itself, and the book is always bilingual.
 
 ## The text route (no `--to-epub`)
 
@@ -118,10 +118,13 @@ The route and run flags in the table above, plus:
 |---|---|
 | `--batch_size N` | Lines per request (default 10). |
 | `--pdf_layout none\|top-bottom\|side-by-side\|all` | Also write a bilingual PDF in this layout (needs `reportlab`). |
+| `--resume` | Continue an interrupted run from its checkpoint. The checkpoint belongs to this PDF, `--batch_size`, language and prompt: progress saved for another one is refused, and another model or key may finish it. |
+| `--single_translate` | Write the translation only, without the original. |
 
 ### Not for the text route
 
 - `--parallel-workers`: the run stays serial. The run warns.
+- `--batch`, `--batch-use`: the text route does not implement the Batch API; refused.
 - `--pdf-ocr`, `--ocr-replace-layer`, `--device`, `--ocr-lang`, `--pages`, `--no-formula-images`: `--to-epub` only. The run warns and reads the whole file.
 - `--img-model`, `--img-base-url`, `--img-key`: the image step belongs to `--to-epub`. The run warns.
 - `--classify-model` and its two companions: nothing classifies here. The run warns.

@@ -483,7 +483,9 @@ class TestTheCompactRequestAsksForALength:
             raise _bad_request("max_tokens is too large: 500 > limit")
 
         t.openai_client.chat.completions.create = Mock(side_effect=create)
-        t._compact_session()  # the failure path, not the demotion path
+        with pytest.raises(BadRequestError):
+            t._compact_session()
+        assert t.openai_client.chat.completions.create.call_count == 1
         assert t.capabilities.compact_cap_kwargs("test-model", SEED_MAX_TOKENS) == {
             "max_tokens": SEED_MAX_TOKENS
         }

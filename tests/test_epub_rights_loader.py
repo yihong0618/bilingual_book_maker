@@ -298,3 +298,32 @@ def test_package_prefixes_ignores_an_odd_declaration(tmp_path):
         _set_package_prefix(opf, "tdm: http://www.w3.org/ns/tdmrep# dangling:"),
     )
     assert package_prefixes(str(source_path)) == {"tdm": "http://www.w3.org/ns/tdmrep#"}
+
+
+@pytest.mark.parametrize("preview", [True, False])
+def test_secondary_epub_reads_refuse_protected_books(
+    tmp_path, monkeypatch, capsys, preview
+):
+    from make_book import main
+    from book_maker.translator import FORMAT_DICT
+
+    protected = _write_epub(tmp_path / "protected.epub")
+    with zipfile.ZipFile(protected, "a") as archive:
+        archive.writestr("META-INF/rights.xml", "<rights/>")
+    original = protected.read_bytes()
+    NeverBuiltModel.instances.clear()
+    monkeypatch.setitem(FORMAT_DICT, "google", NeverBuiltModel)
+    source = protected if preview else _write_epub(tmp_path / "original.epub")
+    flags = (
+        ["--plan-dry-run"]
+        if preview
+        else ["--retranslate", str(protected), "chapter.xhtml", "Body", ""]
+    )
+    before = set(tmp_path.iterdir())
+    with pytest.raises(SystemExit) as stopped:
+        main(["--book_name", str(source), "--api_format", "google", *flags])
+    assert stopped.value.code == 1
+    assert capsys.readouterr().err.strip() == DRM_MESSAGE
+    assert set(tmp_path.iterdir()) == before
+    assert protected.read_bytes() == original
+    assert NeverBuiltModel.instances == []

@@ -12,6 +12,7 @@ the request is the manual `live-smokes` job's question.
 import json
 
 import pytest
+import requests
 
 from book_maker import cli
 from book_maker.translator import caiyun_translator
@@ -32,9 +33,8 @@ BOOK = [
 ]
 
 # What the loader must send with --batch_size 3 --test_num 8, and what the
-# service answers. The blank batch (lines 4-6) is never sent, and line 9 is
-# past the sample. Caiyun drops a leading chapter number from its reply
-# (issue #279); the translator puts it back.
+# service answers. The loader copies the entirely blank group
+# itself; the chapter number travels with its group. Line 9 is past the sample.
 EXCHANGES = [
     (
         "1\nThe first line of chapter one.\nA second line.",
@@ -47,19 +47,23 @@ EXPECTED_BOOK = "\n".join(
     [
         "1\nThe first line of chapter one.\nA second line.",
         "1\n第一章的第一行。\n第二行。",
+        "",
+        "",
+        "",
         "The seventh line.\nThe eighth line.",
         "第七行。\n第八行。",
     ]
 )
 
 
-class Reply:
-    def __init__(self, body):
-        self._body = body
-        self.text = json.dumps(body, ensure_ascii=False)
-
-    def json(self):
-        return self._body
+def Reply(body, status=200):
+    """A real `requests.Response`: the route reads its status and its body."""
+    response = requests.Response()
+    response.status_code = status
+    response._content = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    response.encoding = "utf-8"
+    response.url = URL
+    return response
 
 
 @pytest.fixture
@@ -90,7 +94,8 @@ def service(monkeypatch):
         raise AssertionError(f"the translator waited {seconds}s to retry")
 
     monkeypatch.setattr(caiyun_translator.requests, "request", request)
-    monkeypatch.setattr(caiyun_translator.time, "sleep", no_wait)
+    # the shared retry policy waits through `time.sleep`
+    monkeypatch.setattr("time.sleep", no_wait)
     yield sent
     assert not script, f"requests never sent: {script}"
 

@@ -31,6 +31,14 @@ jobs:
           pip install build
           python -m build
 
+      - name: Smoke the built wheel
+        working-directory: ${{ runner.temp }}
+        run: |
+          unset PYTHONPATH
+          python -m venv wheel-smoke
+          wheel-smoke/bin/python -m pip install "$GITHUB_WORKSPACE"/dist/*.whl
+          wheel-smoke/bin/python "$GITHUB_WORKSPACE/tests/smoke_installed_wheel.py"
+
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}

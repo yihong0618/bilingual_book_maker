@@ -107,3 +107,133 @@ class TestParsing:
         assert loader._get_block_text(block) == (
             "1\n00:00:01,000 --> 00:00:02,000\nHello there."
         )
+
+
+@pytest.mark.parametrize(
+    "failure,status", [(KeyboardInterrupt(), 130), (ValueError("refused"), 1)]
+)
+@pytest.mark.parametrize("bom", [False, True])
+def test_srt_partial_resume_keeps_one_line_cue(
+    srt_file, monkeypatch, failure, status, bom
+):
+    from make_book import main
+    from pipeline_helpers import FakeTranslator, register_fake_format
+
+    srt_file.write_text(SRT, encoding="utf-8-sig" if bom else "utf-8")
+
+    class Subtitles(FakeTranslator):
+        replies = iter(
+            [
+                "2\nWrong order\n\n1\nAlso wrong",
+                "Translated one.",
+                failure,
+                "2\nTranslated two.",
+            ]
+        )
+
+        def translate(self, text):
+            self.translated.append(text)
+            reply = next(self.replies)
+            if isinstance(reply, BaseException):
+                raise reply
+            return reply
+
+    fmt = register_fake_format(monkeypatch, cls=Subtitles)
+    argv = [
+        "--book_name",
+        str(srt_file),
+        "--api_format",
+        fmt,
+        "--accumulated_num",
+        "100",
+    ]
+    with pytest.raises(SystemExit) as stopped:
+        main(argv)
+    assert stopped.value.code == status
+    partial = srt_file.with_name("subs_bilingual_temp.srt").read_text()
+    assert partial.startswith("\ufeff") == bom
+    assert "Hello there.\nTranslated one." in partial and "Wrong order" not in partial
+    assert len(Subtitles.instances[0].translated) == 3
+    main([*argv, "--resume"])
+    assert Subtitles.instances[-1].translated == ["2\nGeneral Kenobi."]
+    out = srt_file.with_name("subs_bilingual.srt").read_text()
+    assert out.startswith("\ufeff") == bom
+    assert out.removeprefix("\ufeff") == SRT.strip().replace(
+        "there.", "there.\nTranslated one."
+    ).replace("Kenobi.", "Kenobi.\nTranslated two.")
+
+
+def test_bom_subtitles_accept_one_answer_per_cue(srt_file, monkeypatch):
+    from make_book import main
+    from pipeline_helpers import FakeTranslator, register_fake_format
+
+    srt_file.write_text(SRT, encoding="utf-8-sig")
+
+    class Answers(FakeTranslator):
+        def translate(self, text):
+            self.translated.append(text)
+            number = text.splitlines()[0]
+            return number + "\nA line.\n\nAnother line."
+
+    fmt = register_fake_format(monkeypatch, cls=Answers)
+    main(["--book_name", str(srt_file), "--api_format", fmt, "--accumulated_num", "1"])
+    assert Answers.instances[-1].translated == ["1\nHello there.", "2\nGeneral Kenobi."]
+    out = srt_file.with_name("subs_bilingual.srt").read_text()
+    assert out.startswith("\ufeff1") and out.count("A line.\n\nAnother line.") == 2
+
+
+@pytest.mark.parametrize("echo", [False, True])
+def test_empty_and_number_only_subtitles(srt_file, monkeypatch, echo):
+    from make_book import main
+    from pipeline_helpers import FakeTranslator, register_fake_format
+
+    timeline = "00:00:01,000 --> 00:00:02,000"
+    source = f"1\n{timeline}\n\n2\n{timeline}\n2\n\n7\n{timeline}\n1984"
+    srt_file.write_text(source)
+
+    class Answers(FakeTranslator):
+        def translate(self, text):
+            self.translated.append(text)
+            assert len(self.translated) <= 2
+            return text if echo else text.splitlines()[-1]
+
+    fmt = register_fake_format(monkeypatch, cls=Answers)
+    main(["--book_name", str(srt_file), "--api_format", fmt, "--single_translate"])
+    assert Answers.instances[-1].translated == ["2\n2", "7\n1984"]
+    assert srt_file.with_name("subs_bilingual.srt").read_text() == source
+
+
+def test_an_empty_cue_splits_two_groups_without_buying_singles(srt_file, monkeypatch):
+    from make_book import main
+    from pipeline_helpers import FakeTranslator, register_fake_format
+
+    timeline = "00:00:01,000 --> 00:00:02,000"
+    source = "\n\n".join(
+        f"{n}\n{timeline}" + ("\nLine." if n != 3 else "") for n in range(1, 6)
+    )
+    srt_file.write_text(source)
+
+    class Answers(FakeTranslator):
+        def translate(self, text):
+            self.translated.append(text)
+            return text.replace("Line.", "Translated.")
+
+    fmt = register_fake_format(monkeypatch, cls=Answers)
+    main(
+        [
+            "--book_name",
+            str(srt_file),
+            "--api_format",
+            fmt,
+            "--accumulated_num",
+            "500",
+            "--single_translate",
+        ]
+    )
+    assert Answers.instances[-1].translated == [
+        "1\nLine.\n\n2\nLine.",
+        "4\nLine.\n\n5\nLine.",
+    ]
+    assert srt_file.with_name("subs_bilingual.srt").read_text() == source.replace(
+        "Line.", "Translated."
+    )

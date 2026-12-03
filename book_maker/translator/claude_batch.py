@@ -7,7 +7,7 @@ loader's translation code is duplicated for it. The run goes through the
 book twice:
 
 1. collect -- the loader translates as usual, but the Claude translator
-   hands each request to this queue (`Claude._create`), which records the
+   hands each request to this queue, which records the
    request and raises `BatchPending` instead of sending it. The loader
    skips that batch and goes on.
 2. replay -- after the batch has been submitted, has ended and its results
@@ -45,6 +45,9 @@ from pathlib import Path
 
 from rich import print
 
+from ..redaction import public_address, redact
+from ..request_retry import refused_by_provider, request_attempts
+
 # Anthropic's limits are 100,000 requests or 256 MB per batch; well under
 # both, so one book is a handful of batches at most and a request body
 # never has to be measured against the edge.
@@ -52,10 +55,6 @@ MAX_REQUESTS_PER_BATCH = 10_000
 MAX_BYTES_PER_BATCH = 100 * 1024 * 1024
 
 POLL_SECONDS = 30
-# Waits after a failed poll, doubling, capped per wait and never in count.
-RETRY_MIN_SECONDS = 5
-RETRY_MAX_SECONDS = 300
-
 SUBMIT_UNKNOWN = (
     "The Message Batch submission recorded in {path} has no batch id: the "
     "create request was sent and its outcome is unknown, so it may have been "
@@ -73,6 +72,16 @@ STATE_OTHER_ENDPOINT = (
     "{path} records Message Batches made at {old} with {old_model}; this run "
     "uses {new} with {new_model}. Move the file aside to start new batches."
 )
+
+
+def state_path_beside(resume_state):
+    """`<resume state>.claude-batch.json`: where a run keeps its Message Batches.
+
+    Beside the loader's resume file, so on the `--to-epub` route the batches
+    live and resume with the rest of the bundle's translation state.
+    """
+    state = Path(resume_state)
+    return state.with_name(f"{state.stem}.claude-batch.json")
 
 
 class BatchPending(BaseException):
@@ -112,22 +121,26 @@ def request_key(body):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def usable_reply(stop_reason, has_text):
+    """Only a finished answer containing text can stand in the book."""
+    return stop_reason not in ("max_tokens", "refusal") and bool(has_text)
+
+
 def usable(result):
     """Whether a stored result can stand in for a live reply.
 
-    Succeeded, finished on its own (`end_turn`) and carrying text. A reply
+    Succeeded and carrying text, without a truncation or refusal. A reply
     cut off at max_tokens, a refusal, an errored, expired or cancelled
     request is not a translation; the replay sends that request live.
     """
     if not result or result.get("type") != "succeeded":
         return False
     message = result.get("message") or {}
-    if message.get("stop_reason") != "end_turn":
-        return False
-    return any(
+    has_text = any(
         block.get("type") == "text" and block.get("text")
         for block in message.get("content") or []
     )
+    return usable_reply(message.get("stop_reason"), has_text)
 
 
 class ClaudeBatchQueue:
@@ -185,10 +198,10 @@ class ClaudeBatchQueue:
         """Submit what was collected, wait for every batch, store results.
 
         `note_usage(message)` is called once per stored reply, so the run's
-        token count includes what the batch billed (at half the price the
-        meter assumes).
+        meter counts the original tokens at the batch rate.
         """
         self._refuse_unknown_submission()
+        client = client.with_options(max_retries=0)
         keys = [key for key in self.pending if not self._submitted(key)]
         for chunk in self._chunks(keys):
             self._submit(client, chunk)
@@ -209,30 +222,40 @@ class ClaudeBatchQueue:
     def _load(self):
         if self.state_path.is_file():
             state = json.loads(self.state_path.read_text(encoding="utf-8"))
-            if (state.get("endpoint"), state.get("model")) != (
-                self.endpoint,
-                self.model,
+            recorded = state.get("endpoint", "")
+            identity = state.get("endpoint_digest", request_key(recorded))
+            if (
+                identity != request_key(self.endpoint)
+                or state.get("model") != self.model
             ):
                 raise BatchFailed(
                     STATE_OTHER_ENDPOINT.format(
                         path=self.state_path,
-                        old=state.get("endpoint"),
+                        old=public_address(recorded),
                         old_model=state.get("model"),
-                        new=self.endpoint,
+                        new=public_address(self.endpoint),
                         new_model=self.model,
                     )
                 )
+            state.update(self._endpoint_fields())
             state.setdefault("batches", [])
             state.setdefault("results", {})
             state.setdefault("submitting", None)
             return state
         return {
-            "endpoint": self.endpoint,
+            **self._endpoint_fields(),
             "model": self.model,
             "batches": [],
             "submitting": None,
             "results": {},
         }
+
+    def _endpoint_fields(self):
+        address = public_address(self.endpoint)
+        fields = {"endpoint": address}
+        if address != self.endpoint:
+            fields["endpoint_digest"] = request_key(self.endpoint)
+        return fields
 
     def _save(self):
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -284,13 +307,13 @@ class ClaudeBatchQueue:
                 max_retries=0, timeout=600
             ).messages.batches.create(requests=requests)
         except APIStatusError as err:
-            if 400 <= err.status_code < 500 and err.status_code not in (408, 409, 429):
+            if refused_by_provider(err):
                 # Refused outright: nothing was created, nothing billed.
                 self.state["submitting"] = None
                 self._save()
                 raise BatchFailed(
-                    f"Anthropic refused the Message Batch ({err.status_code}): {err}"
-                ) from err
+                    f"Anthropic refused the Message Batch ({err.status_code}): {redact(err)}"
+                ) from None
             raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from err
         except Exception as err:
             raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from err
@@ -310,24 +333,15 @@ class ClaudeBatchQueue:
         )
 
     def _patiently(self, what, call):
-        """`call()`, retried on anything but a refusal of the credentials."""
-        from anthropic import APIStatusError
-
-        wait = RETRY_MIN_SECONDS
-        while True:
-            try:
-                return call()
-            except APIStatusError as err:
-                if err.status_code in (401, 403, 404):
-                    raise BatchFailed(f"{what}: {err}") from err
-                reason = f"HTTP {err.status_code}"
-            except (KeyboardInterrupt, SystemExit):
-                raise
-            except Exception as err:
-                reason = f"{type(err).__name__}: {err}"
-            print(f"[yellow]{what} failed ({reason}); retrying in {wait}s[/yellow]")
-            self.sleep(wait)
-            wait = min(wait * 2, RETRY_MAX_SECONDS)
+        """Polling and result reads can safely repeat; batch creation cannot."""
+        attempts = request_attempts()
+        attempts.sleep = self.sleep
+        try:
+            return attempts(call)
+        except Exception as error:
+            if refused_by_provider(error):
+                raise BatchFailed(f"{what}: {redact(error)}") from None
+            raise
 
     def _wait(self, client, batch):
         said = None
@@ -363,7 +377,11 @@ class ClaudeBatchQueue:
                 if note_usage is not None:
                     note_usage(result.message)
             elif result.type == "errored":
-                stored["error"] = result.error.model_dump(mode="json")
+                detail = result.error.model_dump(mode="json")
+                reason = detail.get("error") or {}
+                if "message" in reason:
+                    reason["message"] = redact(reason["message"])
+                stored["error"] = detail
             self.state["results"][entry.custom_id] = stored
             kind = (
                 result.type

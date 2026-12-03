@@ -41,6 +41,8 @@ import time
 from dataclasses import dataclass, field
 
 from .endpoints import JEV_PATH  # noqa: F401  (re-exported for callers)
+from .redaction import public_address
+from .request_retry import RequestRefused, is_refusal, refused_by_provider
 
 # --------------------------------------------------------------------------
 # The question and the answer
@@ -162,7 +164,9 @@ def has_schema_verdict(translator, model=None):
         return False
     try:
         verdict = probe(model) if model else probe()
-    except Exception:
+    except Exception as err:
+        if refused_by_provider(err):
+            raise
         return False
     return verdict in ("strict", "shape", "json")
 
@@ -495,10 +499,11 @@ class Classifier:
         return getattr(self.translator, "usage", None)
 
     def where(self):
+        """The address to print, without URL userinfo or a query string."""
         base = self.base
         if base is None:
             base = getattr(self.translator, "api_base", None)
-        return base or "the endpoint's default host"
+        return public_address(base) or "the endpoint's default host"
 
     def describe(self, backend=None):
         """`"gpt-6-luna at https://... via schema (cli)"`."""
@@ -546,9 +551,6 @@ JEV_TIMEOUT = 120
 # the errors stay non-fatal (owner ruling 260907: patient waits, capped per
 # wait, never in attempts). A `retry-after` header is honoured up to it.
 JEV_WAIT_CAP = 120
-# Statuses that are the request's own fault: asking again sends the same
-# thing and gets the same answer.
-JEV_FATAL_STATUSES = frozenset({400, 401, 403, 404, 405, 413, 422})
 
 
 def parse_min_confidence(raw):
@@ -585,7 +587,7 @@ def jev_min_confidence(flag=None):
         raise SystemExit(f"{JEV_MIN_CONFIDENCE_ENV} {err}")
 
 
-class JevFatal(Exception):
+class JevFatal(RequestRefused):
     """TypeSafe refused the request itself (a key, a malformed question)."""
 
 
@@ -800,7 +802,7 @@ class JevBackend:
                 status = response.status_code
                 if status == 200:
                     return response.json()
-                detail = redact((getattr(response, "text", "") or "")[:300])
+                detail = redact(getattr(response, "text", "") or "")[:300]
                 if 300 <= status < 400:
                     where = (getattr(response, "headers", None) or {}).get(
                         "location", "no location"
@@ -810,7 +812,7 @@ class JevBackend:
                         "redirects are not followed, so name the final address "
                         "with --classify-base-url"
                     )
-                if status in JEV_FATAL_STATUSES:
+                if is_refusal(status):
                     raise JevFatal(f"jev answered {status}: {detail}")
                 why = f"HTTP {status}: {detail}"
                 retry_after = _retry_after(getattr(response, "headers", None))

@@ -26,6 +26,7 @@ import json
 import re
 import unicodedata
 import time
+from collections import Counter
 from pathlib import Path
 
 from book_maker.loader.disclosure import CREDIT_CLASS, CREDIT_PREFIX, credit_name
@@ -33,12 +34,25 @@ from book_maker.loader.md_loader import MarkdownBookLoader
 from book_maker.markdown_spans import CODE_SPAN, MATH_SPANS
 from book_maker.redaction import redact
 from book_maker.translation_checks import suspected_echo
+from book_maker.zh_punctuation import (
+    Normalized,
+    chinese_target,
+    closes_code_fence,
+    code_fence_opening,
+    full_width,
+    markdown_lines,
+)
 
-from .bundle import TRANSLATE_RESULT, TRANSLATE_STATE, TRANSLATE_TEMP, sha256_text
-from .messages import ECHO_UNRESOLVED
+from .bundle import TRANSLATE_RESULT, TRANSLATE_STATE, TRANSLATE_TEMP, sha256_file
+from .messages import ECHO_UNRESOLVED, ZH_PUNCTUATION_WRITTEN
 from .preflight import MARKDOWN_FORMAT, parse_markdown, run_tool
 
 TRANSLATION_CLASS = "bbm-translation"
+# A translation block's opening line as `_translation_block` writes it: the
+# fence's colons, the class, and the run's language tag when it stated one.
+TRANSLATION_OPENING = re.compile(
+    r'^(:{3,}) \{\.%s(?: lang="[^"\n]*")?\}[ \t]*$' % re.escape(TRANSLATION_CLASS)
+)
 
 # How many echoed blocks the warning names before it counts the rest.
 ECHO_LINES_NAMED = 10
@@ -137,6 +151,126 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
     # `source.md` lines of blocks that came back as their source.
     _stamped_headings = None
     echo_lines = ()
+    # For a Chinese target, ASCII punctuation next to Chinese text in a
+    # translation is written full-width (`zh_punctuation.full_width`) as the
+    # book is assembled; `--no-zh-punctuation` turns it off. The saved
+    # translations keep what the model wrote. Counted per assembly, by kind.
+    _zh_punctuation = True
+    zh_punctuation_counts = None
+
+    _endpoint = ()
+    _legacy_history = ()
+
+    def __init__(self, *args, **kwargs):
+        self._parts = {}
+        super().__init__(*args, **kwargs)
+
+    def _accept_batch(self, index, translated, model, names):
+        super()._accept_batch(index, translated, model, names)
+        if not self._track_models:
+            return
+        if not names:
+            # A fixed service or a route with one pinned model.
+            if len(getattr(model, "_model_names", ()) or ()) > 1:
+                return  # No evidence that any particular model answered.
+            names = [credit_name(model)]
+        if len(names) == 1:
+            names = names * len(translated)
+        if len(names) != len(translated):
+            return
+        for part, name in enumerate(names):
+            self._parts[index, part] = self._endpoint, redact(str(name))
+
+    def _restore_checkpoint(self, state):
+        super()._restore_checkpoint(state)
+        for row in state.get("endpoint_history", []):
+            if "parts" not in row:
+                continue
+            endpoint = tuple(map(tuple, row["endpoint"]))
+            name = row["model"]
+            for index, part in row["parts"]:
+                if not (
+                    isinstance(name, str)
+                    and type(index) is int
+                    and type(part) is int
+                    and 0 <= index < len(self.p_to_save)
+                    and 0 <= part < len(self.p_to_save[index] or [])
+                    and (index, part) not in self._parts
+                ):
+                    raise ValueError("invalid checkpoint")
+                self._parts[index, part] = endpoint, name
+
+    def _history(self):
+        by_model = {}
+        for part, author in sorted(self._parts.items()):
+            by_model.setdefault(author, []).append(part)
+        return [
+            *self._legacy_history,
+            *(
+                {"endpoint": endpoint, "model": model, "parts": parts}
+                for (endpoint, model), parts in by_model.items()
+            ),
+        ]
+
+    @staticmethod
+    def _history_summary(history):
+        """Keep per-part positions in the checkpoint, not its manifest projection."""
+        return [
+            (
+                {
+                    "endpoint": row["endpoint"],
+                    "model": row["model"],
+                    "count": len(row["parts"]),
+                    "first_part": row["parts"][0],
+                }
+                if "parts" in row
+                else row
+            )
+            for row in history
+        ]
+
+    def _checkpoint_data(self):
+        state = super()._checkpoint_data()
+        if self._track_models:
+            state["endpoint_history"] = self._history()
+        return state
+
+    def _save_progress(self):
+        state = super()._save_progress()
+        if self._track_models:
+            # The atomic result file is authoritative across a kill between writes.
+            self._bundle.update_manifest(
+                translation={
+                    "endpoint_history": self._history_summary(state["endpoint_history"])
+                }
+            )
+        return state
+
+    def _credit_names(self):
+        if not self._track_models:
+            return redact(str(credit_name(self.translate_model)))
+        names = {}
+        legacy = []
+        for row in self._legacy_history:
+            endpoint = dict(row.get("endpoint", ()))
+            models = (
+                row.get("model")
+                or endpoint.get("model_list")
+                or endpoint.get("model")
+                or ""
+            )
+            if isinstance(models, str):
+                models = models.split(",")
+            legacy.extend(redact(name.strip()) for name in models if name.strip())
+        for index, batch in enumerate(self.p_to_save):
+            for part in range(len(batch or [])):
+                author = self._parts.get((index, part))
+                if author:
+                    names[author[1]] = None
+                elif legacy:
+                    names.update(dict.fromkeys(legacy))
+                    legacy = []
+        return ", ".join(names) or redact(str(credit_name(self.translate_model)))
 
     # -- where the files go -------------------------------------------
     def _state_path(self, md_name):
@@ -250,11 +384,17 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
             # Only a finished book is stamped. The partial file an
             # interrupted run leaves behind is not a translation of the
             # book and must not claim to be one.
-            result.append(self._credit_block())
+            name = self._credit_names()
+            if name:
+                result.append(self._credit_block(name))
         return result
 
     def _assemble_render_items(self, render_items, batches, translated_batches):
         self.pair_count = 0
+        self.zh_punctuation_counts = Counter()
+        self._full_width = self._zh_punctuation and chinese_target(
+            self._language_tag or self.target_language
+        )
         self.batch_count = len(batches)
         self.untranslated_batches = sum(
             1 for translated in translated_batches if not translated
@@ -290,14 +430,16 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
         self.pair_count += 1
         match = HEADING.match(source_text.strip())
         if match:
-            translation = self._heading_translation(translated_text)
+            translation = self._punctuated(self._heading_translation(translated_text))
             if self.single_translate:
                 result.append(self._heading_line(match, translation))
                 return
             result.append(self._heading_line(match, None))
             result.append(self._translation_block(self._shield_marker("", translation)))
             return
-        translation = self._translation_text(source_text, translated_text)
+        translation = self._punctuated(
+            self._translation_text(source_text, translated_text)
+        )
         if not self.single_translate:
             result.append(source_text)
         if translation:
@@ -307,6 +449,21 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
             # Nothing but an image or a note marker: the source copy of the
             # block is the only place it can live.
             result.append(source_text)
+
+    def _punctuated(self, translation):
+        """`translation` with full-width punctuation next to Chinese text.
+
+        Only for a Chinese target and unless turned off; anything else is
+        returned as it came. Applied to the text the book shows, never to
+        the saved translation, so every pair a book is assembled from --
+        resumed batches included -- gets it, and the checkpoint keeps what
+        the model wrote.
+        """
+        if not translation or not self._full_width:
+            return translation
+        normalized = full_width(translation)
+        self.zh_punctuation_counts.update(normalized.counts)
+        return normalized.text
 
     @staticmethod
     def _translation_text(source_text, translated_text):
@@ -473,8 +630,7 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
             attributes += f' lang="{self._language_tag}"'
         return self._fence(text.strip(), attributes)
 
-    def _credit_block(self):
-        name = redact(str(credit_name(getattr(self, "translate_model", None))))
+    def _credit_block(self, name):
         line = f"{CREDIT_PREFIX}{name}, {time.localtime().tm_year}."
         return self._fence(line, f".{CREDIT_CLASS}")
 
@@ -493,7 +649,14 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
     def make_bilingual_book(self):
         super().make_bilingual_book()
         self._report_echoes()
+        self._report_zh_punctuation()
         self._write_completion_record()
+
+    def _report_zh_punctuation(self):
+        """One line, when the finished book had any mark written full-width."""
+        count = sum(self.zh_punctuation_counts.values())
+        if count:
+            print(ZH_PUNCTUATION_WRITTEN.format(count=count))
 
     def _report_echoes(self):
         """Say once which blocks came back identical, and record them.
@@ -529,19 +692,30 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
         record = {
             "completed": True,
             "output": str(output),
-            "output_sha256": sha256_text(output.read_text(encoding="utf-8")),
+            "output_sha256": sha256_file(output),
             "pairs": getattr(self, "pair_count", 0),
             "batches": getattr(self, "batch_count", 0),
             "untranslated_batches": getattr(self, "untranslated_batches", 0),
             "sample": bool(self.is_test),
             "test_num": self.test_num if self.is_test else None,
-            "translator": redact(str(credit_name(self.translate_model))),
+            "translator": self._credit_names(),
+            "endpoint_history": self._history_summary(self._history()),
         }
         path = Path(self._completion_file)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
+
+
+def saved_credit(path):
+    """Read the final credit if an older bundle has no completion record."""
+    tail = path.read_text(encoding="utf-8").rstrip().splitlines()[-3:]
+    if len(tail) == 3 and CREDIT_CLASS in tail[0] and tail[1].startswith(CREDIT_PREFIX):
+        match = re.fullmatch(r"(.+), \d{4}\.", tail[1][len(CREDIT_PREFIX) :])
+        if match:
+            return match.group(1)
+    return None
 
 
 def _tags_pair_up(text):
@@ -558,6 +732,65 @@ def _tags_pair_up(text):
     return not open_tags
 
 
+def full_width_translations(text):
+    """A finished `book_bilingual.md` with its translations' punctuation fixed.
+
+    `zh_punctuation.full_width` over the content of each translation block
+    this module wrote, and nothing else: the source blocks, an operator's
+    edits outside the translations and the credit line stay as they are.
+    A block is recognized by its opening line (`TRANSLATION_OPENING`)
+    outside a code block, and ends at its fence alone on a line
+    (`translation_end`). An opening line without that closing fence is left
+    alone, and so is what follows it. Returns a `Normalized` with the
+    counts of every block together.
+    """
+    lines = markdown_lines(text)
+    contents = [line[2] for line in lines]
+    pieces = []
+    counts = Counter()
+    kept = 0  # where the text not yet copied begins
+    fence = None
+    index = 0
+    while index < len(lines):
+        content = lines[index][2]
+        if fence is not None:
+            if closes_code_fence(fence, content):
+                fence = None
+        elif code_fence_opening(content):
+            fence = code_fence_opening(content)
+        else:
+            closing = translation_end(contents, index)
+            if closing:
+                start, end = lines[index][1], lines[closing][0]
+                normalized = full_width(text[start:end])
+                pieces += [text[kept:start], normalized.text]
+                counts.update(normalized.counts)
+                kept = end
+                index = closing
+        index += 1
+    pieces.append(text[kept:])
+    return Normalized("".join(pieces), counts)
+
+
+def translation_end(lines, opening):
+    """The index of the line that closes the block opened at `opening`, or None.
+
+    In a block `_fence` wrote, every colon run inside is shorter than the
+    fence, so the first line with a run as long is the closing one -- or,
+    when it is anything but the fence alone, the block is not ours.
+    """
+    match = TRANSLATION_OPENING.match(lines[opening])
+    if not match:
+        return None
+    fence = match.group(1)
+    for later in range(opening + 1, len(lines)):
+        content = lines[later]
+        run = re.match(r"^\s*(:{3,})", content)
+        if run and len(run.group(1)) >= len(fence):
+            return later if content.rstrip() == fence else None
+    return None
+
+
 def echo_warning(lines):
     """`ECHO_UNRESOLVED` for these `source.md` lines, or None when there are none."""
     if not lines:
@@ -570,7 +803,14 @@ def echo_warning(lines):
 
 
 def reading_edition_loader_class(
-    bundle, *, language_tag=None, heading_ids=(), pandoc=None
+    bundle,
+    *,
+    language_tag=None,
+    heading_ids=(),
+    pandoc=None,
+    zh_punctuation=True,
+    endpoint=(),
+    legacy_history=(),
 ):
     """A loader class bound to one bundle, for `cli.main`'s md seam.
 
@@ -580,6 +820,14 @@ def reading_edition_loader_class(
     """
 
     class BundleMarkdownLoader(ReadingEditionMarkdownLoader):
+        _track_models = True
+        _endpoint = tuple(map(tuple, endpoint))
+        # Old entries name a replaced endpoint, but not what it translated.
+        _legacy_history = tuple(
+            row
+            for row in legacy_history
+            if "parts" not in row and "first_part" not in row
+        )
         _state_file = bundle.work_file(TRANSLATE_STATE)
         _output_file = bundle.bilingual_markdown
         _temp_file = bundle.work_file(TRANSLATE_TEMP)
@@ -588,5 +836,6 @@ def reading_edition_loader_class(
         _heading_ids = tuple(heading_ids)
         _pandoc = pandoc
         _bundle = bundle
+        _zh_punctuation = zh_punctuation
 
     return BundleMarkdownLoader

@@ -10,8 +10,8 @@ import shlex
 import string
 import sys
 import time
+import warnings
 from dataclasses import dataclass, field
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import copy, deepcopy
 from hashlib import sha256
 from pathlib import Path
@@ -23,12 +23,20 @@ from bs4 import BeautifulSoup as bs
 from bs4 import Tag
 from bs4.element import NavigableString
 from ebooklib import ITEM_DOCUMENT, epub
-from rich import print
+from rich import get_console, print
 from rich.markup import escape
 from tqdm import tqdm
 
 from book_maker import translation_metadata as tmeta
+from book_maker.session_context import after_checkpoint, handoff_due
+from book_maker.files import replacement_for
 from book_maker.redaction import redact
+from book_maker.request_retry import (
+    accepting_result,
+    check_running,
+    refused_by_provider,
+    run_parallel,
+)
 from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
 from book_maker.session_context import handoff_path
 from book_maker.utils import (
@@ -77,7 +85,7 @@ from .disclosure import (
     taken_ids,
 )
 from .font_obfuscation import deobfuscate_fonts, reobfuscate_written_epub
-from .rights import DRM_MESSAGE, check_epub
+from .rights import require_unprotected_epub
 from .plan import (
     GENERAL_GROUP_MAX_UNITS,
     PLAN_SCHEMA_VERSION,
@@ -114,51 +122,15 @@ from .classify import (
     mode_policy,
 )
 
-# Every key-bearing CLI flag, and the environment variable it falls back to
-# when it is absent. The rerun line printed at a plan handoff is rebuilt from
-# argv, so a key typed on the command line would otherwise be echoed to the
-# terminal, written into whatever log the run is piped to, and pasted whole
-# into an agent session — three copies of a secret, on a run that spends
-# nothing and looks harmless. Naming the variable rather than masking with
-# `***` keeps the printed command runnable for anyone who exports it.
-KEY_FLAG_ENV = {
-    "--openai_key": "BBM_OPENAI_API_KEY",
-    "--caiyun_key": "BBM_CAIYUN_API_KEY",
-    "--deepl_key": "BBM_DEEPL_API_KEY",
-    "--claude_key": "BBM_CLAUDE_API_KEY",
-    "--gemini_key": "BBM_GOOGLE_GEMINI_KEY",
-    "--groq_key": "BBM_GROQ_API_KEY",
-    "--xai_key": "BBM_XAI_API_KEY",
-    "--orcarouter_key": "BBM_ORCAROUTER_API_KEY",
-    "--qwen_key": "BBM_QWEN_API_KEY",
-    # --api_key belongs to --provider, whose key variable is named by the
-    # provider entry rather than fixed here; the generic name is a variable
-    # the user exports, which is all the placeholder has to be.
-    "--api_key": "BBM_API_KEY",
-    # This fork's one key flag. Which variable would have supplied it depends
-    # on the endpoint (FORMAT_ENV_KEYS in cli.py) and a provider entry may
-    # name its own, so the placeholder is the fallback every format accepts.
-    "--key": "BBM_API_KEY",
-}
 
-
-def _key_flag_env(flag):
-    """The env var standing in for `flag`'s value, or None if it carries no key.
-
-    Exact spellings are not enough: argparse accepts any unambiguous
-    abbreviation of a long option, so `--openai_k sk-...` is a perfectly valid
-    invocation that an exact lookup would print back verbatim. Anything that
-    prefixes a key flag is therefore treated as that flag. A prefix matching
-    several of them is ambiguous and argparse would have rejected the command,
-    but it is still redacted — a secret must not reach the terminal on the
-    strength of an argument the parser refused.
-    """
-    env_name = KEY_FLAG_ENV.get(flag)
+def _key_flag_env(flag, key_options):
+    """The placeholder for a key, including a prefix in the original argv."""
+    env_name = key_options.get(flag)
     if env_name is not None:
         return env_name
     if not flag.startswith("--") or len(flag) < 3:
         return None
-    matches = {env for f, env in KEY_FLAG_ENV.items() if f.startswith(flag)}
+    matches = {env for f, env in key_options.items() if f.startswith(flag)}
     if len(matches) == 1:
         return matches.pop()
     return "BBM_API_KEY" if matches else None
@@ -248,6 +220,21 @@ class ChapterTranslationPlan:
     jobs: list[TranslationJob]
 
 
+def remove_prior_credit(book):
+    """Remove the previous run's words before a partition can cache them."""
+    try:
+        strip_prior_credit(book)
+    except Exception as e:
+        # A book whose documents cannot be read at all is about to fail
+        # louder than this, but a stale credit line is a wrong claim
+        # about who translated the file, so it is said out loud.
+        print(
+            "[bold yellow]Warning: an earlier translation credit could "
+            f"not be removed ({type(e).__name__}: {escape(str(e))}); this "
+            "book may end up naming two translators.[/bold yellow]"
+        )
+
+
 def check_file_filters_against(book, only_filelist, exclude_filelist):
     """Every name in --only_filelist / --exclude_filelist must be in `book`.
 
@@ -274,6 +261,39 @@ def check_file_filters_against(book, only_filelist, exclude_filelist):
         lines.append(f"  the book's documents: {', '.join(documents)}")
         print("\n".join(lines))
         raise SystemExit(1)
+
+
+def _print_whole_line(markup):
+    """`rich.print` for a line a caller has to read in one piece.
+
+    rich wraps at the 80 columns it assumes for a pipe, and a path or a list
+    of file names broken across two lines is what these lines must not hand
+    a caller (`announce_saved_book` avoids rich for the same reason). Same
+    console, same stream, same markup; only the wrap is off.
+    """
+    get_console().print(markup, soft_wrap=True)
+
+
+RESUME_MODE = "The progress file {path} was written in {mode} mode; this run continues in {mode} mode."
+RESUME_MISSING_PLAN = "The progress file {path} was written in plan mode, and no plan file is at {plan}. If that run used --plan-classify all, resume with --plan-classify all; otherwise put the plan file back. Or delete the progress file to start over."
+SENTENCE_ERROR = "Sentence translation error: {reason}"
+RESUME_PLAN_CONFLICT = "The progress file {path} was written in plan mode, which does not work with {flag}. Remove {flag} to resume, or delete the progress file to start over."
+RESUME_NEEDS_PLAN = "The progress file {path} was written in plan mode. Resume with the plan settings of that run (the same --plan-classify value and its plan file), or delete the progress file to start over."
+RESUME_CHANGED_PLAN = (
+    "[bold red]The resume cache {path} was written under a different plan "
+    "(edited plan JSON, changed book file, changed --exclude-translate-tags / file filters, "
+    "or progress saved by an older version for a book that already carried this tool's credit). "
+    "Its slots no longer line up with the current unit list; delete it to "
+    "start over, or restore the previous settings.[/bold red]"
+)
+
+
+class _BookWriteError(Exception):
+    pass
+
+
+class _CheckpointWriteError(Exception):
+    pass
 
 
 class EPUBBookLoader(BaseBookLoader):
@@ -318,9 +338,7 @@ class EPUBBookLoader(BaseBookLoader):
         # read: a protected book is refused, and there is no flag that opens
         # one. builtins.print, not rich — the sentence must reach stderr
         # whole, unwrapped and unstyled, because it is the whole answer.
-        if check_epub(epub_name) == "drm":
-            builtins.print(DRM_MESSAGE, file=sys.stderr)
-            raise SystemExit(1)
+        require_unprotected_epub(epub_name)
 
         self.epub_name = epub_name
         self.language = language
@@ -417,6 +435,7 @@ class EPUBBookLoader(BaseBookLoader):
         # same, for the derived grouping budget — see _narrate_plan_budget
         self._plan_budget_narrated = False
         self._plan_fingerprint = None
+        self._resume_mode_selected = False
         self._resume_plan_fingerprint = None
         # What the loaded checkpoint's translations were produced by — see
         # `_run_fingerprint`. None means a checkpoint written before runs
@@ -535,24 +554,7 @@ class EPUBBookLoader(BaseBookLoader):
         """`book_path` is the file `book` was read from, when that is not
         the source (--retranslate rebuilds a previous output)."""
         new_book = epub.EpubBook()
-        # The one place every route passes through with the *source* in
-        # hand, and the only moment a previous run's credit line can be
-        # removed: after this the documents go to the planner, and a line
-        # left in is translated like any other paragraph and can no longer
-        # be told from the book's own text. Unconditional — what a previous
-        # run said about itself is this tool's to remove whatever
-        # --no_disclosure says about what this run will say.
-        try:
-            strip_prior_credit(book)
-        except Exception as e:
-            # A book whose documents cannot be read at all is about to fail
-            # louder than this, but a stale credit line is a wrong claim
-            # about who translated the file, so it is said out loud.
-            print(
-                "[bold yellow]Warning: an earlier translation credit could "
-                f"not be removed ({type(e).__name__}: {escape(str(e))}); this "
-                "book may end up naming two translators.[/bold yellow]"
-            )
+        remove_prior_credit(book)
         # ebooklib always writes <spine toc="ncx">, so a book without an NCX
         # item leaves that reference dangling (epubcheck OPF-049). Adding the
         # item — uid "ncx", which is what the attribute names — both resolves
@@ -969,18 +971,26 @@ class EPUBBookLoader(BaseBookLoader):
             )
 
     def _write_book(self, path, book):
-        """Write one epub, credited and with its fonts as the source had them.
-
-        The three steps always travel together, and the order matters: the
-        credit is stamped into the book before it is serialized, and the
-        obfuscation is put back on the bytes afterwards. `_stamp_disclosure`
-        is idempotent, so a book written twice is credited once.
-        """
+        """Publish only the finished archive, including its font declaration."""
         if self._dry_run:
             return
-        self._stamp_disclosure(book)
-        epub.write_epub(path, book, {})
-        self._reobfuscate_written(path)
+        stage = "write EPUB"
+        try:
+            with replacement_for(path) as candidate:
+                self._stamp_disclosure(book)
+                with warnings.catch_warnings():
+                    # EbookLib warns even when we opt into raising the error.
+                    warnings.filterwarnings(
+                        "ignore",
+                        message="In the future throwing exceptions while writing will be default behavior.",
+                    )
+                    if not epub.write_epub(candidate, book, {"raise_exceptions": True}):
+                        raise OSError("EbookLib reported an unsuccessful write")
+                stage = "restore EPUB font obfuscation"
+                self._reobfuscate_written(candidate)
+                stage = "replace EPUB"
+        except Exception as exc:
+            raise _BookWriteError(f"Could not {stage} for {path}: {exc}") from exc
 
     def announce_saved_book(self, path):
         if not self._dry_run:
@@ -994,10 +1004,21 @@ class EPUBBookLoader(BaseBookLoader):
         the book it was made from. Runs after the write because
         `META-INF/encryption.xml` is not a manifest item and ebooklib has no
         hook for one. A source with no obfuscated fonts is not touched.
+
+        A font the pass has no key for, or cannot find in the archive, goes
+        out plain and undeclared (`reobfuscate_written_epub`), and the run
+        names it.
         """
         fonts = getattr(self, "_obfuscated_fonts", None)
-        if fonts:
-            reobfuscate_written_epub(path, fonts)
+        if not fonts:
+            return
+        _, untreated = reobfuscate_written_epub(path, fonts)
+        if untreated:
+            names = ", ".join(font.file_name for font in untreated)
+            _print_whole_line(
+                f"[yellow]{len(untreated)} font(s) are embedded without the "
+                f"obfuscation the source book declared: {escape(names)}[/yellow]"
+            )
 
     def _fix_toc_uids(self, toc, counter=None):
         """Fix TOC items that have uid=None to prevent TypeError when writing NCX."""
@@ -1178,7 +1199,9 @@ class EPUBBookLoader(BaseBookLoader):
             return None
         try:
             return verdict()
-        except Exception:
+        except Exception as error:
+            if refused_by_provider(error):
+                raise
             # a probe that cannot answer is not a reason to stop; the real
             # request behind it reports its own failure
             return None
@@ -1331,26 +1354,6 @@ class EPUBBookLoader(BaseBookLoader):
             f"grouped run goes wrong. Raise --test_num to exercise them."
         )
 
-    def _resolved_prompt(self):
-        """The prompt the run sends, not the one the command typed.
-
-        `--prompt` is only one of the places a prompt comes from: the
-        environment (`$OPENAI_API_SYS_MSG`, `$BBM_CHATGPTAPI_*_MSG`), the
-        route's own default and the `--source_lang` note all settle
-        into it. Hashing the raw `--prompt` config missed every one of
-        them, so exporting a different system message and resuming spliced
-        two sets of instructions into one book without a word.
-
-        A route that cannot answer (a fixed MT engine, a test double built
-        without the base's `__init__`) falls back to the raw config, which
-        is what the fingerprint had before and still binds `--prompt`.
-        """
-        model = self.translate_model
-        try:
-            return model.resolved_prompt_parts()
-        except Exception:
-            return self._prompt_config or {}
-
     def _configured_models(self):
         """Every model this command may translate through, in order.
 
@@ -1489,9 +1492,10 @@ class EPUBBookLoader(BaseBookLoader):
         Returns False when an automatic plan gave way to tag mode; anything
         that stops an explicitly requested plan is re-raised untouched.
         """
+        can_fall_back = self.plan_auto and self._resume_plan_fingerprint is None
         conflict = self._plan_mode_conflict()
         if conflict:
-            if self.plan_auto:
+            if can_fall_back:
                 self._skip_plan_mode(f"not compatible with {conflict}")
                 return False
             print(
@@ -1504,17 +1508,10 @@ class EPUBBookLoader(BaseBookLoader):
                 "note: --allow_navigable_strings is redundant in plan mode "
                 "(every text node is already accounted for); ignoring it"
             )
-        # The plan would refuse this cache anyway (see _prepare_translation_plan),
-        # but only after the classifier has been paid for and a plan JSON
-        # written. Under auto the answer is already known here: the cache is
-        # the run the user is resuming, so finish it the way it started.
-        if self.plan_auto and self._is_tag_mode_checkpoint():
-            self._skip_plan_mode("resuming a tag-mode run")
-            return False
         try:
             self._prepare_translation_plan()
         except (SystemExit, Exception) as err:
-            if not self.plan_auto:
+            if not can_fall_back or refused_by_provider(err):
                 raise
             # Every plan failure already printed what went wrong; this line
             # says what happens next. SystemExit carries a code, not a
@@ -1525,41 +1522,116 @@ class EPUBBookLoader(BaseBookLoader):
             return False
         return True
 
+    def _fingerprint_plan(self, overrides):
+        return hashlib.sha256(
+            json.dumps(
+                {
+                    "schema_version": PLAN_SCHEMA_VERSION,
+                    # the book itself is part of the slots' meaning: a
+                    # replaced epub at the same path has a different unit
+                    # list, and deleting the (sha-mismatching) plan JSON must
+                    # not resurrect the old book's cache
+                    "book_sha256": file_sha256(self.epub_name),
+                    "overrides": overrides or {},
+                    "exclude_tags": sorted(self._exclude_tags_tuple()),
+                    "only_filelist": self.only_filelist,
+                    "exclude_filelist": self.exclude_filelist,
+                },
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+
+    def _refuse_changed_plan(self):
+        print(RESUME_CHANGED_PLAN.format(path=self.bin_path))
+        raise SystemExit(1)
+
+    def _refuse_tag_checkpoint_in_plan(self):
+        print(
+            f"[bold red]The resume cache {self.bin_path} was written by a "
+            f"tag-mode run and carries no plan fingerprint; its slots do "
+            f"not correspond to plan units. Delete it to start "
+            f"over.[/bold red]"
+        )
+        raise SystemExit(1)
+
+    def enable_automatic_plan(self):
+        self.plan_fallback_tags = self.translate_tags
+        self.plan_mode = self.plan_auto = True
+        self.translate_tags = "auto"
+        self.plan_classify = "model"
+
+    def select_checkpoint_mode(self, automatic):
+        """Settle the saved mode before either a CLI probe or a loader request."""
+        if self._resume_mode_selected:
+            return True
+        if self._resume_plan_fingerprint is not None:
+            if automatic and not self.plan_mode:
+                self.enable_automatic_plan()
+            if not self.plan_mode:
+                self._refuse_plan_resume(RESUME_NEEDS_PLAN)
+            policy = mode_policy(self.plan_classify)
+            plan, exists, ledger, overrides = self._saved_plan_input(policy)
+            if policy.reads_saved_plan and not exists:
+                self._refuse_plan_resume(RESUME_MISSING_PLAN, plan=plan)
+            self._check_saved_plan(ledger, overrides)
+            conflict = self._plan_mode_conflict()
+            if conflict:
+                self._refuse_plan_resume(RESUME_PLAN_CONFLICT, flag=conflict)
+            mode = "plan"
+        elif self._is_tag_mode_checkpoint():
+            if self.plan_auto:
+                self._give_up_plan()
+            elif self.plan_mode:
+                self._refuse_tag_checkpoint_in_plan()
+            mode = "tag"
+        else:
+            return False
+        _print_whole_line(escape(RESUME_MODE.format(path=self.bin_path, mode=mode)))
+        self._resume_mode_selected = True
+        return True
+
+    def _refuse_plan_resume(self, sentence, **fields):
+        _print_whole_line(escape(sentence.format(path=self.bin_path, **fields)))
+        raise SystemExit(1)
+
+    def _check_saved_plan(self, ledger, overrides):
+        if self._resume_plan_fingerprint is None:
+            return
+        if self._resume_plan_fingerprint != self._fingerprint_plan(overrides):
+            self._refuse_changed_plan()
+        if self.plan_classify != "all" and (ledger is None or ledger.undecided_keys()):
+            self._refuse_plan_resume(RESUME_NEEDS_PLAN)
+
+    def _saved_plan_input(self, policy):
+        plan_path = f"{os.path.splitext(self.epub_name)[0]}_plan.json"
+        exists = os.path.exists(plan_path)
+        if not exists or not policy.reads_saved_plan:
+            return plan_path, exists, None, None
+        settings = planning_settings(
+            self._exclude_tags_tuple(),
+            {f for f in self.only_filelist.split(",") if f},
+            {f for f in self.exclude_filelist.split(",") if f},
+        )
+        ledger, overrides = load_plan_overrides(
+            plan_path, self.epub_name, expected_settings=settings
+        )
+        return plan_path, exists, ledger, overrides
+
     def _prepare_translation_plan(self):
         """Build the coverage-complete plan; fail loud below the coverage gate."""
-        name, _ = os.path.splitext(self.epub_name)
-        plan_path = f"{name}_plan.json"
-        # agent mode hands the plan over on the run that creates it, and
-        # translates on the run that finds one already there. What each mode
-        # does with the file is one table in classify/, not a condition
-        # repeated at every branch that happens to care.
         policy = mode_policy(self.plan_classify)
-        plan_existed = os.path.exists(plan_path)
+        plan_path, plan_existed, saved_ledger, overrides = self._saved_plan_input(
+            policy
+        )
+        self._check_saved_plan(saved_ledger, overrides)
         if plan_existed and not policy.reads_saved_plan:
             print(
                 f"note: --plan-classify {policy.name} ignores the existing plan "
                 f"{plan_path}; it translates the whole partition"
             )
             plan_existed = False
-        overrides = None
-        saved_ledger = None
-        if plan_existed:
-            only = {f for f in self.only_filelist.split(",") if f}
-            exclude = {f for f in self.exclude_filelist.split(",") if f}
-            expected_settings = planning_settings(
-                self._exclude_tags_tuple(),
-                only,
-                exclude,
-            )
-            saved_ledger, overrides = load_plan_overrides(
-                plan_path,
-                self.epub_name,
-                expected_settings=expected_settings,
-            )
-            if overrides:
-                print(
-                    f"Applying {len(overrides)} signature override(s) from {plan_path}"
-                )
+        if overrides:
+            print(f"Applying {len(overrides)} signature override(s) from {plan_path}")
 
         self._plan_css = BookCss(self.origin_book)
         self._plan_overrides = overrides
@@ -1613,6 +1685,8 @@ class EPUBBookLoader(BaseBookLoader):
         # the source of truth (user edits win, resume fingerprints stay
         # stable). Delete it to reclassify from scratch.
         if self.plan_classify == "model" and ledger.undecided_keys():
+            if self._resume_plan_fingerprint is not None:
+                self._refuse_changed_plan()
             if self.is_test:
                 # --test truncates the units translated, never the plan: the
                 # partition is of the whole book, so classification is of the
@@ -1659,51 +1733,7 @@ class EPUBBookLoader(BaseBookLoader):
             )
             plan_written = True
 
-        # Anything that changes the unit list (and therefore the positional
-        # meaning of resume-cache slots) is part of the fingerprint; a cache
-        # written under a different plan must be refused, not misapplied.
-        self._plan_fingerprint = hashlib.sha256(
-            json.dumps(
-                {
-                    "schema_version": PLAN_SCHEMA_VERSION,
-                    # the book itself is part of the slots' meaning: a
-                    # replaced epub at the same path has a different unit
-                    # list, and deleting the (sha-mismatching) plan JSON must
-                    # not resurrect the old book's cache
-                    "book_sha256": file_sha256(self.epub_name),
-                    "overrides": overrides or {},
-                    "exclude_tags": sorted(self._exclude_tags_tuple()),
-                    "only_filelist": self.only_filelist,
-                    "exclude_filelist": self.exclude_filelist,
-                },
-                sort_keys=True,
-            ).encode("utf-8")
-        ).hexdigest()
-        if (
-            self.resume
-            and self._resume_plan_fingerprint is not None
-            and self._resume_plan_fingerprint != self._plan_fingerprint
-        ):
-            print(
-                f"[bold red]The resume cache {self.bin_path} was written under "
-                f"a different plan (edited plan JSON, changed book file, or "
-                f"changed --exclude-translate-tags / file filters). Its slots "
-                f"no longer line up with the current unit list; delete it to "
-                f"start over, or restore the previous settings.[/bold red]"
-            )
-            raise SystemExit(1)
-        if self._is_tag_mode_checkpoint():
-            # a legacy list-format cache (tag-mode run): its slots index a
-            # p-tag sequence, not this plan's unit list — positionally
-            # meaningless here, and replaying it would pair units with
-            # unrelated translations
-            print(
-                f"[bold red]The resume cache {self.bin_path} was written by a "
-                f"tag-mode run and carries no plan fingerprint; its slots do "
-                f"not correspond to plan units. Delete it to start "
-                f"over.[/bold red]"
-            )
-            raise SystemExit(1)
+        self._plan_fingerprint = self._fingerprint_plan(overrides)
 
         # samples are book text: rich would eat "[Seven] warriors [they were]"
         print(escape(plan.report(ledger)))
@@ -1839,7 +1869,7 @@ class EPUBBookLoader(BaseBookLoader):
         actual invocation (their book, their model, their language) — a
         generic example would have to be translated back by hand. The one
         thing not reproduced verbatim is a secret: a key becomes its env
-        variable (see KEY_FLAG_ENV) and every `--extra_headers` value is
+        variable and every `--extra_headers` value is
         masked, since any of them may be a credential. Run-control flags
         (`--test`, `--test_num`, `--quiet`, `--resume`) are dropped too:
         the handoff text appends its own smoke flags to this command and
@@ -1847,7 +1877,20 @@ class EPUBBookLoader(BaseBookLoader):
         state them twice — argparse takes the last, which happens to be
         the right one, but the printed line reads as a contradiction.
         """
+        from book_maker.cli import build_parser, credential_options
+        from book_maker.legacy_cli import LEGACY_KEY_ENV
+        from book_maker.redaction import public_address
+
+        key_options = {**LEGACY_KEY_ENV, **credential_options(build_parser())}
+        address_flags = (
+            "--api_base",
+            "--classify-base-url",
+            "--img-base-url",
+            "--proxy",
+            "--custom_api",
+        )
         parts = []
+        pending_address = False
         # Set once a bare key flag is seen, so the value that follows it in
         # the next argv entry is replaced instead of quoted.
         pending_env = None
@@ -1868,7 +1911,18 @@ class EPUBBookLoader(BaseBookLoader):
                 parts.append(shlex.quote(_mask_header_values(arg)))
                 pending_header_mask = False
                 continue
+            if pending_address:
+                parts.append(shlex.quote(public_address(arg)))
+                pending_address = False
+                continue
             flag, joined, value = arg.partition("=")
+            if flag in address_flags:
+                if joined:
+                    parts.append(f"{flag}={shlex.quote(public_address(value))}")
+                else:
+                    parts.append(flag)
+                    pending_address = True
+                continue
             if flag in ("--test", "--quiet", "--resume"):
                 continue
             if flag != "--test" and flag.startswith("--test_n"):
@@ -1884,7 +1938,7 @@ class EPUBBookLoader(BaseBookLoader):
                     parts.append(shlex.quote(arg))
                     pending_header_mask = True
                 continue
-            env_name = _key_flag_env(flag)
+            env_name = _key_flag_env(flag, key_options)
             if env_name is None:
                 parts.append(shlex.quote(arg))
             elif joined:
@@ -1972,8 +2026,10 @@ class EPUBBookLoader(BaseBookLoader):
             )
             plan.record_dispositions(ledger)
             plan.save_json(plan_path, book_path=self.epub_name, ledger=ledger)
+            if refused_by_provider(e.__cause__):
+                raise e.__cause__ from None
             print(
-                f"[bold red]{e}[/bold red]\n"
+                f"[bold red]{escape(redact(e))}[/bold red]\n"
                 f"[yellow]{len(e.resolved)} decided verdict(s) were saved to "
                 f"{plan_path}"
                 + (f", plus {named} named-but-undecided row(s)" if named else "")
@@ -2001,8 +2057,10 @@ class EPUBBookLoader(BaseBookLoader):
             if named:
                 plan.record_dispositions(ledger)
                 plan.save_json(plan_path, book_path=self.epub_name, ledger=ledger)
+            if refused_by_provider(e.__cause__):
+                raise e.__cause__ from None
             print(
-                f"[bold red]plan classification failed: {e}[/bold red]\n"
+                f"[bold red]plan classification failed: {escape(redact(e))}[/bold red]\n"
                 + (
                     f"[yellow]{named} row(s) were named before the failure and "
                     f"saved to {plan_path} as open questions.[/yellow]\n"
@@ -2073,11 +2131,6 @@ class EPUBBookLoader(BaseBookLoader):
 
     def _process_plan_chunks(self, jobs, index, p_to_save_len, pbar=None):
         for chunk in self._iter_plan_chunks(jobs):
-            if self.translate_model._fatal_error_detected:
-                print(
-                    "[bold red]Fatal translation error detected. Stopping chapter processing.[/bold red]"
-                )
-                break
             index, n = self._process_combined_paragraph(
                 [job.node for job in chunk],
                 index,
@@ -2102,11 +2155,6 @@ class EPUBBookLoader(BaseBookLoader):
         """
         if t_text is None:
             t_text = ""
-        if (
-            self.translate_model.TRANSLATION_ERROR_MARKER is not None
-            and t_text == self.translate_model.TRANSLATION_ERROR_MARKER
-        ):
-            return
         if unit.markers or MARKER_OPEN in t_text:
             # Lenient by decision: a lost marker is reconciled and reported,
             # never a failed unit and never a retry. Marker placement is not
@@ -2444,6 +2492,7 @@ class EPUBBookLoader(BaseBookLoader):
         if not texts:
             return []
         translator = translator or self.translate_model
+        check_running()
         try:
             # A chunk of one is not a batch: it goes through `translate`,
             # which is the bottom of the ladder and the only rung with
@@ -2462,24 +2511,6 @@ class EPUBBookLoader(BaseBookLoader):
             )
             self._note_misalign_recovery()
             return self._divide_and_translate(texts, translator, units)
-        except Exception as e:
-            if translator._fatal_error_detected:
-                # a clone's fatal flag must reach the shared model, or the
-                # other workers keep firing at an endpoint already known dead
-                self.translate_model._fatal_error_detected = True
-                print(
-                    "[bold red]Fatal translation error detected. "
-                    "Aborting translation.[/bold red]"
-                )
-                print(f"[bold red]Error: {str(e)}[/bold red]")
-                return [translator.TRANSLATION_ERROR_MARKER] * len(texts)
-            print(f"[bold red]Translation error: {str(e)}[/bold red]")
-            raise
-        if translator._fatal_error_detected:
-            # some translators (gemini) mark fatal and return error markers
-            # instead of raising — the flag must still reach the shared
-            # model, or a clone's death stays invisible to other workers
-            self.translate_model._fatal_error_detected = True
         if len(result) == len(texts):
             evidence = self._marker_slot_mismatch(
                 texts, result, units
@@ -2664,6 +2695,7 @@ class EPUBBookLoader(BaseBookLoader):
         measured case, which is how the fault reached the book.
         """
         if len(texts) == 1:
+            check_running()
             t = translator.translate(texts[0])
             if t is None:
                 raise RuntimeError(
@@ -2687,13 +2719,6 @@ class EPUBBookLoader(BaseBookLoader):
         """
         if translated_text is None:
             translated_text = ""
-
-        # Skip insertion if translation failed
-        if (
-            self.translate_model.TRANSLATION_ERROR_MARKER is not None
-            and translated_text == self.translate_model.TRANSLATION_ERROR_MARKER
-        ):
-            return
 
         # Check if paragraph has excluded content tags
         exclude_tags_list = self._exclude_tags_tuple()
@@ -2842,8 +2867,9 @@ class EPUBBookLoader(BaseBookLoader):
                 if index % 20 == 0:
                     self._save_progress()
         else:
-            if index % 20 == 0:
+            if index % 20 == 0 or handoff_due():
                 self._save_progress()
+                after_checkpoint()
         return index
 
     def _process_combined_paragraph(
@@ -2914,13 +2940,6 @@ class EPUBBookLoader(BaseBookLoader):
 
         translate_iter = iter(translated_text_list)
         for k, p, text, cached in entries:
-            # Check for fatal error and stop immediately
-            if self.translate_model._fatal_error_detected:
-                print(
-                    "[bold red]Fatal translation error detected. Stopping paragraph processing.[/bold red]"
-                )
-                break
-
             if text is not None:
                 # Fresh translation
                 t = next(translate_iter)
@@ -2928,19 +2947,7 @@ class EPUBBookLoader(BaseBookLoader):
                 self.p_to_save.append(t)
                 if not self.quiet:
                     print(text)
-                # Check if translation failed
-                if (
-                    self.translate_model.TRANSLATION_ERROR_MARKER is not None
-                    and t == self.translate_model.TRANSLATION_ERROR_MARKER
-                ):
-                    # an error is a signal, not an echo: it prints even in
-                    # quiet mode
-                    print(
-                        "[bold red][Translation failed for this paragraph][/bold red]"
-                    )
-                elif not self.quiet:
                     print(f"[bold green]{t}[/bold green]")
-                if not self.quiet:
                     print()
             else:
                 # Resumed from cache
@@ -2951,6 +2958,7 @@ class EPUBBookLoader(BaseBookLoader):
                 self._save_progress()
         else:
             self._save_progress()
+        after_checkpoint()
         return index, processed_count
 
     def translate_paragraphs_acc(self, p_list, send_num):
@@ -3037,7 +3045,11 @@ class EPUBBookLoader(BaseBookLoader):
         try:
             translated_sentences = self.translate_model.translate_list(sentences)
         except Exception as e:
-            print(f"[bold red]Sentence translation error: {e}[/bold red]")
+            if refused_by_provider(e):
+                raise
+            print(
+                f"[bold red]{escape(SENTENCE_ERROR.format(reason=redact(e)))}[/bold red]"
+            )
             return False
 
         if len(translated_sentences) != len(sentences):
@@ -3086,6 +3098,7 @@ class EPUBBookLoader(BaseBookLoader):
 
         name_fix = complete_book_name
 
+        require_unprotected_epub(complete_book_name)
         complete_book = epub.read_epub(complete_book_name)
         # The book being corrected is a previous *output*: its fonts are
         # obfuscated under its own identifier. Unscramble with its own path
@@ -3179,7 +3192,7 @@ class EPUBBookLoader(BaseBookLoader):
             fixend,
         )
         self._write_book(f"{name_fix}", new_book)
-        # --retranslate leaves by `exit(0)` right after this, so this is the
+        # --retranslate leaves by `sys.exit(0)` right after this, so this is the
         # end of that run and the file it produced.
         self.announce_saved_book(f"{name_fix}")
 
@@ -3469,13 +3482,6 @@ class EPUBBookLoader(BaseBookLoader):
                 if is_test_done:
                     break
 
-                # Check for fatal error during processing
-                if self.translate_model._fatal_error_detected:
-                    print(
-                        "[bold red]Fatal translation error detected. Stopping chapter processing.[/bold red]"
-                    )
-                    break
-
                 if not p.text or self._is_special_text(p.text):
                     # Skip empty/special paragraphs without updating progress bar
                     continue
@@ -3555,7 +3561,7 @@ class EPUBBookLoader(BaseBookLoader):
 
     def _record_translation_result(self, index, translated_text):
         """Commit completed work as a document-ordered contiguous prefix."""
-        with self._progress_lock:
+        with self._progress_lock, accepting_result():
             if index < len(self.p_to_save):
                 return
             self._pending_translation_results[index] = translated_text
@@ -3570,120 +3576,105 @@ class EPUBBookLoader(BaseBookLoader):
         """Process a single chapter in parallel mode with proper accumulated_num handling."""
         chapter_plan, p_to_save_len = chapter_data
         item = chapter_plan.item
-        chapter_result = {
-            "item": item,
-            "processed_content": None,
-            "success": False,
-            "error": None,
-        }
+        # Create a chapter-specific translator instance to avoid context conflicts
+        # This ensures each chapter has its own independent context
+        thread_translator = self._create_chapter_translator()
 
-        try:
-            # Create a chapter-specific translator instance to avoid context conflicts
-            # This ensures each chapter has its own independent context
-            thread_translator = self._create_chapter_translator()
+        soup = chapter_plan.soup
 
-            soup = chapter_plan.soup
-
-            if self._plan_mode:
-                # own context buffers: chapters run out of order here
-                plan_translator = self._clone_translator_for_context()
-                for chunk in self._iter_plan_chunks(chapter_plan.jobs):
-                    if self.translate_model._fatal_error_detected:
-                        break
-                    fresh = []
-                    for job in chunk:
-                        idx = job.global_index
-                        if (
-                            self.resume
-                            and idx < p_to_save_len
-                            and self.p_to_save[idx] is not None
-                        ):
-                            self._insert_plan_translation(
-                                job.unit,
-                                self.p_to_save[idx],
-                                self.translation_style,
-                                self.single_translate,
-                            )
-                        else:
-                            fresh.append(job)
-                    if fresh:
-                        translated = self._translate_texts_aligned(
-                            [job.source_text for job in fresh],
-                            plan_translator,
-                            [job.unit for job in fresh],
-                        )
-                        for job, t_text in zip(fresh, translated):
-                            self._record_translation_result(job.global_index, t_text)
-                            self._insert_plan_translation(
-                                job.unit,
-                                t_text,
-                                self.translation_style,
-                                self.single_translate,
-                            )
-                chapter_result["processed_content"] = soup.encode(encoding="utf-8")
-                chapter_result["success"] = True
-                return chapter_result
-
-            # Initialize chapter-specific context lists
-            chapter_context_list = []
-            chapter_translated_list = []
-
-            send_num = self.accumulated_num
-            if send_num > 1:
-                self._translate_paragraphs_acc_parallel(
-                    [job.node for job in chapter_plan.jobs],
-                    send_num,
-                    thread_translator,
-                    chapter_context_list,
-                    chapter_translated_list,
-                )
-            else:
-                # Process paragraphs individually for this chapter
-                for job in chapter_plan.jobs:
-                    p = job.node
-                    index = job.global_index
-
+        if self._plan_mode:
+            # own context buffers: chapters run out of order here
+            plan_translator = self._clone_translator_for_context()
+            for chunk in self._iter_plan_chunks(chapter_plan.jobs):
+                fresh = []
+                for job in chunk:
+                    idx = job.global_index
                     if (
                         self.resume
-                        and index < p_to_save_len
-                        and self.p_to_save[index] is not None
+                        and idx < p_to_save_len
+                        and self.p_to_save[idx] is not None
                     ):
-                        t_text = self.p_to_save[index]
-                    else:
-                        # Use chapter-specific context for translation
-                        t_text = self._translate_with_chapter_context(
-                            thread_translator,
-                            job.source_text,
-                            chapter_context_list,
-                            chapter_translated_list,
+                        self._insert_plan_translation(
+                            job.unit,
+                            self.p_to_save[idx],
+                            self.translation_style,
+                            self.single_translate,
                         )
-                        t_text = "" if t_text is None else t_text
-                        self._record_translation_result(index, t_text)
-
-                    if isinstance(p, NavigableString):
-                        translated_node = NavigableString(t_text)
-                        p.insert_after(translated_node)
-                        if self.single_translate:
-                            p.extract()
                     else:
-                        self._insert_trans_preserving_tags(
-                            p, t_text, self.translation_style, self.single_translate
+                        fresh.append(job)
+                if fresh:
+                    translated = self._translate_texts_aligned(
+                        [job.source_text for job in fresh],
+                        plan_translator,
+                        [job.unit for job in fresh],
+                    )
+                    for job, t_text in zip(fresh, translated):
+                        self._record_translation_result(job.global_index, t_text)
+                        self._insert_plan_translation(
+                            job.unit,
+                            t_text,
+                            self.translation_style,
+                            self.single_translate,
                         )
+            item.content = soup.encode(encoding="utf-8")
+            return item
 
-            if soup:
-                chapter_result["processed_content"] = soup.encode(encoding="utf-8")
-            chapter_result["success"] = True
+        # Initialize chapter-specific context lists
+        chapter_context_list = []
+        chapter_translated_list = []
 
-        except Exception as e:
-            chapter_result["error"] = str(e)
-            print(f"Error processing chapter {item.file_name}: {e}")
+        send_num = self.accumulated_num
+        if send_num > 1:
+            self._translate_paragraphs_acc_parallel(
+                [job.node for job in chapter_plan.jobs],
+                send_num,
+                thread_translator,
+                chapter_context_list,
+                chapter_translated_list,
+            )
+        else:
+            # Process paragraphs individually for this chapter
+            for job in chapter_plan.jobs:
+                p = job.node
+                index = job.global_index
 
-        return chapter_result
+                if (
+                    self.resume
+                    and index < p_to_save_len
+                    and self.p_to_save[index] is not None
+                ):
+                    t_text = self.p_to_save[index]
+                else:
+                    # Use chapter-specific context for translation
+                    t_text = self._translate_with_chapter_context(
+                        thread_translator,
+                        job.source_text,
+                        chapter_context_list,
+                        chapter_translated_list,
+                    )
+                    t_text = "" if t_text is None else t_text
+                    self._record_translation_result(index, t_text)
+
+                if isinstance(p, NavigableString):
+                    translated_node = NavigableString(t_text)
+                    p.insert_after(translated_node)
+                    if self.single_translate:
+                        p.extract()
+                else:
+                    self._insert_trans_preserving_tags(
+                        p, t_text, self.translation_style, self.single_translate
+                    )
+
+        if soup:
+            item.content = soup.encode(encoding="utf-8")
+        return item
 
     def _create_chapter_translator(self):
         """Create a translator instance for a specific chapter with independent context."""
-        # Return the main translator - we'll handle context at the chapter level
-        return self.translate_model
+        # Plan workers select their own clone when entering the plan branch.
+        if self._plan_mode:
+            return self.translate_model
+        return self._clone_translator_for_context()
 
     def _clone_translator_for_context(self):
         """A translator with its own context buffers for one parallel chapter.
@@ -3720,6 +3711,7 @@ class EPUBBookLoader(BaseBookLoader):
         self, translator, text, chapter_context_list, chapter_translated_list
     ):
         """Translate text with chapter-specific context management."""
+        check_running()
         if not translator.context_flag:
             return translator.translate(text)
 
@@ -3901,8 +3893,7 @@ class EPUBBookLoader(BaseBookLoader):
                 print(PARALLEL_SET_ASIDE)
                 self.set_parallel_workers(1)
             if queue.mode == queue.COLLECT:
-                if not self._collect_message_batch(queue):
-                    return
+                self._collect_message_batch(queue)
         self._make_bilingual_book()
 
     def _collect_message_batch(self, queue):
@@ -3914,8 +3905,7 @@ class EPUBBookLoader(BaseBookLoader):
         and the copy writes no progress, recovery book or book
         (`_dry_run`). What it shares on purpose is the translator (and so
         the queue) and the classifier, whose verdicts reach the real pass
-        through the saved plan file. Returns False when the walk stopped on
-        a fatal error and nothing should be submitted.
+        through the saved plan file. A failed walk exits before submission.
         """
         memo = {id(self._progress_lock): self._progress_lock}
         for shared in (self.translate_model, self.classify_translator):
@@ -3938,8 +3928,6 @@ class EPUBBookLoader(BaseBookLoader):
         if self.plan_mode and not twin.plan_mode:
             self._give_up_plan()
         del twin
-        if self.translate_model._fatal_error_detected:
-            return False
         print(f"--batch-api: {len(queue.pending)} new request(s) for this book")
         self.translate_model.run_batch()
         good, bad = queue.summary()
@@ -3948,12 +3936,36 @@ class EPUBBookLoader(BaseBookLoader):
                 f"[yellow]--batch-api: {bad} request(s) came back without a "
                 f"usable translation; they are sent live now[/yellow]"
             )
-        return True
+
+    def _failure_keeps_progress(self):
+        # The accumulated_num guard is tag-mode-shaped: its positional
+        # slots are unreliable mid-batch. Plan-mode checkpoints are
+        # unit-keyed and only record finished units, so a batched plan
+        # run is exactly as resumable as an unbatched one.
+        return self.accumulated_num == 1 or self.plan_mode
+
+    def _abort_book(self, message):
+        # Only completed slots past the last checkpoint are worth a save: a
+        # run that translated nothing creates no checkpoint, and the one it
+        # resumed from is never replaced by a shorter prefix.
+        if (
+            self._failure_keeps_progress()
+            and len(self.p_to_save) > self._last_saved_progress
+        ):
+            try:
+                self._save_progress()
+            except Exception as exc:
+                message = f"{message}; could not save progress: {exc}"
+        _print_whole_line(
+            f"[bold red]{escape(' '.join(message.splitlines()))}[/bold red]"
+        )
+        raise SystemExit(1)
 
     def _make_bilingual_book(self):
         # Before the plan is built and before anything is translated: a
         # checkpoint written into another language (or under another prompt,
         # or by another model) is not this run's to continue.
+        self.select_checkpoint_mode(self.plan_auto)
         self._check_resume_run_fingerprint()
         # And after it, never before: the fingerprint is what says this
         # checkpoint is this run's to continue, so a handoff left beside the
@@ -3967,23 +3979,16 @@ class EPUBBookLoader(BaseBookLoader):
             language=self.language_tag,
         )
 
-        # Check for fatal errors before starting
-        if self.translate_model._fatal_error_detected:
-            print(
-                "[bold red]Fatal translation error detected. Aborting book creation.[/bold red]"
-            )
-            return
-
         # Before plan mode, not behind it: the budget is pinned for grouped
         # and ungrouped session runs alike, so a run that never enters plan
         # mode (or falls back out of it) is owed the same line.
         self._narrate_session_compact_budget()
 
+        new_book = self._make_new_book(self.origin_book)
         if self._plan_mode:
             self._enter_plan_mode()
 
         self.batch_init_then_wait()
-        new_book = self._make_new_book(self.origin_book)
         trans_taglist = self.translate_tags.split(",")
         # A book being run through the tool a second time already carries a
         # closing page from an older build. It is dropped, not translated
@@ -4022,12 +4027,13 @@ class EPUBBookLoader(BaseBookLoader):
         index = 0
         p_to_save_len = len(self.p_to_save)
         self._pending_translation_results = {}
+        parallel = False
         try:
             if self.retranslate:
                 self.retranslate_book(
                     index, p_to_save_len, pbar, trans_taglist, self.retranslate
                 )
-                exit(0)
+                sys.exit(0)
             # Add the things that don't need to be translated first, so that you can see the img after the interruption
             for item in self.origin_book.get_items():
                 if item.get_type() != ITEM_DOCUMENT and not self._is_prior_evidence(
@@ -4046,7 +4052,8 @@ class EPUBBookLoader(BaseBookLoader):
                 else:
                     new_book.add_item(plan.item)
 
-            if self.enable_parallel and len(output_plans) > 1:
+            parallel = self.enable_parallel and len(output_plans) > 1
+            if parallel:
                 # Optimize worker count: no point having more workers than chapters
                 effective_workers = min(self.parallel_workers, len(output_plans))
 
@@ -4082,61 +4089,23 @@ class EPUBBookLoader(BaseBookLoader):
 
                 chapter_data_list = [(plan, p_to_save_len) for plan in output_plans]
 
-                failed_chapters = []
-                with ThreadPoolExecutor(max_workers=effective_workers) as executor:
-                    future_to_item = {
-                        executor.submit(
-                            self._process_chapter_parallel, chapter_data
-                        ): chapter_data[0].item
-                        for chapter_data in chapter_data_list
-                    }
-
-                    for future in as_completed(future_to_item):
-                        # Check for fatal error
-                        if self.translate_model._fatal_error_detected:
-                            print(
-                                "[bold red]Fatal translation error detected. Stopping book creation.[/bold red]"
-                            )
-                            chapter_pbar.close()
-                            return
-
-                        item = future_to_item[future]
-                        try:
-                            result = future.result()
-                            if result["success"] and result["processed_content"]:
-                                item.content = result["processed_content"]
-                            elif not result["success"]:
-                                failed_chapters.append(
-                                    (item.file_name, result["error"])
-                                )
-                            new_book.add_item(item)
-                            chapter_pbar.update(1)
-                            chapter_pbar.set_postfix_str(
-                                f"Latest: {item.file_name[:20]}..."
-                                + self._usage_suffix()
-                            )
-
-                        except Exception as e:
-                            print(f"❌ Error processing {item.file_name}: {e}")
-                            failed_chapters.append((item.file_name, str(e)))
-                            new_book.add_item(item)
-                            chapter_pbar.update(1)
-
-                chapter_pbar.close()
-                self._print_usage()
-                if failed_chapters:
-                    # fail loud: a partial book must not masquerade as done
-                    for file_name, error in failed_chapters:
-                        print(
-                            f"[bold red]chapter failed: {file_name}: {error}[/bold red]"
-                        )
-                    print(
-                        f"[bold red]{len(failed_chapters)}/{len(output_plans)} "
-                        f"chapters failed — saving progress, not writing the "
-                        f"bilingual book. Re-run with --resume.[/bold red]"
+                def accept_chapter(item):
+                    new_book.add_item(item)
+                    chapter_pbar.update(1)
+                    chapter_pbar.set_postfix_str(
+                        f"Latest: {item.file_name[:20]}..." + self._usage_suffix()
                     )
-                    self._save_progress()
-                    raise SystemExit(1)
+
+                try:
+                    run_parallel(
+                        self._process_chapter_parallel,
+                        chapter_data_list,
+                        effective_workers,
+                        accept_chapter,
+                    )
+                finally:
+                    chapter_pbar.close()
+                self._print_usage()
                 print(f"✅ Completed all {len(output_plans)} chapters")
             else:
                 # Sequential processing (original behavior or single chapter)
@@ -4145,13 +4114,6 @@ class EPUBBookLoader(BaseBookLoader):
 
                 for chapter_plan in output_plans:
                     item = chapter_plan.item
-                    # Check for fatal error before processing each item
-                    if self.translate_model._fatal_error_detected:
-                        print(
-                            "[bold red]Fatal translation error detected. Stopping book creation.[/bold red]"
-                        )
-                        return
-
                     index = self.process_item(
                         item,
                         index,
@@ -4162,21 +4124,9 @@ class EPUBBookLoader(BaseBookLoader):
                         chapter_plan=chapter_plan,
                     )
 
-                    # Check for fatal error after processing
-                    if self.translate_model._fatal_error_detected:
-                        print(
-                            "[bold red]Fatal translation error detected. Aborting book creation.[/bold red]"
-                        )
-                        pbar.close()
-                        return
-
                 # Close progress bar
                 pbar.close()
                 self._print_usage()
-
-                if self.accumulated_num > 1:
-                    name, _ = os.path.splitext(self.epub_name)
-                    self._write_book(f"{name}_bilingual.epub", new_book)
             name, _ = os.path.splitext(self.epub_name)
             if self.batch_flag:
                 self.translate_model.batch()
@@ -4185,37 +4135,48 @@ class EPUBBookLoader(BaseBookLoader):
                 self.announce_saved_book(f"{name}_bilingual.epub")
         except KeyboardInterrupt as e:
             print(e)
-            # The accumulated_num guard is tag-mode-shaped: its positional
-            # slots are unreliable mid-batch. Plan-mode checkpoints are
-            # unit-keyed and only record finished units, so a batched plan
-            # run is exactly as resumable as an unbatched one.
-            if self.accumulated_num == 1 or self.plan_mode:
+            if self._failure_keeps_progress():
                 print("you can resume it next time")
-                self._save_progress()
-                self._save_temp_book()
+                try:
+                    self._save_progress()
+                    self._save_temp_book()
+                except Exception as exc:
+                    _print_whole_line(
+                        "[bold red]Interrupt recovery failed: "
+                        f"{escape(str(exc))}[/bold red]"
+                    )
             # A halted run has no finished book. 0 told every caller — a
             # script, a shell, an agent — that it did, and the shell's own
             # code for a process killed by SIGINT is 130.
             sys.exit(130)
+        except _BookWriteError as exc:
+            self._abort_book(str(exc))
+        except _CheckpointWriteError as exc:
+            # Do not retry the save while handling its own failure.
+            _print_whole_line(f"[bold red]{escape(str(exc))}[/bold red]")
+            raise SystemExit(1)
         except Exception as e:
             # Handle connection errors gracefully
-            error_msg = str(e)
-            if getattr(e, "user_facing", False):
-                # The message is the whole explanation — a traceback on top
-                # of it only buries what the reader needs.
+            error_msg = redact(e)
+            refused = refused_by_provider(e)
+            if refused:
+                pass  # printed by the command after the checkpoint is saved
+            elif getattr(e, "user_facing", False):
                 print(f"[bold red]{escape(error_msg)}[/bold red]")
             elif "Connection" in error_msg or "connection" in error_msg:
                 print(
-                    f"[bold red]Translation failed: Connection error - {error_msg}[/bold red]"
+                    "[bold red]Translation failed: Connection error - "
+                    f"{escape(error_msg)}[/bold red]"
                 )
                 print("Please check your network connection or API server status.")
             else:
                 traceback.print_exc()
-            if self.accumulated_num == 1 or self.plan_mode:
+            if self._failure_keeps_progress():
                 print("Saving progress...")
                 try:
                     self._save_progress()
-                    self._save_temp_book()
+                    if not parallel:
+                        self._save_temp_book()
                 except Exception:
                     # `_save_temp_book` re-raises so a failed recovery book is
                     # never silent, but here it is already reported and the
@@ -4223,6 +4184,8 @@ class EPUBBookLoader(BaseBookLoader):
                     # exit code — letting it escape would lose the sys.exit
                     # below and report the wrong cause.
                     traceback.print_exc()
+            if refused:
+                raise
             # the run failed and there is no output book; exiting 0 would
             # tell every caller the opposite
             sys.exit(1)
@@ -4362,8 +4325,11 @@ class EPUBBookLoader(BaseBookLoader):
                 # fingerprint binds them to the decisions that produced the
                 # unit list, which the same text can change between runs
                 payload["plan_fingerprint"] = self._plan_fingerprint
-            with open(self.bin_path, "wb") as f:
-                pickle.dump(payload, f)
+            with replacement_for(self.bin_path) as candidate:
+                with candidate.open("wb") as f:
+                    pickle.dump(payload, f)
             self._last_saved_progress = len(self.p_to_save)
-        except Exception:
-            raise Exception("can not save resume file")
+        except Exception as exc:
+            raise _CheckpointWriteError(
+                f"Could not save EPUB progress to {self.bin_path}: {exc}"
+            ) from exc

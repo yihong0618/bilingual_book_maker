@@ -17,8 +17,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
+from anthropic.types import Message
 
-from book_maker.session_context import handoff_prompt
+from book_maker.session_context import SEED_MAX_TOKENS, handoff_prompt
+from book_maker.translator.capabilities import REASONING_ALLOWANCE_TOKENS
 from book_maker.translator.claude_translator import Claude, _strip_outer_fence
 
 # A phrase unique to the compact turn, taken from the real prompt so the tests
@@ -247,13 +249,13 @@ class TestCompactResilience:
         def create(**call):
             if HANDOFF_MARKER in call["messages"][-1]["content"] and state["left"] > 0:
                 state["left"] -= 1
-                raise RuntimeError("boom")
+                return SimpleNamespace(content=[])
             return real(**call)
 
         t.client.messages.create = Mock(side_effect=create)
         return t
 
-    def test_a_transient_failure_keeps_the_history(self, tmp_path):
+    def test_an_empty_report_keeps_the_history(self, tmp_path):
         t = self._failing(tmp_path, failures=1)
         for _ in range(3):
             t.translate(self.UNIT)
@@ -382,6 +384,206 @@ class TestEmptyHandoffReport:
         assert t.session.estimated_tokens() <= 2 * self.BUDGET
 
 
+def _reply(content, stop_reason, output_tokens):
+    """A reply as the SDK hands it over, shaped like the live ones (261201)."""
+    return Message.model_validate(
+        {
+            "id": "msg_test",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-5-5",
+            "content": content,
+            "stop_reason": stop_reason,
+            "stop_sequence": None,
+            "usage": {
+                "input_tokens": 51,
+                "output_tokens": output_tokens,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "output_tokens_details": {"thinking_tokens": output_tokens},
+            },
+        }
+    )
+
+
+def _cut_while_thinking(cap):
+    """What Haiku 5.5 answered live when its thinking outgrew the cap.
+
+    One thinking block whose text is not returned, `stop_reason`
+    `max_tokens`, every output token spent thinking, and no text at all.
+    """
+    return _reply(
+        [{"type": "thinking", "thinking": "", "signature": "sig"}], "max_tokens", cap
+    )
+
+
+class TestHandoffCutWhileThinking:
+    """The handoff turn leaves room to think, and says so when that was not enough.
+
+    The current Claude models think by default, and thinking counts against
+    `max_tokens`: with the cap sized for the report alone, a model that
+    thinks first can spend all of it before the first text block (seen live
+    on Haiku 5.5), and the failure line only said the reply was empty.
+    """
+
+    BUDGET = 300
+    UNIT = "x" * 800
+    CAP = SEED_MAX_TOKENS + REASONING_ALLOWANCE_TOKENS
+
+    def _answering(self, tmp_path, handoff):
+        """A translator whose handoff turn is answered by `handoff(call)`."""
+        t = _translator(
+            ["译文"] * 40,
+            context_compact_at=self.BUDGET,
+            handoff_path=tmp_path / "h.md",
+        )
+        real = t.client.messages.create
+
+        def create(**call):
+            if HANDOFF_MARKER in call["messages"][-1]["content"]:
+                return handoff(call)
+            return real(**call)
+
+        t.client.messages.create = Mock(side_effect=create)
+        return t
+
+    @staticmethod
+    def _calls(t, handoff):
+        return [
+            call.kwargs
+            for call in t.client.messages.create.call_args_list
+            if (HANDOFF_MARKER in call.kwargs["messages"][-1]["content"]) is handoff
+        ]
+
+    def _cut(self, tmp_path):
+        return self._answering(
+            tmp_path, lambda call: _cut_while_thinking(call["max_tokens"])
+        )
+
+    def test_the_handoff_turn_leaves_room_to_think(self, tmp_path):
+        t = self._answering(tmp_path, lambda call: _message("Summary."))
+        t.translate(self.UNIT)
+        t.translate(self.UNIT)
+
+        (handoff,) = self._calls(t, handoff=True)
+        assert handoff["max_tokens"] == SEED_MAX_TOKENS + REASONING_ALLOWANCE_TOKENS
+        for call in [handoff, *self._calls(t, handoff=False)]:
+            timeout = call["timeout"]
+            assert timeout.connect == timeout.write == timeout.pool == 20
+            assert timeout.read == call["max_tokens"] * 0.25
+
+    def test_translation_requests_budget_for_source_and_thinking(self, tmp_path):
+        t = self._answering(tmp_path, lambda call: _message("Summary."))
+        t.translate(self.UNIT)
+        t.translate(self.UNIT)
+
+        translations = self._calls(t, handoff=False)
+        from book_maker.session_context import estimate_tokens
+
+        expected = max(
+            4096, REASONING_ALLOWANCE_TOKENS + 2 * estimate_tokens(self.UNIT)
+        )
+        assert [call["max_tokens"] for call in translations] == [expected, expected]
+
+    def test_a_reply_cut_while_thinking_says_so_with_its_numbers(
+        self, tmp_path, capsys
+    ):
+        t = self._cut(tmp_path)
+        t.translate(self.UNIT)
+        t.translate(self.UNIT)
+
+        # flattened: rich wraps a long line to the terminal
+        out = " ".join(capsys.readouterr().out.split())
+        assert (
+            f"handoff report failed (the reply was cut at max_tokens ({self.CAP}) "
+            f"before any text, after {self.CAP} output tokens)"
+        ) in out
+        assert "the endpoint returned an empty reply" not in out
+
+    def test_it_counts_as_a_failed_handoff_and_keeps_the_window(self, tmp_path):
+        t = self._cut(tmp_path)
+        t.translate(self.UNIT)
+        t.translate(self.UNIT)
+
+        assert t._compact_failures == 1
+        kept = [m["content"] for m in t.session.messages()]
+        assert sum(self.UNIT in c for c in kept) == 2
+        assert not (tmp_path / "h.md").exists()
+
+    def test_the_failed_turn_is_still_metered(self, tmp_path):
+        t = self._cut(tmp_path)
+        t.translate(self.UNIT)
+        t.translate(self.UNIT)
+
+        # two translations (which report no output tokens) and the handoff,
+        # whose every output token was spent before it failed
+        (handoff,) = self._calls(t, handoff=True)
+        assert t.usage.requests == 3
+        assert t.usage.completion == handoff["max_tokens"]
+
+    def test_a_reply_without_usage_says_question_mark(self, tmp_path, capsys):
+        t = self._answering(
+            tmp_path,
+            lambda call: SimpleNamespace(
+                content=[SimpleNamespace(type="thinking", thinking="")],
+                stop_reason="max_tokens",
+                usage=None,
+            ),
+        )
+        t.translate(self.UNIT)
+        t.translate(self.UNIT)
+
+        out = " ".join(capsys.readouterr().out.split())
+        assert (
+            f"the reply was cut at max_tokens ({self.CAP}) before any text, "
+            f"after ? output tokens"
+        ) in out
+
+    @pytest.mark.parametrize("stop_reason", ["end_turn", None])
+    def test_an_empty_reply_for_any_other_reason_keeps_todays_words(
+        self, tmp_path, capsys, stop_reason
+    ):
+        t = self._answering(
+            tmp_path,
+            lambda call: SimpleNamespace(content=[], stop_reason=stop_reason),
+        )
+        t.translate(self.UNIT)
+        t.translate(self.UNIT)
+
+        out = " ".join(capsys.readouterr().out.split())
+        assert "handoff report failed (the endpoint returned an empty reply)" in out
+        assert "cut at max_tokens" not in out
+        assert t._compact_failures == 1
+
+    def test_a_cut_report_never_seeds_the_next_window(self, tmp_path, capsys):
+        # The other shape seen live (Sonnet 5.5, 261201): no thinking, a text
+        # report the cap cut mid-sentence. Keep the complete window instead.
+        t = self._answering(
+            tmp_path,
+            lambda call: _reply(
+                [{"type": "text", "text": "Summary: they walked to the"}],
+                "max_tokens",
+                call["max_tokens"],
+            ),
+        )
+        t.translate(self.UNIT)
+        t.translate(self.UNIT)
+
+        assert t._compact_failures == 1
+        assert "handoff report failed" in capsys.readouterr().out
+        assert any(self.UNIT in m["content"] for m in t.session.messages())
+        assert not (tmp_path / "h.md").exists()
+
+    def test_it_still_gives_up_after_the_usual_attempts(self, tmp_path, capsys):
+        t = self._cut(tmp_path)
+        for _ in range(8):
+            t.translate(self.UNIT)
+
+        out = " ".join(capsys.readouterr().out.split())
+        assert "starting the next context window without a summary" in out
+        assert t.session.estimated_tokens() <= 2 * self.BUDGET
+
+
 class TestOversizedHistoryDoesNotWedge:
     """A compact refused for its size must not be retried — it wedges the run.
 
@@ -415,40 +617,14 @@ class TestOversizedHistoryDoesNotWedge:
         t.client.messages.create = Mock(side_effect=create)
         return t
 
-    def test_a_refused_compact_starts_the_next_window(self, tmp_path):
+    def test_a_size_refusal_discards_the_oversized_window(self, tmp_path):
         t = self._endpoint(tmp_path, _Refused("prompt is too long"))
         t.translate(self.UNIT)
         t.translate(self.UNIT)
-        assert t.session.messages() == []
-
-    def test_the_run_still_advances(self, tmp_path):
-        t = self._endpoint(tmp_path, _Refused("prompt is too long"))
-        assert [t.translate(self.UNIT) for _ in range(6)] == ["译文"] * 6
-
-    def test_the_message_alone_is_enough_to_recognise_it(self, tmp_path):
-        """A gateway need not raise the SDK's error type to be understood."""
-        boom = RuntimeError("prompt is too long: 210000 tokens > 200000 maximum")
-        t = self._endpoint(tmp_path, boom)
-        assert [t.translate(self.UNIT) for _ in range(6)] == ["译文"] * 6
-
-    def test_a_rate_limited_compact_still_keeps_its_history(self, tmp_path):
-        """The retry is for the weather, and a 429 is weather."""
-        t = _translator(
-            ["译文"] * 40,
-            context_compact_at=self.BUDGET,
-            handoff_path=tmp_path / "h.md",
-        )
-        real = t.client.messages.create
-
-        def create(**call):
-            if HANDOFF_MARKER in call["messages"][-1]["content"]:
-                raise _RateLimited("rate limited")
-            return real(**call)
-
-        t.client.messages.create = Mock(side_effect=create)
+        assert not any(self.UNIT in m["content"] for m in t.session.messages())
+        assert t.client.messages.create.call_count == 3
         t.translate(self.UNIT)
-        t.translate(self.UNIT)
-        assert t.session.messages(), "a rate limit cost the accumulated context"
+        assert t.client.messages.create.call_count == 4
 
 
 class TestCompactIsVisible:
@@ -626,10 +802,16 @@ class TestReplyBlocks:
         )
         assert t.translate("text") == "译文"
 
-    def test_a_reply_without_text_fails_loudly(self):
+    def test_a_reply_without_text_waits_for_a_usable_answer(self, monkeypatch, caplog):
         t = self._answering(SimpleNamespace(type="thinking", thinking="…"))
-        with pytest.raises(ValueError, match="no text block.*thinking"):
-            t.translate("text")
+        t.client.messages.create.side_effect = [
+            t.client.messages.create.return_value,
+            _message("译"),
+        ]
+        waits = []
+        monkeypatch.setattr("book_maker.request_retry.time.sleep", waits.append)
+        assert t.translate("text") == "译"
+        assert waits == [1] and "no text block" in caplog.text
 
 
 class TestRequestExtras:

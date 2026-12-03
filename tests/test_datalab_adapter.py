@@ -81,8 +81,8 @@ class FakeSession:
         raise AssertionError("an unscripted GET was made")
 
 
-def accepted():
-    return FakeResponse(payload={"success": True, "request_check_url": CHECK_URL})
+def accepted(url=CHECK_URL):
+    return FakeResponse(payload={"success": True, "request_check_url": url})
 
 
 def completed(markdown=MARKDOWN, images=None, **extra):
@@ -160,8 +160,12 @@ def test_conversion_writes_the_bundle_and_records_what_was_charged(bundle, pdf, 
 
 
 def test_a_polling_timeout_keeps_the_job_and_resumes_without_a_second_post(
-    bundle, pdf, pandoc
+    bundle, pdf, pandoc, monkeypatch
 ):
+    from pipeline_helpers import write_pdf
+    from book_maker.pipeline import docling_parser, pdf_common
+
+    write_pdf(pdf)
     session = FakeSession(post=[accepted()])
     with pytest.raises(PipelineError) as timed_out:
         extract(bundle, pdf, session, pandoc, wait_timeout=0)
@@ -173,6 +177,23 @@ def test_a_polling_timeout_keeps_the_job_and_resumes_without_a_second_post(
     assert job["check_url"] == CHECK_URL
     assert job["request_id"] == "job-abc123"
 
+    handle = bundle.work_file(EXTRACTION_JOB)
+    before = handle.read_bytes()
+    monkeypatch.setattr(docling_parser, "resolve_device", lambda _: ("cpu", "cpu"))
+    monkeypatch.setattr(
+        docling_parser,
+        "text_layer_report",
+        lambda *args: pdf_common.TextLayerReport([], 1, []),
+    )
+    docling_parser.extract_pdf(
+        bundle,
+        pdf,
+        pandoc=pandoc,
+        convert=lambda *args, **kwargs: "# Local chapter\n\nLocal prose.",
+    )
+    assert handle.read_bytes() == before
+    assert bundle.read_manifest()["extraction"]["provider"] == "docling"
+
     # A second run polls the handle it already has.
     session._get = [
         FakeResponse(payload={"status": "processing"}),
@@ -182,6 +203,100 @@ def test_a_polling_timeout_keeps_the_job_and_resumes_without_a_second_post(
     assert len(session.post_calls) == 1, "a resumed run resubmitted the book"
     assert len(session.get_calls) == 2
     assert bundle.source.is_file()
+
+
+def test_poll_and_redirect_stay_at_the_submission_origin(bundle, pdf, pandoc):
+    api_url = "https://convert.example:443/submit"
+    check_url = "https://convert.example/check/123"
+    redirect = FakeResponse(status_code=302)
+    redirect.headers = {"Location": "/poll/123"}
+    result_url = "https://results.example/document"
+    session = FakeSession(
+        post=[accepted(check_url)],
+        get=[
+            redirect,
+            FakeResponse(payload={"status": "complete", "result_url": result_url}),
+            completed(),
+        ],
+    )
+    extract(bundle, pdf, session, pandoc, api_url=api_url)
+    [(url, post)] = session.post_calls
+    assert url == api_url and post["allow_redirects"] is False
+    (check, first), (target, second), (result, download) = session.get_calls
+    assert [check, target, result] == [
+        check_url,
+        "https://convert.example/poll/123",
+        result_url,
+    ]
+    for poll in (first, second):
+        assert poll["headers"]["X-API-Key"] == "dl-test-key"
+        assert poll["allow_redirects"] is False
+    assert "headers" not in download
+
+
+@pytest.mark.parametrize(
+    "foreign",
+    [
+        "https://other.example/job",
+        "http://www.datalab.to/job",
+        "https://www.datalab.to:444/job",
+    ],
+)
+def test_foreign_live_and_stored_handles_are_kept_without_polling(
+    bundle, pdf, pandoc, foreign
+):
+    session = FakeSession(post=[accepted(foreign)])
+    for attempt in range(2):
+        with pytest.raises(PipelineError) as refused:
+            extract(bundle, pdf, session, pandoc)
+        assert refused.value.detail == datalab.DATALAB_POLL_ORIGIN
+        assert (
+            json.loads(bundle.work_file(EXTRACTION_JOB).read_text())["check_url"]
+            == foreign
+        )
+        assert len(session.post_calls) == 1
+        assert session.get_calls == []
+
+
+def test_resumed_check_url_is_bound_to_this_runs_configured_origin(bundle, pdf, pandoc):
+    session = FakeSession(post=[accepted()])
+    with pytest.raises(PipelineError, match="did not finish"):
+        extract(bundle, pdf, session, pandoc, wait_timeout=0)
+    with pytest.raises(PipelineError) as refused:
+        extract(bundle, pdf, session, pandoc, api_url="https://another.example/convert")
+    assert refused.value.detail == datalab.DATALAB_POLL_ORIGIN
+    assert session.get_calls == []
+    assert len(session.post_calls) == 1
+    assert bundle.work_file(EXTRACTION_JOB).exists()
+
+
+def test_cross_origin_poll_redirect_is_refused_before_forwarding(bundle, pdf, pandoc):
+    redirect = FakeResponse(status_code=307)
+    redirect.headers = {"Location": "//other.example/job"}
+    session = FakeSession(post=[accepted()], get=[redirect])
+    with pytest.raises(PipelineError) as refused:
+        extract(bundle, pdf, session, pandoc)
+    assert refused.value.detail == datalab.DATALAB_POLL_ORIGIN
+    [(url, options)] = session.get_calls
+    assert url == CHECK_URL
+    assert options["allow_redirects"] is False
+    assert options["headers"]["X-API-Key"] == "dl-test-key"
+    assert len(session.post_calls) == 1
+    assert bundle.work_file(EXTRACTION_JOB).exists()
+
+
+def test_redirected_submission_stays_unknown_and_is_not_replayed(bundle, pdf, pandoc):
+    redirect = FakeResponse(status_code=307)
+    redirect.headers = {"Location": "https://other.example/submit"}
+    session = FakeSession(post=[redirect])
+    for attempt in range(2):
+        with pytest.raises(PipelineError) as unknown:
+            extract(bundle, pdf, session, pandoc)
+        assert unknown.value.detail == SUBMISSION_UNKNOWN
+    [(url, options)] = session.post_calls
+    assert url == datalab.API_URL
+    assert options["allow_redirects"] is False
+    assert session.get_calls == []
 
 
 def test_an_ambiguous_submission_never_resubmits_on_its_own(bundle, pdf, pandoc):
@@ -478,7 +593,14 @@ def test_a_docling_extraction_before_it_leaves_nothing_behind(bundle, pdf, pando
     staging = bundle.work_file("extraction")
     staging.mkdir(parents=True)
     (staging / "figures.json").write_text("[]", encoding="utf-8")
-    bundle.update_manifest(extraction={"provider": "docling", "ocr": True})
+    bundle.update_manifest(
+        extraction={
+            "provider": "docling",
+            "ocr": True,
+            "limitations": ["Old OCR note."],
+        },
+        limitations=["Old OCR note.", "Keep this."],
+    )
 
     session = FakeSession(post=[accepted()], get=[completed()])
     extract(bundle, pdf, session, pandoc)
@@ -486,3 +608,142 @@ def test_a_docling_extraction_before_it_leaves_nothing_behind(bundle, pdf, pando
     extraction = bundle.read_manifest()["extraction"]
     assert extraction["provider"] == "datalab"
     assert "ocr" not in extraction
+    assert "Old OCR note." not in bundle.read_manifest()["limitations"]
+    assert "Keep this." in bundle.read_manifest()["limitations"]
+    assert extraction["limitations"]
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("page labels", "1 short lines that repeat"),
+        ("copy of heading", "1 copies of a heading"),
+        ("repeated passage", "1 places where one line repeats"),
+        ("clean", None),
+        ("verse table and subheadings", None),
+    ],
+)
+def test_extracted_repetition_is_reported_but_not_edited(
+    tmp_path, case, expected, pandoc, monkeypatch, capsys
+):
+    from pipeline_helpers import write_pdf
+    from book_maker.pipeline import cli as pdf_to_book
+
+    pdf = tmp_path / "book.pdf"
+    write_pdf(pdf)
+    if case == "page labels":
+        content = "\n\n".join(
+            f"<!-- page {n} -->\n\nRunning label\n\nProse from page {n}."
+            for n in range(1, 201)
+        )
+    elif case == "copy of heading":
+        content = "## A section\n\nText.\n\n<!-- page 2 -->\n\nA section\n\nBody."
+    elif case == "repeated passage":
+        content = "<!-- page 1 -->\n\n" + "\n".join(["Mistaken phrase"] * 20)
+    elif case == "clean":
+        content = "<!-- page 1 -->\n\nOrdinary text.\n\n## Notes\n\nEnd."
+    else:
+        content = "\n\n".join(
+            f"<!-- page {n} -->\n\n## Example\n\n| Verse line {n}\n| My refrain\n\n| Key | Value |\n| --- | --- |\n| Content | Again |"
+            for n in range(1, 21)
+        )
+    markdown = "# Title\n\n" + content
+    session = FakeSession(post=[accepted()], get=[completed(markdown, images={})])
+    monkeypatch.setenv("DATALAB_API_KEY", "test")
+    monkeypatch.setattr(datalab, "_requests_session", lambda: session)
+    bundle = Bundle(tmp_path / "bundle")
+    argv = [
+        "extract",
+        str(pdf),
+        "--output",
+        str(bundle.root),
+        "--pdf-parser",
+        "datalab",
+    ]
+    assert pdf_to_book.main(argv) == 0
+    output = capsys.readouterr().out
+    summaries = [
+        line
+        for line in bundle.read_manifest()["limitations"]
+        if "The extraction may hold text" in line
+    ]
+    if expected:
+        assert len(summaries) == 1 and expected in summaries[0]
+        assert output.count(summaries[0]) == 1 and "H1: 1" in summaries[0]
+        session._get = [completed(markdown, images={})]
+        extract(bundle, pdf, session, pandoc)
+        assert bundle.read_manifest()["limitations"].count(summaries[0]) == 1
+    else:
+        assert not summaries and "Headings: H1" not in output
+    assert bundle.raw_source.read_text().strip() == markdown.strip()
+    assert bundle.source.read_text().strip() == markdown.strip()
+    if expected:
+        bundle.add_limitations(["A note from another stage."])
+        session._get = [completed("# New title\n\nClean text.", images={})]
+        extract(bundle, pdf, session, pandoc)
+        remaining = bundle.read_manifest()["limitations"]
+        assert (
+            summaries[0] not in remaining and "A note from another stage." in remaining
+        )
+
+
+@pytest.mark.parametrize(
+    "suffix,title",
+    [
+        (" (one.example, two.test)", "Novel"),
+        *[
+            (f" ({name})", f"Novel ({name})")
+            for name in ("A Writer", "H.G.Wells", "J.R.R.Tolkien", "Node.js", "ASP.NET")
+        ],
+    ],
+)
+def test_only_site_names_are_removed_from_a_new_pdf_title(
+    tmp_path, bundle, pandoc, suffix, title
+):
+    from pipeline_helpers import write_pdf
+
+    pdf = tmp_path / f"Novel{suffix}.pdf"
+    write_pdf(pdf)
+    result = completed(
+        "{0}------------------------------------------------\n\nProse.", images={}
+    )
+    session = FakeSession(post=[accepted()], get=[result])
+    extract(bundle, pdf, session, pandoc)
+    assert f"# {title}\n" in bundle.source.read_text()
+    assert bundle.read_manifest()["source"]["title"] == title
+    if title != pdf.stem:
+        # An old bundle already published the full stem as its title.
+        from book_maker.pipeline.bundle import sha256_text
+
+        before = bundle.source.read_text().replace(f"# {title}\n", f"# {pdf.stem}\n")
+        bundle.source.write_text(before)
+        bundle.update_manifest(
+            source={"title": pdf.stem, "working_sha256": sha256_text(before)}
+        )
+        session._get = [result]
+        extract(bundle, pdf, session, pandoc)
+        assert bundle.source.read_text() == before
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_clean_extraction_retires_normalization_and_preservation_notes(
+    bundle, pdf, pandoc, legacy
+):
+    from book_maker.pipeline.messages import DATALAB_FIGURE_DESCRIPTIONS
+
+    original = "{0}------------------------------------------------\n\nBody.\n\n```\nexample\n```".replace(
+        "\\`", "`"
+    )
+    session = FakeSession(post=[accepted()], get=[completed(original, images={})])
+    extract(bundle, pdf, session, pandoc)
+    manifest = bundle.read_manifest()
+    previous = manifest["source"]["limitations"]
+    assert DATALAB_FIGURE_DESCRIPTIONS in previous and any(
+        "code blocks" in s for s in previous
+    )
+    if legacy:
+        del manifest["source"]["limitations"]
+        bundle.write_manifest(manifest)
+    session._get = [completed("# Fresh\n\nText.", images={})]
+    extract(bundle, pdf, session, pandoc)
+    assert set(previous).isdisjoint(bundle.read_manifest()["limitations"])

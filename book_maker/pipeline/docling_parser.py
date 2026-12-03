@@ -26,8 +26,11 @@ import time
 from collections import deque
 from pathlib import Path
 
+from book_maker.redaction import public_address
+from book_maker.request_retry import refusal_message, refused_by_provider
+
 from .bundle import (
-    EXTRACTION_JOB,
+    DOCLING_PROVENANCE,
     one_based_pages,
     parse_ocr_lang,
     parse_pages,
@@ -37,6 +40,7 @@ from . import pdf_figures, pdf_formula, pdf_headings, pdf_render
 from .errors import PipelineError
 from .importer import guard_source_replacement, import_markdown
 from .messages import (
+    EXTRACTION_UNVERIFIED,
     CONTROL_CHARACTERS_REMOVED,
     FORMULA_IMAGES,
     BACKEND_FAILED,
@@ -91,6 +95,7 @@ from .pdf_common import (
     dense_pages,
     first_selected_page,
     heading_for_top,
+    pdf_heading_title,
     strip_control_characters,
     text_layer_report,
 )
@@ -602,7 +607,7 @@ class StructureRequest:
         self.verdict = None
 
     def where(self):
-        return self.base or "the run's endpoint"
+        return public_address(self.base) or "the run's endpoint"
 
 
 class _Answer(dict):
@@ -656,14 +661,14 @@ def _structure_ask(choice, options=None, *, translator=None):
         choice.model,
         prefer=("schema",),
         source=choice.source,
-        base=choice.api_base or None,
+        base=public_address(choice.api_base) or None,
         separate=True,
     )
     schema_backend = classifier.backend("schema")
     soft = _soft_failures()
 
     def ask(prompt, schema, image_png, deadline=None):
-        from book_maker.loader.helper import _is_retryable
+        from book_maker.request_retry import _is_retryable
         from book_maker.redaction import redact
 
         question = Question(
@@ -735,18 +740,15 @@ def image_request(image_options, translation_options):
     """
     import argparse
 
-    from book_maker import cli
-    from book_maker.endpoints import resolve_image_endpoint, run_choice
+    from book_maker.endpoints import resolve_image_endpoint, resolve_run_endpoint
 
     options = argparse.Namespace(**vars(translation_options))
     try:
-        names, api_format, env_keys = cli.resolve_endpoint(options)
+        run = resolve_run_endpoint(options)
         provider = getattr(options, "provider_route", None)
-        run = run_choice(names[0] if names else "", options.api_base, None, api_format)
         if resolve_image_endpoint(image_options, run, provider, with_key=False) is None:
             return None
-        key = cli.resolve_api_key(api_format, options.key, options.api_base, env_keys)
-        run = run_choice(names[0] if names else "", options.api_base, key, api_format)
+        run = run.bind_run_key(options.key)
         choice = resolve_image_endpoint(image_options, run, provider)
     except SystemExit as err:
         raise PipelineError(str(err), stage=STAGE)
@@ -1012,6 +1014,8 @@ def extract_pdf(
             raise
         except Exception as err:
             bundle.set_stage(STAGE, "failed", parser=PARSER, device=resolved)
+            if refused_by_provider(err):
+                raise PipelineError(refusal_message(err), stage=STAGE) from None
             raise PipelineError(
                 STRUCTURE_FAILED.format(
                     model=structure.model, detail=f"{type(err).__name__}: {err}"
@@ -1234,7 +1238,7 @@ def extract_pdf(
         source.write_text(text, encoding="utf-8")
         silent = check_recognised_text(source, missing)
         first = first_selected_page(page_range)
-        headed = heading_for_top(text, first, pdf.stem)
+        headed = heading_for_top(text, first, pdf_heading_title(bundle, pdf))
         heading_note = None
         if headed is not None:
             text, heading_text = headed
@@ -1310,10 +1314,7 @@ def extract_pdf(
         structure=structure_summary,
         image=structure,
     )
-    limitations = [
-        "Extraction reading order, headings and diacritics are not verified "
-        "by this pipeline; inspect source.md before translating."
-    ]
+    limitations = [EXTRACTION_UNVERIFIED]
     if silent:
         from .messages import OCR_EMPTY_PAGES
 
@@ -1462,9 +1463,7 @@ def _write_provenance(
     # The structure model asked for (identity, read back by
     # `from_manifest`), and whether its pass ran; the pass's counts beside.
     roles = {
-        "structure": settings.structure,
-        "structure_rev": settings.structure_rev if settings.structure else None,
-        "structure_base": settings.structure_base if settings.structure else None,
+        **settings.structure_identity(),
         # Where the choice came from (cli, provider) and the endpoint's
         # answer to the probe image: provenance, not identity.
         "img_source": getattr(image, "source", None),
@@ -1490,7 +1489,7 @@ def _write_provenance(
     }
     version = _installed_version()
     bundle.work.mkdir(parents=True, exist_ok=True)
-    bundle.work_file(EXTRACTION_JOB).write_text(
+    bundle.work_file(DOCLING_PROVENANCE).write_text(
         json.dumps(
             {
                 "parser": PARSER,

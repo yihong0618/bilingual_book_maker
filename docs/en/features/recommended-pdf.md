@@ -134,7 +134,7 @@ The route needs the [PDF extra](../installation-pdf.md) and Pandoc 3.1.12 or new
 
 ## By system
 
-The route needs no GPU. The device changes the speed, never the text. Install from a clone of the repository; [Installing the PDF extra](../installation-pdf.md) explains every line.
+The route needs no GPU. The device changes the speed, never the text. Install from a clone of the repository, or from PyPI with `"bbook_maker[pdf]"` in place of `".[pdf]"`; [Installing the PDF extra](../installation-pdf.md) explains every line.
 
 === "macOS (Apple silicon)"
 

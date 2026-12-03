@@ -6,8 +6,8 @@ Markdown parsing or the EPUB packaging is simulated. Only the model is
 fixed, because a translation has to be deterministic to be asserted.
 """
 
-import importlib.util
 import json
+import multiprocessing
 import re
 import sys
 import zipfile
@@ -25,6 +25,7 @@ from pipeline_helpers import (  # noqa: E402
     write_fixture,
 )
 
+from book_maker.pipeline import cli as harness
 from book_maker.pipeline.bundle import (
     TRANSLATE_STATE,
     Bundle,
@@ -43,15 +44,6 @@ from book_maker.pipeline.messages import (  # noqa: E402
 )
 from book_maker.pipeline.preflight import parse_markdown  # noqa: E402
 from book_maker.pipeline.translate import check_options, translate_bundle  # noqa: E402
-
-HARNESS = Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py"
-
-
-def load_harness():
-    spec = importlib.util.spec_from_file_location("pdf_to_book", HARNESS)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 @pytest.fixture
@@ -173,7 +165,7 @@ def test_edited_bilingual_markdown_is_exported_without_retranslation(
     bundle = prepared(tmp_path, pandoc)
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     edited = bundle.bilingual_markdown.read_text(encoding="utf-8").replace(
-        "译:第一段。", "译:改过的第一段。"
+        "译：第一段。", "译：改过的第一段。"
     )
     bundle.bilingual_markdown.write_text(edited, encoding="utf-8")
 
@@ -188,13 +180,13 @@ def test_edited_bilingual_markdown_is_exported_without_retranslation(
             for name in archive.namelist()
             if name.endswith(".xhtml")
         )
-    assert "译:改过的第一段。" in body
+    assert "译：改过的第一段。" in body
 
     # A later translate run must not quietly overwrite that edit.
     with pytest.raises(PipelineError) as refused:
         translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     assert refused.value.detail == BILINGUAL_EDITED_EXPORT.format(bundle=bundle.root)
-    assert "译:改过的第一段。" in bundle.bilingual_markdown.read_text(encoding="utf-8")
+    assert "译：改过的第一段。" in bundle.bilingual_markdown.read_text(encoding="utf-8")
 
 
 # --------------------------------------------------------------------------
@@ -202,7 +194,6 @@ def test_edited_bilingual_markdown_is_exported_without_retranslation(
 # --------------------------------------------------------------------------
 BROKEN = {
     "missing image": "# T\n\ntext\n\n![gone](assets/absent.png)\n",
-    "escaping path": "# T\n\ntext\n\n![out](../../etc/hosts)\n",
     "remote image": "# T\n\ntext\n\n![remote](https://example.com/a.png)\n",
     "html image": '# T\n\ntext\n\n<img src="assets/plate.png" />\n',
     "reference image": "# T\n\ntext\n\n![plate][ref]\n\n[ref]: assets/plate.png\n",
@@ -215,11 +206,40 @@ BROKEN = {
 def test_unsupported_or_broken_markdown_is_refused_at_import(tmp_path, pandoc, label):
     book = write_fixture(tmp_path / "src", BROKEN[label])
     bundle = Bundle(tmp_path / "bundle").create()
-    with pytest.raises(PipelineError):
+    with pytest.raises(PipelineError) as refused:
         import_markdown(bundle, book, pandoc=pandoc)
+    if label == "html image":
+        assert "HTML image at line 5" in refused.value.detail
     assert bundle.stage_status("import") == "failed"
     assert not bundle.bilingual_markdown.exists()
     assert not bundle.epub.exists()
+
+
+@pytest.mark.parametrize("kind", ["absolute", "parent", "symlink"])
+def test_import_keeps_outside_images_and_links_as_text(tmp_path, pandoc, capsys, kind):
+    outside = tmp_path / "unrelated.bin"
+    outside.write_bytes(b"Private material")
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "linked.bin").symlink_to(outside)
+    target = {
+        "absolute": str(outside),
+        "parent": "../unrelated.bin",
+        "symlink": "linked.bin",
+    }[kind]
+    book = source / "book.md"
+    book.write_text(f"# Title\n\n![Plate]({target}) and [Appendix]({target}).")
+    bundle = Bundle(tmp_path / "bundle")
+    assert harness.main(["import", str(book), "--output", str(bundle.root)]) == 0
+    assert capsys.readouterr().out.count(target) == 1
+    assert not list(bundle.assets.iterdir())
+    assert bundle.raw_source.read_text() == book.read_text()
+    ast = parse_markdown(pandoc, bundle.source.read_text())
+    assert '"t": "Image"' not in json.dumps(ast)
+    assert '"t": "Link"' not in json.dumps(ast)
+    assert (
+        "Plate" in bundle.source.read_text() and "Appendix" in bundle.source.read_text()
+    )
 
 
 PRESERVED_FIXTURE = """# Chapter One
@@ -482,7 +502,7 @@ def test_front_matter_above_the_first_heading_does_not_break_the_nav(
     before = bundle.bilingual_markdown.read_text(encoding="utf-8")
     assert before.index("NVIDIA") < before.index("# Title")
 
-    export_epub(bundle, pandoc=pandoc)
+    assert harness.main(["export", str(bundle.root)]) == 0
 
     assert bundle.bilingual_markdown.read_text(encoding="utf-8") == before
     with zipfile.ZipFile(bundle.epub) as archive:
@@ -494,7 +514,8 @@ def test_front_matter_above_the_first_heading_does_not_break_the_nav(
         )
     toc = re.search(r'<nav[^>]*epub:type="toc".*?</nav>', nav, re.S).group(0)
     assert toc.count("<a href=") == 1
-    assert "NVIDIA" in body and "译:NVIDIA" in body
+    assert "Title" in toc and "译：Title" in toc
+    assert "NVIDIA" in body and "译：NVIDIA" in body
 
 
 def test_a_banner_s_translation_is_judged_with_its_banner_not_by_its_length(
@@ -510,7 +531,7 @@ def test_a_banner_s_translation_is_judged_with_its_banner_not_by_its_length(
     bundle = prepared(tmp_path, pandoc, text)
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     translated = bundle.bilingual_markdown.read_text(encoding="utf-8")
-    assert f"译:{banner}" in translated  # 82 characters, past the banner limit
+    assert f"译：{banner}" in translated  # 82 characters, past the banner limit
 
     export_epub(bundle, pandoc=pandoc)
 
@@ -570,7 +591,6 @@ def test_missing_pandoc_stops_the_run_before_any_translation(
     tmp_path, pandoc, fake_format, capsys
 ):
     write_fixture(tmp_path / "src")
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -616,8 +636,86 @@ def test_resume_translates_only_the_pending_blocks(tmp_path, pandoc, fake_format
     assert second, "the resumed run translated nothing"
     assert not set(first) & set(second), "already-translated blocks were repaid"
     body = bundle.bilingual_markdown.read_text(encoding="utf-8")
-    assert body.count("译:Chapter One") == 1
+    assert body.count("译：Chapter One") == 1
     assert bundle.stage_status("translate") == "completed"
+
+
+def _pause_during_translation(argv, pipe):
+    """Signal after paid requests, then stay inside the next request until killed."""
+    from book_maker import cli
+
+    class PausingTranslator(FakeTranslator):
+        def _account(self, text):
+            if len(self.translated) == 36:
+                pipe.send(self.translated)
+                pipe.recv()
+            super()._account(text)
+
+    with pytest.MonkeyPatch.context() as patch:
+        register_fake_format(patch, cls=PausingTranslator)
+        cli.main(argv)
+
+
+@pytest.mark.parametrize(
+    "bundle_sample", [False, True], ids=["markdown", "to-epub-sample"]
+)
+def test_a_hard_kill_repays_only_the_bounded_tail(
+    tmp_path, pandoc, fake_format, bundle_sample
+):
+    from book_maker import cli
+    from book_maker.pipeline.to_epub import bundle_path
+
+    paragraphs = ["# Book", *(f"Paragraph {i}." for i in range(50))]
+    options = [*OPTIONS, "--batch_size", "1", "--quiet"]
+    if bundle_sample:
+        options += ["--to-epub", "--test", "--test_num", "42"]
+    else:
+        options.append("--resume")
+
+    def command(directory):
+        book = write_fixture(directory, "\n\n".join(paragraphs))
+        if not bundle_sample:
+            # Same command on all invocations, starting with no paid batches.
+            (directory / ".book.temp.bin").write_text("[]", encoding="utf-8")
+        return ["--book_name", str(book), *options]
+
+    def output(directory):
+        if bundle_sample:
+            return Bundle(bundle_path(directory / "book.md")).bilingual_markdown
+        return directory / "book_bilingual.md"
+
+    reference = tmp_path / "reference"
+    cli.main(command(reference))
+    all_calls = FakeTranslator.instances[-1].translated
+    assert all_calls == (paragraphs[:42] if bundle_sample else paragraphs)
+
+    run = tmp_path / "run"
+    argv = command(run)
+    context = multiprocessing.get_context("spawn")
+    reader, writer = context.Pipe()
+    child = context.Process(target=_pause_during_translation, args=(argv, writer))
+    child.start()
+    writer.close()
+    try:
+        assert reader.poll(60), "the run did not reach the kill point"
+        paid = reader.recv()
+    finally:
+        child.kill()
+        child.join(10)
+        reader.close()
+    assert child.exitcode not in (None, 0)
+    assert paid == all_calls[:36]
+    cli.main(argv)
+
+    requested = FakeTranslator.instances[-1].translated
+    start = len(all_calls) - len(requested)
+    assert len(paid) - 16 <= start <= len(paid)
+    assert requested == all_calls[start:]
+    assert output(run).read_bytes() == output(reference).read_bytes()
+    if bundle_sample:
+        bundle = Bundle(bundle_path(run / "book.md"))
+        assert bundle.read_manifest()["translation"]["sample"] is True
+        assert bundle.epub.is_file()
 
 
 def test_a_completed_translation_is_reused_on_rerun(
@@ -637,7 +735,7 @@ def test_a_completed_translation_is_reused_on_rerun(
     assert [t for i in FakeTranslator.instances for t in i.translated] == []
     assert bundle.bilingual_markdown.read_bytes() == written
     assert bundle.stage_status("translate") == "completed"
-    assert "Translation reused" in capsys.readouterr().out
+    assert "This book is already translated" in capsys.readouterr().out
 
 
 def test_deleting_the_bilingual_file_translates_again(tmp_path, pandoc, fake_format):
@@ -649,6 +747,47 @@ def test_deleting_the_bilingual_file_translates_again(tmp_path, pandoc, fake_for
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     assert [t for i in FakeTranslator.instances for t in i.translated]
     assert bundle.bilingual_markdown.is_file()
+
+
+@pytest.mark.parametrize(
+    "published", [False, True], ids=["before-start-write", "after-start-write"]
+)
+def test_starting_full_translation_cannot_publish_sample_as_full(
+    tmp_path, pandoc, fake_format, monkeypatch, published
+):
+    bundle = prepared(tmp_path, pandoc)
+    options = OPTIONS + ["--batch_size", "1"]
+    translate_bundle(bundle, options + ["--test", "--test_num", "2"], pandoc=pandoc)
+    sample = bundle.bilingual_markdown.read_bytes()
+    sample_id = bundle.read_manifest()["translation"]["fingerprint"]
+    write = bundle.write_manifest
+
+    def stop_on_first_new_identity(data):
+        if data["translation"]["fingerprint"] == sample_id:
+            return write(data)
+        if published:
+            write(data)
+        raise RuntimeError("injected stop at start")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bundle, "write_manifest", stop_on_first_new_identity)
+        with pytest.raises(RuntimeError, match="injected stop at start"):
+            translate_bundle(bundle, options, pandoc=pandoc)
+
+    data = bundle.read_manifest()
+    assert (data["translation"]["fingerprint"] != sample_id) == published
+    assert data["stages"]["translate"]["status"] == (
+        "running" if published else "completed"
+    )
+    assert data["translation"]["sample"] is not published
+    assert bundle.bilingual_markdown.read_bytes() == sample
+    assert not bundle.work_file(TRANSLATE_STATE).is_file()
+
+    FakeTranslator.instances = []
+    translate_bundle(bundle, options, pandoc=pandoc)
+    assert len(FakeTranslator.instances[-1].translated) == 6
+    assert bundle.bilingual_markdown.read_bytes() != sample
+    assert bundle.read_manifest()["translation"]["sample"] is False
 
 
 @pytest.mark.parametrize(
@@ -708,16 +847,34 @@ def test_edited_prompt_file_refuses_stale_translation_state(
     assert refused.value.detail == SETTINGS_CHANGED
 
 
-def test_completion_record_states_what_was_finished(tmp_path, pandoc, fake_format):
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_completion_record_states_what_was_finished(
+    tmp_path, pandoc, fake_format, newline, monkeypatch
+):
+    from book_maker.pipeline.reading_edition import ReadingEditionMarkdownLoader
+    from book_maker.pipeline.translate import _completion_record
+
+    # Exercise both native text-writer policies regardless of the test OS.
+    def write_with_newline(loader, path, content):
+        with open(path, "w", encoding="utf-8", newline=newline) as handle:
+            handle.write(loader.SAVE_FILE_SEPARATOR.join(content))
+
+    monkeypatch.setattr(ReadingEditionMarkdownLoader, "save_file", write_with_newline)
     bundle = prepared(tmp_path, pandoc)
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
-    record = json.loads(
-        bundle.work_file("translate.result.json").read_text(encoding="utf-8")
-    )
+    completion = bundle.work_file("translate.result.json")
+    record = json.loads(completion.read_text(encoding="utf-8"))
     assert record["completed"] is True
     assert record["untranslated_batches"] == 0
     assert record["pairs"] == 6
     assert record["output_sha256"] == sha256_file(bundle.bilingual_markdown)
+    data = bundle.bilingual_markdown.read_bytes()
+    assert newline.encode() in data
+    bundle.bilingual_markdown.write_bytes(data + b" ")
+    with pytest.raises(
+        PipelineError, match="bilingual Markdown changed after it was written"
+    ):
+        _completion_record(bundle, completion)
 
 
 # --------------------------------------------------------------------------
@@ -751,7 +908,6 @@ def test_a_translation_command_line_that_does_not_parse_is_refused_early():
 
 def test_harness_run_produces_both_deliverables(tmp_path, pandoc, fake_format, capsys):
     write_fixture(tmp_path / "src")
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -780,7 +936,6 @@ def test_harness_run_produces_both_deliverables(tmp_path, pandoc, fake_format, c
 
 def test_harness_rejects_an_unknown_input_suffix(tmp_path, pandoc, capsys):
     (tmp_path / "book.docx").write_bytes(b"x")
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -889,6 +1044,9 @@ def test_an_html_image_inside_a_code_fence_is_not_mistaken_for_one(
     text = (
         "# Manual\n\nHow to embed a picture:\n\n"
         '```html\n<img src="logo.png" alt="logo" />\n```\n\n'
+        'Inline examples: `<link rel="stylesheet" href="style.css">`, '
+        '`<script src="app.js"></script>` and `<!--`.\n\n'
+        '    <img src="example.png">\n\n'
         "That is the whole trick.\n"
     )
     bundle = prepared(tmp_path, pandoc, text)
@@ -1030,7 +1188,7 @@ def test_an_image_inside_prose_appears_once_and_keeps_its_sentence(
     divs = translation_divs(blocks(pandoc, text))
     assert len(divs) == 2  # the heading and the paragraph
     rendered = text.split("::: {.bbm-translation")[2]
-    assert "译:" in rendered
+    assert "译：" in rendered
     assert "the sentence continues after it" in rendered
 
     export_epub(bundle, pandoc=pandoc)
@@ -1095,8 +1253,8 @@ def test_a_numbered_translation_stays_prose(tmp_path, pandoc, monkeypatch):
     bundle = prepared(tmp_path, pandoc, text)
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     bilingual = bundle.bilingual_markdown.read_text(encoding="utf-8")
-    assert "1\\. 译:Introduction" in bilingual
-    assert "(a\\) 译:A step." in bilingual
+    assert "1\\. 译：Introduction" in bilingual
+    assert "(a\\) 译：A step." in bilingual
     parsed = blocks(pandoc, bilingual)
     lists = [b for b in parsed if b["t"] == "OrderedList"]
     # the source's own list, translated, and nothing else
@@ -1201,7 +1359,7 @@ def test_a_heading_with_a_stray_emphasis_marker_keeps_its_id_out_of_the_text(
 # copies anything beside the PDF (it could not tell the route's copy from an
 # unrelated or edited file of the same name); no new main-CLI flag.
 # --------------------------------------------------------------------------
-EDIT_FROM = "译:第一段。"
+EDIT_FROM = "译：第一段。"
 EDIT_TO = "译:手工修订的第一段。"
 
 
@@ -1285,7 +1443,7 @@ def test_harness_export_rebuilds_the_bundle_s_book_and_nothing_beside_the_pdf(
     FakeTranslator.instances = []
     request.getfixturevalue("nothing_translates")
 
-    assert load_harness().main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
+    assert harness.main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
 
     assert EDIT_TO in epub_text(bundle.epub)
     assert EDIT_FROM not in epub_text(bundle.epub)
@@ -1305,7 +1463,7 @@ def test_after_the_export_an_ordinary_rerun_still_refuses_and_names_both_steps(
     pdf, bundle = route_bundle(tmp_path, pandoc, "1-2")
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     edit(bundle)
-    assert load_harness().main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
+    assert harness.main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
 
     with pytest.raises(PipelineError) as refused:
         pdf_to_epub(
@@ -1319,7 +1477,7 @@ def test_after_the_export_an_ordinary_rerun_still_refuses_and_names_both_steps(
     assert refused.value.stage == "translate"
     assert refused.value.detail == (
         "Bilingual Markdown was edited; rebuild the EPUB from it with: "
-        f"python tools/pdf_to_book.py export {bundle.root}, then copy "
+        f"python -m book_maker.pipeline export {bundle.root}, then copy "
         f"{bundle.root / 'book_bilingual.epub'} over "
         f"{tmp_path / 'paper_pages-1-2_bilingual.epub'}."
     )
@@ -1360,12 +1518,353 @@ def test_a_sample_stays_a_sample_through_the_harness_export(
     # The sample's first two blocks are the ones translated.
     text = bundle.bilingual_markdown.read_text(encoding="utf-8")
     bundle.bilingual_markdown.write_text(
-        text.replace("译:Chapter One", "译:手工修订的标题"), encoding="utf-8"
+        text.replace("译：Chapter One", "译：手工修订的标题"), encoding="utf-8"
     )
-    assert load_harness().main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
+    assert harness.main(["--pandoc", pandoc, "export", str(bundle.root)]) == 0
 
     assert bundle.read_manifest()["translation"]["sample"] is True
     book = epub_text(bundle.epub)
     assert "手工修订的标题" in book
     assert "(sample)" in book
     assert not (tmp_path / "paper_bilingual.epub").exists()
+
+
+# Recorded by the earlier formatter for these exact source bytes, settings
+# and empty asset directory, not calculated by the implementation under test.
+@pytest.mark.parametrize(
+    "sample,old_quiet,fingerprint",
+    [
+        (
+            False,
+            False,
+            "480118a1cfc12b571e8d88a6d341ace67d12ce7a098c2eacfa18b854d5635f91",
+        ),
+        (
+            False,
+            True,
+            "1a571d078bb86291ace468879d34b4732969bef0eb5e6b81f01d001a34260235",
+        ),
+        (
+            True,
+            False,
+            "29566245d49d5dc2ddbf3fb3febc58d3ae5cf53cb72b216088d57676cf9e2f19",
+        ),
+        (
+            True,
+            True,
+            "fae2c4f210513ebd7bbb09fefef31e25c36b698190fb70fda918ee26aa8e187f",
+        ),
+    ],
+)
+@pytest.mark.parametrize("finished", [True, False])
+def test_quiet_preserves_finished_work_but_not_resume_across_prompt_versions(
+    tmp_path, monkeypatch, pandoc, sample, old_quiet, fingerprint, finished
+):
+    register_fake_format(monkeypatch, "fake")
+    bundle = Bundle(tmp_path / "bundle").create()
+    bundle.source.write_text("# Sample\n\nA short paragraph.\n", encoding="utf-8")
+    bundle.set_stage("import", "completed")
+    options = ["--api_format", "fake", "--language", "ja"]
+    if sample:
+        options.append("--test")
+    command = ["translate", str(bundle.root), "--", *options]
+    with monkeypatch.context() as previous:
+        previous.setattr("book_maker.pipeline.translate.IDENTITY_VERSION", 1)
+        assert harness.main(command) == 0
+    expected = bundle.bilingual_markdown.read_bytes()
+    saved = bundle.read_manifest()["translation"]
+    assert "quiet" not in dict(saved["options"])
+    saved["fingerprint"] = fingerprint
+    if old_quiet:
+        saved["options"].insert(2, ["quiet", True])
+    # A stop after the final group was durably saved but before publication.
+    if not finished:
+        bundle.bilingual_markdown.unlink()
+    bundle.set_stage(
+        "translate",
+        "completed" if finished else "running",
+        sections={"translation": saved},
+    )
+    calls = [
+        text for instance in FakeTranslator.instances for text in instance.translated
+    ]
+    assert calls
+    status = harness.main(command + ([] if old_quiet else ["--quiet"]))
+    assert status == (0 if finished else 1)
+    assert [
+        text for instance in FakeTranslator.instances for text in instance.translated
+    ] == calls
+    if finished:
+        assert bundle.bilingual_markdown.read_bytes() == expected
+    else:
+        assert not bundle.bilingual_markdown.exists()
+        assert bundle.work_file(TRANSLATE_STATE).exists()
+    assert bundle.stage_status("translate") == ("completed" if finished else "running")
+
+
+@pytest.mark.parametrize(
+    "tag,attribute",
+    [
+        ("video", "src"),
+        ("audio", "src"),
+        ("source", "src"),
+        ("track", "src"),
+        ("embed", "src"),
+        ("object", "data"),
+        ("iframe", "src"),
+        ("video", "poster"),
+    ],
+)
+def test_raw_table_assets_stay_inside_the_bundle(
+    tmp_path, pandoc, fake_format, capsys, tag, attribute
+):
+    source = tmp_path / "book.md"
+    sentinel = tmp_path / "fixture.txt"
+    sentinel.write_bytes(b"outside fixture bytes")
+    source.write_text(
+        f'# Book\n\n<table><tr><td><{tag} {attribute}="{sentinel}" /></td></tr></table>'
+    )
+    bundle = Bundle(tmp_path / "bundle")
+    argv = ["run", str(source), "--output", str(bundle.root), "--", *OPTIONS]
+    assert harness.main(argv) == 1
+    assert "HTML image at line 3" in capsys.readouterr().out
+    assert not FakeTranslator.instances and not bundle.epub.exists()
+    source.write_text("# Book\n\nOrdinary content.")
+    assert harness.main(argv) == 0
+    with zipfile.ZipFile(bundle.epub) as result:
+        assert all(
+            sentinel.read_bytes() not in result.read(name) for name in result.namelist()
+        )
+
+
+@pytest.mark.parametrize("example", ["<script>", "<style>", "<!--"])
+def test_raw_table_resource_is_inspected_independently_of_code_examples(
+    tmp_path, pandoc, fake_format, monkeypatch, example
+):
+    from book_maker.pipeline import preflight
+
+    checked = []
+    inspect_resource = preflight._RawResources.check
+
+    def record(parser, value):
+        checked.append(value)
+        return inspect_resource(parser, value)
+
+    monkeypatch.setattr(preflight._RawResources, "check", record)
+    text = (
+        "# Manual\n\nCode example: `" + example + "`.\n\n"
+        "![A plate](assets/plate.png)\n\n"
+        '<table><tr><td><video poster="assets/plate.png"></video></td></tr></table>\n'
+    )
+    bundle = prepared(tmp_path, pandoc, text)
+    assert checked == ["assets/plate.png"]
+    translate_bundle(bundle, OPTIONS, pandoc=pandoc)
+    export_epub(bundle, pandoc=pandoc)
+    assert bundle.epub.is_file()
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "extra binary",
+        "extra document",
+        "replaced image",
+        "duplicate",
+        "noncanonical",
+        "stylesheet",
+    ],
+)
+def test_export_only_publishes_book_owned_members(
+    tmp_path, pandoc, fake_format, monkeypatch, capsys, damage
+):
+    from io import BytesIO
+    from book_maker.cli import main
+    from book_maker.pipeline import epub_export
+    from book_maker.pipeline.bundle import TRANSLATE_STATE
+    from book_maker.pipeline.to_epub import bundle_path
+
+    source = write_fixture(tmp_path / "src")
+    bundle = Bundle(bundle_path(source))
+    beside = source.with_stem("book_bilingual").with_suffix(".epub")
+    writer = epub_export.run_tool
+    snapshots = {}
+
+    def altered_writer(argv, *args, **kwargs):
+        result = writer(argv, *args, **kwargs)
+        target = Path(argv[argv.index("-o") + 1])
+        assert target.parent.stat().st_mode & 0o077 == 0
+        for path in (
+            bundle.bilingual_markdown,
+            bundle.manifest_path,
+            bundle.work_file(TRANSLATE_STATE),
+        ):
+            snapshots[path] = path.read_bytes()
+        # Neither an arbitrary file in the bundle nor a file added to assets
+        # after import is a book resource.
+        unrecorded = bundle.assets / "unrecorded.txt"
+        unrecorded.write_bytes(b"unowned fixture")
+        with (
+            zipfile.ZipFile(BytesIO(target.read_bytes())) as original,
+            zipfile.ZipFile(target, "w") as changed,
+        ):
+            for info in original.infolist():
+                data = original.read(info)
+                if damage == "replaced image" and info.filename.startswith(
+                    "EPUB/media/"
+                ):
+                    data = b"different pixels"
+                if (
+                    damage == "stylesheet"
+                    and info.filename == "EPUB/styles/stylesheet1.css"
+                ):
+                    data += b"/* different */"
+                changed.writestr(info, data)
+            if damage in ("extra binary", "extra document", "noncanonical"):
+                name = {
+                    "extra binary": "EPUB/media/additional.bin",
+                    "extra document": "EPUB/media/file0.xhtml",
+                    "noncanonical": "EPUB/media/./odd",
+                }[damage]
+                changed.writestr(
+                    name,
+                    (
+                        unrecorded.read_bytes()
+                        if damage != "noncanonical"
+                        else (bundle.assets / "plate.png").read_bytes()
+                    ),
+                )
+            elif damage == "duplicate":
+                with pytest.warns(UserWarning, match="Duplicate name"):
+                    changed.writestr("EPUB/nav.xhtml", original.read("EPUB/nav.xhtml"))
+        return result
+
+    monkeypatch.setattr(epub_export, "run_tool", altered_writer)
+    with pytest.raises(SystemExit) as stopped:
+        main(["--book_name", str(source), "--to-epub", *OPTIONS])
+    out = capsys.readouterr().out
+    assert (
+        stopped.value.code == 1
+        and "The translation is complete and saved, but the EPUB was not written: it would carry "
+        in out
+    )
+    assert "which is not one of the book's own files." in out
+    assert (
+        str(bundle.bilingual_markdown) in out
+        and "then copy " in out
+        and str(beside) in out
+    )
+    assert snapshots and all(
+        path.read_bytes() == data for path, data in snapshots.items()
+    )
+    assert not beside.exists() and not bundle.epub.exists()
+    assert not list(bundle.work.rglob("*.part"))
+    # Export alone has the rebuild command, not the copy beside the source.
+    assert harness.main(["export", str(bundle.root)]) == 1
+    line = capsys.readouterr().out
+    assert (
+        line.count("python -m book_maker.pipeline export") == 1
+        and "then copy " not in line
+    )
+
+
+def test_export_accepts_the_recorded_image_under_the_writers_name(
+    tmp_path, pandoc, fake_format
+):
+    bundle = prepared(tmp_path, pandoc)
+    translate_bundle(bundle, OPTIONS, pandoc=pandoc)
+    export_epub(bundle, pandoc=pandoc)
+    with zipfile.ZipFile(bundle.epub) as archive:
+        names = [name for name in archive.namelist() if name.startswith("EPUB/media/")]
+        assert len(names) == 1 and names[0] != "EPUB/media/plate.png"
+        assert archive.read(names[0]) == (bundle.assets / "plate.png").read_bytes()
+
+
+def test_front_matter_cover_is_an_owned_image(
+    tmp_path, pandoc, fake_format, monkeypatch
+):
+    from base64 import b64decode
+    from xml.etree import ElementTree
+
+    book = write_fixture(
+        tmp_path / "src",
+        '---\ntitle: Book\ncover-image: "jacket art.png"\n---\n\n# One\n\nSome prose.\n',
+    )
+    cover = book.parent / "jacket art.png"
+    cover.write_bytes(PNG)
+    monkeypatch.chdir(book.parent)
+    bundle = Bundle(tmp_path / "bundle")
+    assert harness.main(["import", book.name, "--output", str(bundle.root)]) == 0
+    assert harness.main(["translate", str(bundle.root), "--", *OPTIONS]) == 0
+
+    # The cover need not also occur in the prose. Export uses its bundled
+    # copy, including a replacement at the same recorded path.
+    cover.unlink()
+    asset = bundle.assets / cover.name
+    assert asset.read_bytes() == PNG
+    replacement = b64decode(  # a blue pixel
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC"
+    )
+    asset.write_bytes(replacement)
+    assert harness.main(["export", str(bundle.root)]) == 0
+    with zipfile.ZipFile(bundle.epub) as archive:
+        assert "EPUB/text/cover.xhtml" in archive.namelist()
+        package = ElementTree.fromstring(archive.read("EPUB/content.opf"))
+        item = next(
+            item
+            for item in package.findall(".//{*}item")
+            if "cover-image" in item.get("properties", "").split()
+        )
+        assert archive.read("EPUB/" + item.attrib["href"]) == replacement
+
+
+@pytest.mark.parametrize("relative_import", [False, True])
+def test_old_import_exports_its_metadata_cover_without_translating_again(
+    tmp_path, pandoc, fake_format, monkeypatch, relative_import
+):
+    from make_book import main
+
+    book = write_fixture(
+        tmp_path / "src",
+        "---\ncover-image: cover.png\n---\n\n# One\n\nSome prose.\n",
+    )
+    bundle = Bundle(book.parent / "book_book")
+    monkeypatch.chdir(book.parent)
+    origin = book.name if relative_import else str(book)
+    assert harness.main(["import", origin, "--output", str(bundle.root)]) == 0
+    # Earlier imports recorded the source but not its metadata-only cover.
+    manifest = bundle.read_manifest()
+    source = manifest["source"]
+    del source["cover_image"]
+    assert not source["assets"]
+    bundle.write_manifest(manifest)
+    assert harness.main(["translate", str(bundle.root), "--", *OPTIONS]) == 0
+    translated = bundle.bilingual_markdown.read_bytes()
+    requests = sum(len(instance.translated) for instance in FakeTranslator.instances)
+    assert requests > 0
+
+    if not relative_import:
+        monkeypatch.chdir(tmp_path)
+    cover = book.parent / "cover.png"
+    cover.write_bytes(PNG)
+    main(["--book_name", str(book), "--to-epub", *OPTIONS])
+    assert bundle.bilingual_markdown.read_bytes() == translated
+    assert bundle.read_manifest()["source"] == source
+    assert (
+        sum(len(instance.translated) for instance in FakeTranslator.instances)
+        == requests
+    )
+    published = bundle.epub.read_bytes()
+    assert book.with_name("book_bilingual.epub").read_bytes() == published
+    with zipfile.ZipFile(bundle.epub) as archive:
+        assert "EPUB/text/cover.xhtml" in archive.namelist()
+        assert [
+            archive.read(n) for n in archive.namelist() if n.startswith("EPUB/media/")
+        ] == [PNG]
+
+    # Ownership follows the resolved file, not the cover name in the book.
+    outside = tmp_path / "other-cover.png"
+    cover.rename(outside)
+    cover.symlink_to(outside)
+    monkeypatch.chdir(book.parent)
+    assert harness.main(["export", str(bundle.root)]) == 1
+    assert bundle.epub.read_bytes() == published

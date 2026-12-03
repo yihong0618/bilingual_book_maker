@@ -43,7 +43,6 @@ def _rebuilder(source, language="zh-hans", single=False):
 def _loader():
     """A loader with only what the insertion paths touch."""
     loader = EPUBBookLoader.__new__(EPUBBookLoader)
-    loader.translate_model = type("M", (), {"TRANSLATION_ERROR_MARKER": None})()
     loader.exclude_translate_tags = "sup,code"
     loader.helper = _helper()
     return loader

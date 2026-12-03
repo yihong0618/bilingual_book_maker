@@ -73,10 +73,6 @@ def test_deepl_free_translate_epub(test_book_dir, tmpdir):
     assert os.path.getsize(os.path.join(tmpdir, "Liber_Esther_bilingual.epub")) != 0
 
 
-def test_google_translate_epub_cli():
-    pass
-
-
 def test_google_translate_txt(test_book_dir, tmpdir):
     """Test google translate txt"""
     shutil.copyfile(

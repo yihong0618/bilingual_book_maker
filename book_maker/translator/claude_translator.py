@@ -1,7 +1,9 @@
 import re
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlparse
 
+import httpx
 from rich import print
 from anthropic import (
     Anthropic,
@@ -10,18 +12,67 @@ from anthropic import (
     UnprocessableEntityError,
 )
 
-from .base_translator import BUILTIN_PROMPT, Base, resolve_prompt
-from .reasoning import ANTHROPIC_NO_THINKING
+from . import reasoning
+from .base_translator import BUILTIN_PROMPT, HANDOFF_DECLINED, Base, BatchMismatch
+from .capabilities import REASONING_ALLOWANCE_TOKENS
+from .claude_batch import usable_reply
+from ..request_retry import RequestRefused, request_attempts
 from ..config import config
 from ..session_context import (
     SEED_MAX_TOKENS,
     SessionHistory,
     compact_budget_for,
+    estimate_tokens,
     handoff_prompt,
+    before_translation_request,
     seed_cap,
 )
-from ..redaction import remember
-from ..structured import RungRejected
+from ..redaction import public_address, redact, remember
+
+REPLY_TOKEN_CEILING = 8192
+# Slow gateways may produce only four output tokens per second, including thinking.
+SECONDS_PER_REPLY_TOKEN = 0.25
+TRANSPORT_TIMEOUT_SECONDS = 20
+CAP_REJECTED = "The endpoint rejected a reply cap of {cap}; using {accepted} instead for {model} for this run."
+INITIAL_REPLY_FLOOR = 4096
+BATCH_REPLY_TOKENS = (
+    INITIAL_REPLY_FLOOR  # Part of the durable Message Batch request key.
+)
+CUT_REPLY = "the reply was cut at {cap} tokens, after {output} output tokens"
+WRONG_WIRE = (
+    "{address} does not answer the anthropic shape at /v1/messages ({reason}). "
+    "If it is an OpenAI-compatible endpoint, pass --api_format openai."
+)
+CUT_GROWING = "{detail}; asking again with a reply cap of {cap}."
+EXPLICIT_CUT = CUT_REPLY + " (cap from --extra_body)"
+REFUSED_REPLY = (
+    "The model declined this text (stop reason: refusal), so the run stops here. "
+    "Run again to try it once more, or continue with another model."
+)
+
+
+def reply_timeout(cap):
+    return httpx.Timeout(
+        TRANSPORT_TIMEOUT_SECONDS,
+        read=max(TRANSPORT_TIMEOUT_SECONDS, cap * SECONDS_PER_REPLY_TOKEN),
+    )
+
+
+def thinking_budget(extra_body):
+    thinking = (extra_body or {}).get("thinking")
+    budget = thinking.get("budget_tokens") if isinstance(thinking, dict) else None
+    return budget if type(budget) is int and budget > 0 else 0
+
+
+def batch_budget(extra_body):
+    return BATCH_REPLY_TOKENS + thinking_budget(extra_body)
+
+
+def reply_budget(source, extra_body=None):
+    estimated = 2 * estimate_tokens(source) + REASONING_ALLOWANCE_TOKENS
+    translation_room = max(INITIAL_REPLY_FLOOR, min(REPLY_TOKEN_CEILING, estimated))
+    return translation_room + thinking_budget(extra_body)
+
 
 # The window this route falls back to when the CLI hands it a limit of 0.
 # Borrowed from the openai route deliberately: how many pairs are worth
@@ -30,35 +81,6 @@ from ..structured import RungRejected
 DEFAULT_CONTEXT_PARAGRAPH_LIMIT = config["translator"]["chatgptapi"][
     "context_paragraph_limit"
 ]
-
-# What an endpoint says when the history itself is what it refused. Matched on
-# the text as well as the status, because the gateways that serve this shape do
-# not all raise the SDK's own error types.
-_TOO_LONG = re.compile(
-    r"prompt is too long|context[ _-]?length|context window|"
-    r"too many tokens|maximum context|request too large",
-    re.IGNORECASE,
-)
-
-
-def _history_too_long(reason) -> bool:
-    """Whether a failed compact is plausibly this window's size, not the weather.
-
-    That distinction is what decides whether the failure is worth retrying. A
-    rate limit, a dropped connection or a 5xx clears on its own, and throwing
-    away a book's accumulated context over one is precisely what the retry
-    exists to prevent. A history that does not fit clears never, and it takes
-    the whole run with it: the retry only happens on the next paragraph, and
-    that paragraph's request carries this same history plus the paragraph, so
-    it is refused first and the retry is never reached. Anything else the
-    endpoint refuses outright is read the same way, because the next request
-    is this one with more in it.
-    """
-    status = getattr(reason, "status_code", None)
-    if isinstance(status, int) and not isinstance(status, bool):
-        # 408 and 429 are the two 4xx that mean "later", not "no".
-        return 400 <= status < 500 and status not in (408, 429)
-    return bool(_TOO_LONG.search(str(reason)))
 
 
 def _sdk_base_url(api_base):
@@ -153,6 +175,24 @@ def _strip_outer_fence(text, source=None):
     return body if body else text
 
 
+def _empty_handoff_reason(message, cap):
+    """Why a handoff reply carried no text, as the failure line says it.
+
+    A reply cut at `max_tokens` before its first text block spent the cap on
+    something else first (thinking, on the models that think by default),
+    and the line says so with the numbers; any other empty reply keeps the
+    general words.
+    """
+    if getattr(message, "stop_reason", None) != "max_tokens":
+        return "the endpoint returned an empty reply"
+    usage = getattr(message, "usage", None)
+    output = getattr(usage, "output_tokens", None) if usage is not None else None
+    return (
+        f"the reply was cut at max_tokens ({cap}) before any text, after "
+        f"{'?' if output is None else output} output tokens"
+    )
+
+
 def _reply_text(message):
     """`_text_blocks`, but a reply with no text at all is an error, not ""."""
     text = _text_blocks(message)
@@ -211,14 +251,19 @@ class Claude(Base):
         base_url = _sdk_base_url(api_base)
         self.api_url = base_url or "https://api.anthropic.com"
         # One key, not the whole comma-separated list; rotate_key advances it.
-        self.client = Anthropic(base_url=base_url, api_key=next(self.keys), timeout=20)
+        self.client = Anthropic(
+            base_url=base_url,
+            api_key=next(self.keys),
+            timeout=TRANSPORT_TIMEOUT_SECONDS,
+            max_retries=0,
+        )
         self.model = "claude-haiku-4-5-20251001"  # default it for now
         self.language = language
         # `_uses_stock_prompt` is construction-time intent, because
-        # prompt_template itself is temporarily swapped for the joined prompt
-        # on the batch path — a stock-prompt batch must still unwrap a fence.
+        # batch prompts have extra instructions but a stock-prompt batch must
+        # still unwrap a fence.
         self.prompt_template, self.prompt_sys_msg, self._uses_stock_prompt = (
-            resolve_prompt((prompt_template,), (prompt_sys_msg,))
+            self.translation_prompt(prompt_template, prompt_sys_msg)
         )
         self.temperature = temperature
         self.context_flag = context_flag
@@ -279,17 +324,54 @@ class Claude(Base):
         """
         return self.session is None
 
-    def request_extra_body(self, model=None):
-        """See `Base.request_extra_body`.
+    # ---- --no-thinking ----------------------------------------------------
 
-        One spelling, no negotiation: `thinking` is part of the anthropic
-        wire format itself rather than a vendor extension, so every endpoint
-        that speaks the format takes the field and there is nothing to learn
-        by being refused. `--extra_body` still wins the merge.
+    def _no_thinking_control(self, model=None):
+        """The `thinking` value `--no-thinking` sends to this model now, or {}.
+
+        `thinking` is part of the anthropic wire format, so every endpoint
+        that speaks it knows the field, but not every model takes the same
+        value: the endpoint is asked over `reasoning.ANTHROPIC_CONTROLS`.
+        Empty when the flag is off, when the ladder has run out for this
+        endpoint and model (the run was told once), and when `--extra_body`
+        sets `thinking` itself: the operator said what to send, and it is
+        sent as written and never stepped.
         """
-        if not self.no_thinking:
-            return self.extra_body or None
-        return {**ANTHROPIC_NO_THINKING, **self.extra_body}
+        if not self.no_thinking or reasoning.ANTHROPIC_NO_THINKING_FIELDS & set(
+            self.extra_body
+        ):
+            return {}
+        return reasoning.ANTHROPIC_CONTROLS.control(self.api_url, model or self.model)
+
+    def _extra_body_with(self, control):
+        """The request's `extra_body` around `control`; `--extra_body` wins."""
+        return {**control, **self.extra_body} or None
+
+    def request_extra_body(self, model=None):
+        """See `Base.request_extra_body`."""
+        return self._extra_body_with(self._no_thinking_control(model))
+
+    def _negotiating(self, send, model=None):
+        """`send(extra_body)`, sent again at once when the `thinking` is refused.
+
+        A refusal of the control is an answer, not weather: the same request
+        goes straight back with the next value, with no wait and no retry
+        line, and the patient retry never sees it (to which a 400 is final).
+        Anything else — a refused history, a token limit, another parameter,
+        a model that does not exist — propagates exactly as before, and so
+        does every error when no control was sent. `send` gets a fresh body
+        each time round; it must not build its own.
+        """
+        model = model or self.model
+        while True:
+            control = self._no_thinking_control(model)
+            try:
+                return request_attempts()(send, self._extra_body_with(control))
+            except (BadRequestError, UnprocessableEntityError) as error:
+                if not control or not reasoning.ANTHROPIC_CONTROLS.rejected(
+                    self.api_url, model, error, sent=control
+                ):
+                    raise
 
     def set_request_extras(self, extra_body=None, extra_headers=None):
         """See `Base.set_request_extras`. Headers ride on the client."""
@@ -336,13 +418,15 @@ class Claude(Base):
         official = host == "anthropic.com" or host.endswith(".anthropic.com")
         if official or status not in (404, 405):
             raise error
-        raise RuntimeError(
-            f"{self.api_url} does not answer the anthropic shape at "
-            f"/v1/messages ({error}). If it is an OpenAI-compatible endpoint, "
-            f"pass --api_format openai."
-        ) from error
+        address = public_address(self.api_url)
+        raise RequestRefused(
+            WRONG_WIRE.format(
+                address=address,
+                reason=redact(str(error).replace(self.api_url, address)),
+            )
+        ) from None
 
-    def _user_content(self, text):
+    def _user_content(self, text, template=None):
         """The user message for one unit.
 
         Deterministic for a given text, which is what lets session mode store
@@ -350,9 +434,10 @@ class Claude(Base):
         functional preambles included, since they are a function of the text
         too.
         """
+        template = self.prompt_template if template is None else template
         return self._fold_standing_instructions(
             self._functional_preamble(text)
-            + self.prompt_template.format(
+            + template.format(
                 # `{crlf}` is documented for `--prompt` and was filled on the
                 # openai and codex routes only; here the same template raised
                 # KeyError mid-book.
@@ -431,7 +516,7 @@ class Claude(Base):
             return {}
         return {"cache_control": {"type": "ephemeral"}}
 
-    def _note_usage(self, message, model=None):
+    def _note_usage(self, message, model=None, *, rate=1):
         """Add what the endpoint billed for this request to the meter.
 
         Anthropic's `input_tokens` leaves the cached part out, so the prompt
@@ -449,6 +534,7 @@ class Claude(Base):
                 getattr(usage, "output_tokens", 0),
                 read,
                 model=model or self.model,
+                rate=rate,
             )
         except Exception:
             # a readout, not a gate: a usage record shaped strangely by a
@@ -477,27 +563,50 @@ class Claude(Base):
             *self.session.messages(),
             {"role": "user", "content": prompt},
         ]
-        try:
-            r = self.client.messages.create(
-                # Layer (b) of the seed bound: this route's native cap, and
-                # unlike the openai one it is a required field, so there is no
-                # spelling to discover and nothing to fall back to. It was
-                # 4096 — an order of magnitude above what a handoff report
-                # measures — which bounded nothing the seed cares about.
-                max_tokens=SEED_MAX_TOKENS,
+        # Layer (b) of the seed bound: this route's native cap, a required
+        # field, so there is no spelling to discover and nothing to fall back
+        # to. The report's own size plus the openai route's thinking
+        # allowance, because the current Claude models think by default (the
+        # model decides per request how much) and the thinking counts against
+        # this cap: seen live 261201, Haiku 5.5 answered a 200-token cap with
+        # a thinking block only, cut at max_tokens, and on a Sonnet 5.5 run
+        # about one handoff request in four came back empty at
+        # SEED_MAX_TOKENS alone, the others with a report. The allowance
+        # is as safe to be generous with here as there: `seed_cap` truncates
+        # the seed whatever arrives, so the headroom costs some output tokens
+        # on one request per window and cannot make the seed bigger.
+        cap = SEED_MAX_TOKENS + REASONING_ALLOWANCE_TOKENS
+        r = self._negotiating(
+            lambda extra_body: self.client.messages.create(
+                max_tokens=cap,
+                timeout=reply_timeout(cap),
                 messages=messages,
-                # The same system message every other request on this route
-                # sends, `--source_lang` note included: the compact turn
-                # used the raw attribute and so ran under different standing
-                # instructions than the window it was condensing.
+                # The same system message every other request on this
+                # route sends, `--source_lang` note included: the compact
+                # turn used the raw attribute and so ran under different
+                # standing instructions than the window it was condensing.
                 system=self.standing_instructions(),
                 temperature=self.temperature,
                 model=self.model,
-                extra_body=self.request_extra_body(),
+                extra_body=extra_body,
                 **self._cache_kwargs(),
             )
-            self._note_usage(r)
+        )
+        self._note_usage(r)
+        if getattr(r, "stop_reason", None) == "refusal":
+            self._compact_failed(HANDOFF_DECLINED, budget)
+            return
+        try:
             report_text = _text_blocks(r)
+            if report_text and getattr(r, "stop_reason", None) == "max_tokens":
+                self._compact_failed(
+                    CUT_REPLY.format(
+                        cap=cap,
+                        output=getattr(getattr(r, "usage", None), "output_tokens", "?"),
+                    ),
+                    budget,
+                )
+                return
         except Exception as e:
             self._compact_failed(e, budget)
             return
@@ -509,7 +618,7 @@ class Claude(Base):
             # accumulated context and buying nothing for it. Emptiness is the
             # only thing refused here (owner ruling 260913); a reply that is
             # merely poor is seeded, bounded by the cap.
-            self._compact_failed("the endpoint returned an empty reply", budget)
+            self._compact_failed(_empty_handoff_reason(r, cap), budget)
             return
         self._compact_failures = 0
 
@@ -530,17 +639,6 @@ class Claude(Base):
                 )
         self.session.reset(seed=report.seed_text(seed_cap(budget)))
 
-    def _compact_failed(self, reason, budget, force_give_up=False):
-        """The shared failure path, plus the one refusal only this route sees.
-
-        An endpoint saying the history itself is what it refused cannot be
-        retried at all: the retry is deferred to a paragraph whose request
-        carries that same history and is refused before it.
-        """
-        super()._compact_failed(
-            reason, budget, force_give_up=force_give_up or _history_too_long(reason)
-        )
-
     def _chat_completion(self, prompt, model=None):
         """One question, one answer — the channel plan classification needs.
 
@@ -554,20 +652,17 @@ class Claude(Base):
         Deliberately outside the translation flow: no context pairs, no
         prompt template, no saved history.
         """
+        model = model or self.model
         try:
-            r = self.client.messages.create(
-                max_tokens=4096,
-                model=model or self.model,
-                messages=[{"role": "user", "content": prompt}],
-                extra_body=self.request_extra_body(),
+            return self._complete_text(
+                prompt,
+                dict(model=model, messages=[{"role": "user", "content": prompt}]),
             )
         except (BadRequestError, UnprocessableEntityError) as e:
             self.warn_if_extras_refused(e)
-            raise RungRejected(e) from e
+            raise
         except APIStatusError as e:
             self._explain_wrong_shape(e)
-        self._note_usage(r, model)
-        return _reply_text(r)
 
     def attach_batch_queue(self, queue):
         """Send translation requests through `queue` (`--batch-api`).
@@ -584,31 +679,110 @@ class Claude(Base):
 
     def run_batch(self):
         """Submit what the collection pass recorded and wait for it."""
-        self.batch_queue.run(self.batch_client, note_usage=self._note_usage)
+        self.batch_queue.run(
+            self.batch_client, note_usage=partial(self._note_usage, rate=0.5)
+        )
 
-    def _create(self, **params):
-        """`messages.create`, or the batch's stored reply for the same request.
+    def _complete_text(self, source, params, *, grouped=False, queue=None):
+        """Keep the budget and any retry on this request, never on the translator."""
+        model = params["model"]
+        explicit_cap = (self.extra_body or {}).get("max_tokens")
+        override_cap = type(explicit_cap) is int and explicit_cap > 0
+        ceilings = self.__dict__.setdefault("_reply_ceilings", {})
+        derived = reply_budget(source, self.extra_body)
+        ceiling = ceilings.get(
+            model, REPLY_TOKEN_CEILING + thinking_budget(self.extra_body)
+        )
+        cap = explicit_cap if override_cap else min(ceiling, derived)
+        fallback_cap = (
+            INITIAL_REPLY_FLOOR
+            if not override_cap
+            and thinking_budget(self.extra_body) < INITIAL_REPLY_FLOOR < cap
+            else None
+        )
 
-        Returns `(message, replayed)`. A replayed reply was metered when the
-        batch was read, so the caller does not count it again. In the
-        collection pass a request with no stored reply raises
-        `BatchPending` from here, before anything is sent.
-        """
-        if self.batch_queue is not None:
-            stored = self.batch_queue.request(params)
-            if stored is not None:
-                return stored, True
-        return self.client.messages.create(**params), False
+        def send(extra_body):
+            if queue is not None:
+                stored = queue.request(
+                    dict(
+                        params,
+                        max_tokens=batch_budget(extra_body),
+                        extra_body=extra_body,
+                    )
+                )
+                if stored is not None:
+                    return stored, True
+            extras = dict(extra_body or {})
+            if override_cap:
+                extras.pop("max_tokens", None)
+            live = dict(
+                params,
+                max_tokens=cap,
+                timeout=reply_timeout(cap),
+                extra_body=extras or None,
+            )
+            return self.client.messages.create(**live), False
 
-    def translate(self, text):
+        for attempt in request_attempts():
+            while True:
+                try:
+                    reply, replayed = self._negotiating(send, model)
+                except APIStatusError as error:
+                    if error.status_code != 400 or fallback_cap is None:
+                        raise
+                    ceiling = min(ceiling, fallback_cap)
+                    ceilings[model] = ceiling
+                    print(
+                        CAP_REJECTED.format(
+                            cap=cap, accepted=ceiling, model=redact(model)
+                        )
+                    )
+                    cap = ceiling
+                    fallback_cap = None
+                    continue
+                fallback_cap = None
+                if not replayed:
+                    self._note_usage(reply, model)
+                reason = getattr(reply, "stop_reason", "end_turn")
+                text = _text_blocks(reply)
+                if usable_reply(reason, text):
+                    return text
+                if reason == "refusal":
+                    raise RequestRefused(REFUSED_REPLY)
+                if reason != "max_tokens":
+                    if grouped:
+                        raise BatchMismatch()
+                    with attempt:
+                        _reply_text(reply)
+                    break
+                output = getattr(getattr(reply, "usage", None), "output_tokens", "?")
+                detail = (EXPLICIT_CUT if override_cap else CUT_REPLY).format(
+                    cap=cap, output=output
+                )
+                if grouped:
+                    raise BatchMismatch(detail)
+                queue = None
+                if override_cap or cap >= ceiling:
+                    with attempt:
+                        raise ValueError(detail)
+                    break
+                fallback_cap = cap
+                cap = min(2 * cap, ceiling)
+                print(CUT_GROWING.format(detail=detail, cap=cap))
+
+    def translate(self, text, *, batch=None):
+        before_translation_request()
         self.rotate_key()
 
-        # Create messages with context
-        messages = self.create_messages(text, self.create_context_messages())
+        if batch is None:
+            messages = self.create_messages(text, self.create_context_messages())
+            system = self.standing_instructions()
+        else:
+            messages = batch.messages(self.session)
+            system = batch.system
         params = dict(
-            max_tokens=4096,
             messages=messages,
-            system=self.standing_instructions(),
+            system=system,
             temperature=self.temperature,
             model=self.model,
             extra_body=self.request_extra_body(),
@@ -621,15 +795,21 @@ class Claude(Base):
         # store already holds. A grouped request's source is the joined
         # segments, which split back into exactly the segments sent.
         if self.batch_queue is not None and self.batch_queue.stand_in:
-            self.batch_queue.collect(params)
+            self.batch_queue.collect(
+                dict(params, max_tokens=batch_budget(params["extra_body"]))
+            )
             return text
 
+        # `--no-thinking` is negotiated here, request by request, live or
+        # replayed: a body rebuilt with the next `thinking` value is a new
+        # request to the batch store too, so it goes live unless the store
+        # holds an answer for exactly that body.
         try:
-            r, replayed = self._create(**params)
+            t_text = self._complete_text(
+                text, params, grouped=batch is not None, queue=self.batch_queue
+            )
         except APIStatusError as e:
             self._explain_wrong_shape(e)
-        if not replayed:
-            self._note_usage(r)
         # Blocks first, fences second: the strip has to see the final joined
         # text, or a reply split across two text blocks ("```" + "译文```")
         # keeps its wrapper. Everything downstream — the batch splitter, the
@@ -637,11 +817,10 @@ class Claude(Base):
         # Stock prompt only (`_strip_outer_fence` has the history): a custom
         # `--prompt` owns its reply format — one asking for fenced Markdown
         # must receive it.
-        t_text = _reply_text(r)
         if self._uses_stock_prompt:
             t_text = _strip_outer_fence(t_text, source=text)
 
-        if self.context_flag:
+        if batch is None and self.context_flag:
             self.save_context(text, t_text)
 
         return t_text
@@ -662,9 +841,5 @@ class Claude(Base):
         The loader's ladder owns the repair.
         """
         return self._do_batch_translate(
-            text_list,
-            self.prompt_template,
-            self._system_message(),
-            self.DEFAULT_PROMPT,
-            self.translate,
+            text_list, self.DEFAULT_PROMPT, self._user_content, self.translate
         )

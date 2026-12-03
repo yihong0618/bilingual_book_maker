@@ -1,7 +1,12 @@
 import requests
 
 from book_maker.utils import TO_LANGUAGE_CODE
+from ..request_retry import patient_retry, raise_if_refused
 from .base_translator import Base, NO_PROMPT_SECTIONS
+
+# (connect, read), in seconds. `requests` waits for ever by default, and a
+# connection that stops answering must end its attempt so the next can start.
+TIMEOUT = (10, 30)
 
 # Google's endpoint spells a handful of targets its own way, and knows no
 # regional variant of the big languages at all. The shared table in
@@ -53,6 +58,10 @@ class Google(Base):
     # Handed text and nothing else: --prompt has no slot here.
     PROMPT_SECTION_SLOTS = NO_PROMPT_SECTIONS
 
+    # `translate` waits out its own failures (`request_retry`), so no loader
+    # wraps it in a second wait.
+    owns_request_retries = True
+
     def __init__(self, key, language, **kwargs) -> None:
         super().__init__(key, language)
 
@@ -71,22 +80,24 @@ class Google(Base):
     def rotate_key(self):
         pass
 
+    @patient_retry()
     def translate(self, text):
-        return self._retry_translate(text)
+        """Google's translation of `text`; the shared policy owns every retry.
 
-    def _retry_translate(self, text, timeout=3):
-        attempt = 0
-        while attempt <= timeout:
-            attempt += 1
-            r = self.session.post(
-                self.api_url,
-                headers=self.headers,
-                data=f"q={requests.utils.quote(text)}",
-                timeout=3,
-            )
-            if r.ok:
-                t_text = "".join(
-                    [sentence.get("trans", "") for sentence in r.json()["sentences"]],
-                )
-                return t_text
-        return text
+        It used to try four times without a pause and then return the
+        source text, so a failed run looked like a finished book.
+        """
+        r = self.session.post(
+            self.api_url,
+            headers=self.headers,
+            data=f"q={requests.utils.quote(text)}",
+            timeout=TIMEOUT,
+        )
+        raise_if_refused("Google", r.status_code, r.text)
+        r.raise_for_status()
+        t_text = "".join(
+            sentence.get("trans", "") for sentence in r.json().get("sentences") or []
+        )
+        if not t_text:
+            raise ValueError(f"Google's reply carries no translation: {r.text[:200]}")
+        return t_text

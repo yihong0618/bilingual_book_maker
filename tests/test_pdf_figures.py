@@ -33,6 +33,7 @@ from pipeline_helpers import (  # noqa: E402
     write_pdf,
 )
 
+from book_maker.pipeline import cli as harness
 from book_maker.pipeline import docling_parser, pdf_figures, pdf_formula  # noqa: E402
 from book_maker.pipeline.bundle import Bundle  # noqa: E402
 from book_maker.pipeline.errors import PipelineError  # noqa: E402
@@ -59,20 +60,10 @@ from book_maker.pipeline.pdf_figures import (  # noqa: E402
 )
 from book_maker.pipeline.pdf_settings import ExtractionSettings  # noqa: E402
 
-HARNESS = Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py"
 OPTIONS = ["--api_format", "faketest", "--language", "zh-hans"]
 
 A4 = (595.28, 841.89)
 LETTER = (612.0, 792.0)
-
-
-def load_harness():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("pdf_to_book", HARNESS)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _render_or_skip():
@@ -176,7 +167,6 @@ def test_a_policy_that_does_not_parse_names_the_three_kinds(text):
 
 @pytest.mark.parametrize("value", ["bogus:1", "dpi:0", "page-width:-5"])
 def test_the_harness_refuses_a_bad_policy_at_parse_time(value, capsys):
-    harness = load_harness()
     with pytest.raises(SystemExit) as stopped:
         harness.build_parser().parse_args(
             ["extract", "x.pdf", "--output", "b", "--figure-policy", value]
@@ -186,7 +176,7 @@ def test_the_harness_refuses_a_bad_policy_at_parse_time(value, capsys):
 
 
 def test_the_harness_default_is_the_one_constant():
-    parser = load_harness().build_parser()
+    parser = harness.build_parser()
     for command in (["extract", "x.pdf"], ["run", "x.pdf"]):
         options = parser.parse_args(command + ["--output", "b"])
         assert options.figure_policy is FIGURE_POLICY_DEFAULT
@@ -813,7 +803,6 @@ def test_a_real_conversion_names_its_figures_whatever_the_policy(
         figure_scale=1.2,
         figure_shown=2,
     )
-    harness = load_harness()
     widths = {}
     sources = {}
     for policy in ("dpi:150", "dpi:300"):
@@ -855,7 +844,6 @@ def test_the_harness_export_redraws_only_when_asked(
     bundle, pdf = extracted(tmp_path, pandoc)
     pdf_figures.render_figures(bundle, pdf, FigurePolicy("dpi", 72))
     translate_bundle(bundle, list(OPTIONS), pandoc=pandoc)
-    harness = load_harness()
     figure = bundle.assets / "figures" / "p0002-01.png"
     drawn = figure.read_bytes()
 
@@ -869,6 +857,49 @@ def test_the_harness_export_redraws_only_when_asked(
     assert FIGURES_REDRAWN.format(policy="144 DPI", old="72 DPI") in out
     assert figure.read_bytes() != drawn
     media, _body = _epub_images(bundle.epub)
+    assert figure.read_bytes() in media.values()
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_plain_export_recovers_a_redraw_after_validation_stops(
+    tmp_path, pandoc, device, monkeypatch, interrupt
+):
+    from book_maker.pipeline import epub_export
+    from book_maker.pipeline.translate import translate_bundle
+
+    register_fake_format(monkeypatch)
+    bundle, pdf = extracted(tmp_path, pandoc)
+    pdf_figures.render_figures(bundle, pdf, FigurePolicy("dpi", 72))
+    translate_bundle(bundle, list(OPTIONS), pandoc=pandoc)
+    command = ["export", str(bundle.root)]
+    assert harness.main(command) == 0
+    manifest = bundle.manifest_path.read_bytes()
+    original = bundle.epub.read_bytes()
+    figure = bundle.assets / "figures" / "p0002-01.png"
+    before = figure.read_bytes()
+
+    with monkeypatch.context() as patch:
+
+        def stop(*args, **kwargs):
+            if interrupt:
+                raise KeyboardInterrupt
+            raise PipelineError("invalid writer output", stage="export")
+
+        patch.setattr(epub_export, "validate_epub", stop)
+        assert harness.main(command + ["--figure-policy", "dpi:144"]) == (
+            130 if interrupt else 1
+        )
+    assert figure.read_bytes() != before
+    assert bundle.manifest_path.read_bytes() == manifest
+    assert bundle.epub.read_bytes() == original
+
+    # A finished drawing needs neither the original PDF nor another draw.
+    pdf.unlink()
+    assert harness.main(command) == 0
+    block = bundle.read_manifest()["figures"]
+    assert block["policy"] == FigurePolicy("dpi", 144).to_manifest()
+    assert block["files"][figure.stem]["sha256"] == pdf_figures.sha256_file(figure)
+    media, _ = _epub_images(bundle.epub)
     assert figure.read_bytes() in media.values()
 
 
@@ -941,7 +972,7 @@ def test_the_image_dpi_never_reaches_the_inner_run_or_the_identity():
 
 
 def test_the_harness_takes_the_image_dpi_as_a_dpi_policy():
-    parser = load_harness().build_parser()
+    parser = harness.build_parser()
     for command in (["extract", "x.pdf", "--output", "b"], ["export", "b"]):
         options = parser.parse_args(command + ["--pdf-image-dpi", "300"])
         assert options.figure_policy == FigurePolicy("dpi", 300)

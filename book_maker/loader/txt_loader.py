@@ -1,9 +1,21 @@
 import sys
 from pathlib import Path
 
+from book_maker.session_context import after_checkpoint
+from book_maker.files import sha256_bytes
 from book_maker.utils import prompt_config_to_kwargs
 
 from .base_loader import BaseBookLoader
+from book_maker.redaction import redact
+from book_maker.request_retry import refused_by_provider
+
+from .plain_progress import (
+    progress_path,
+    read_progress,
+    resume_available,
+    settings,
+    write_progress,
+)
 
 
 class TXTBookLoader(BaseBookLoader):
@@ -26,6 +38,8 @@ class TXTBookLoader(BaseBookLoader):
         parallel_workers=1,
     ) -> None:
         self.txt_name = txt_name
+        self._prompt_config = prompt_config
+        self.language = language
         self.translate_model = model(
             key,
             language,
@@ -44,25 +58,44 @@ class TXTBookLoader(BaseBookLoader):
         self.parallel_workers = max(1, parallel_workers)
 
         try:
-            with open(f"{txt_name}", encoding="utf-8") as f:
-                self.origin_book = f.read().splitlines()
+            raw = Path(txt_name).read_bytes()
+            self._source_sha256 = sha256_bytes(raw)
+            self.origin_book = raw.decode("utf-8").splitlines()
 
         except Exception as e:
             raise Exception("can not load file") from e
 
         self.resume = resume
-        self.bin_path = f"{Path(txt_name).parent}/.{Path(txt_name).stem}.temp.bin"
-        if self.resume:
-            self.load_state()
+        self.bin_path = progress_path(txt_name)
 
     @staticmethod
     def _is_special_text(text):
-        return text.isdigit() or text.isspace() or len(text) == 0
+        return not text.strip() or text.strip().isdigit()
 
     def _make_new_book(self, book):
         pass
 
     def make_bilingual_book(self):
+        self._binding = settings(
+            self._source_sha256,
+            self.language,
+            self._resolved_prompt(),
+            line_groups=True,
+            batch_size=self.batch_size,
+            sample_lines=self.test_num if self.is_test else None,
+        )
+        if self.resume and resume_available(self.bin_path, self.txt_name):
+            with read_progress(self.bin_path) as state:
+                saved = state["paragraph_batches"]
+                if (
+                    state["text_settings"] != self._binding
+                    or not isinstance(saved, list)
+                    or len(saved)
+                    > sum(not special for special, _ in self._source_groups())
+                    or not all(isinstance(item, str) for item in saved)
+                ):
+                    raise ValueError
+                self.p_to_save = saved
         try:
             self.bilingual_result = self._render_bilingual_result(
                 translate_missing=True
@@ -80,48 +113,41 @@ class TXTBookLoader(BaseBookLoader):
             print("you can resume it next time")
             self._save_progress()
             self._save_temp_book()
-            sys.exit(0)
+            sys.exit(130)
         except Exception as e:
-            print(e)
-            print("you can resume it next time")
+            if not refused_by_provider(e):
+                print(redact(e))
+                print("you can resume it next time")
             self._save_progress()
             self._save_temp_book()
             raise
 
+    def _source_groups(self):
+        lines = self.origin_book[: self.test_num] if self.is_test else self.origin_book
+        for start in range(0, len(lines), self.batch_size):
+            group = lines[start : start + self.batch_size]
+            yield all(self._is_special_text(line) for line in group), "\n".join(group)
+
     def _render_bilingual_result(self, translate_missing):
         result = []
         batch_index = 0
-        translated_count = 0
-        cursor = 0
-
-        while cursor < len(self.origin_book):
-            remaining = self.test_num - translated_count if self.is_test else None
-            if self.is_test and remaining <= 0:
-                break
-
-            batch_len = (
-                min(self.batch_size, remaining) if remaining else self.batch_size
-            )
-            batch_lines = self.origin_book[cursor : cursor + batch_len]
-            cursor += batch_len
-
-            # fix the format thanks https://github.com/tudoujunha
-            batch_text = "\n".join(batch_lines)
-            if self._is_special_text(batch_text):
-                translated_count += len(batch_lines)
+        for special, batch_text in self._source_groups():
+            if special:
+                result.append(batch_text)
                 continue
-
             if batch_index < len(self.p_to_save):
                 translated_text = self.p_to_save[batch_index]
             elif translate_missing:
                 try:
                     translated_text = self.translate_model.translate(batch_text)
-                except KeyboardInterrupt:
-                    raise
                 except Exception as e:
-                    print(e)
+                    if refused_by_provider(e):
+                        raise
+                    print(redact(e))
                     raise Exception("Something is wrong when translate") from e
                 self.p_to_save.append(translated_text)
+                self._save_progress()
+                after_checkpoint()
             else:
                 translated_text = None
 
@@ -130,7 +156,6 @@ class TXTBookLoader(BaseBookLoader):
             if translated_text is not None:
                 result.append(translated_text)
 
-            translated_count += len(batch_lines)
             batch_index += 1
 
         return result
@@ -143,4 +168,10 @@ class TXTBookLoader(BaseBookLoader):
         self.save_file(
             f"{Path(self.txt_name).parent}/{Path(self.txt_name).stem}_bilingual_temp.txt",
             self.bilingual_temp_result,
+        )
+
+    def _save_progress(self):
+        write_progress(
+            self.bin_path,
+            {"text_settings": self._binding, "paragraph_batches": self.p_to_save},
         )

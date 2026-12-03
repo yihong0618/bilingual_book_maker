@@ -14,6 +14,7 @@ a person edits before translating.
 import re
 import shlex
 import shutil
+import string
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -21,7 +22,11 @@ from .bundle import contained_path, sha256_file, sha256_text
 from .datalab_markdown import is_datalab, normalize
 from .errors import PipelineError
 from .messages import (
+    HTML_RESOURCE_KIND,
     DATALAB_FIGURE_DESCRIPTIONS,
+    EXTRACTION_REPETITION,
+    OUTSIDE_ASSET,
+    PRESERVED_WITHOUT_TRANSLATION,
     SOURCE_BASELINE_UNKNOWN,
     SOURCE_EDITED,
     SOURCE_REASON_IMPORT,
@@ -29,8 +34,9 @@ from .messages import (
     STAGE_COMPLETE,
     TITLE_HEADING_ADDED,
 )
-from .pdf_common import PAGE_MARKER, heading_for_top
-from .preflight import inspect, parse_markdown
+from .pdf_common import PAGE_MARKER, heading_for_top, pdf_heading_title
+from .pdf_furniture import repetition_summary
+from .preflight import inspect, meta_text, parse_markdown, place_problems
 
 STAGE = "import"
 
@@ -106,7 +112,7 @@ def import_markdown(
     bundle.set_stage(stage, "running")
 
     try:
-        working, notes = _normalized(raw, origin or source_file)
+        working, notes = _normalized(raw, origin or source_file, bundle)
         for line in notes:
             print(line)
         rewritten, copied = _relocate_assets(working, source_file.parent, bundle)
@@ -117,7 +123,15 @@ def import_markdown(
         # the tool's own text, and a rerun may replace it.
         bundle.update_manifest(source={"working_sha256": sha256_text(rewritten)})
         report = inspect(rewritten, root=bundle.root, pandoc=pandoc)
+        if any(problem.kind == HTML_RESOURCE_KIND for problem in report.problems):
+            place_problems(rewritten, report, root=bundle.root, pandoc=pandoc)
         report.raise_if_problems(stage)
+        cover = None
+        if report.cover_image:
+            local = _local_source(report.cover_image, source_file.parent)
+            if local and _inside(local, source_file.parent) and local.is_file():
+                asset = _copy_asset(bundle, local, source_file.parent, copied)
+                cover = {"target": report.cover_image, "asset": asset}
     except PipelineError:
         # The manifest is the only record a later stage reads; a refusal
         # that left the stage "running" would let translate start on a
@@ -125,9 +139,42 @@ def import_markdown(
         bundle.set_stage(stage, "failed")
         raise
 
-    meta = _document_metadata(pandoc, rewritten, report)
+    ast = parse_markdown(pandoc, rewritten)
+    meta = _document_metadata(ast, report)
+    normalized = bool(notes)
+    notes = notes[1:] + report.preserved_lines()
+    if kind == "pdf":
+        summary = repetition_summary(ast["blocks"], report.headings)
+        if summary:
+            print(summary)
+            notes.append(summary)
+    manifest = bundle.read_manifest()
+    previous = manifest.get("source", {}).get("limitations")
+    existing = manifest.get("limitations", [])
+    if previous is None:
+        # Older imports recorded these sentences without listing their owner.
+        previous = [
+            line
+            for line in existing
+            if line == DATALAB_FIGURE_DESCRIPTIONS
+            or line.startswith(
+                (
+                    "Possible page furniture or repeated text:",
+                    EXTRACTION_REPETITION.partition("{")[0],
+                    PRESERVED_WITHOUT_TRANSLATION.partition("{")[0],
+                    TITLE_HEADING_ADDED.partition("{")[0],
+                )
+            )
+            or (
+                line.startswith("Page ")
+                and SELECTION_HEADING_ADDED.split("{page}")[1] in line
+            )
+        ]
+    retained = [line for line in existing if line not in previous]
     bundle.update_manifest(
+        limitations=list(dict.fromkeys(retained + notes)),
         source={
+            "limitations": notes,
             "origin": str(origin or source_file),
             "kind": kind,
             "imported_from": str(source_file),
@@ -141,11 +188,10 @@ def import_markdown(
             "author": meta.get("author"),
             "assets": bundle.asset_fingerprints(),
             "assets_copied": copied,
-            "normalized": "datalab" if notes else None,
-        }
+            "cover_image": cover,
+            "normalized": "datalab" if normalized else None,
+        },
     )
-    bundle.add_limitations(notes[1:])
-    bundle.add_limitations(report.preserved_lines())
     bundle.set_stage(stage, "completed", images=len(set(report.images)))
     for line in report.preserved_lines():
         print(line)
@@ -153,7 +199,7 @@ def import_markdown(
     return report
 
 
-def _normalized(raw, origin):
+def _normalized(raw, origin, bundle):
     """`(text to import, lines to print)`: Datalab's forms rewritten.
 
     The lines are the rewrite's summary, then what the operator should read
@@ -168,7 +214,7 @@ def _normalized(raw, origin):
     lines = result.lines()
     first = PAGE_MARKER.search(text)
     first_page = int(first.group(1)) if first else None
-    headed = heading_for_top(text, first_page, Path(origin).stem)
+    headed = heading_for_top(text, first_page, pdf_heading_title(bundle, origin))
     if headed is not None:
         text, heading = headed
         lines.append(
@@ -191,6 +237,7 @@ def _relocate_assets(text, source_dir, bundle):
     bundle.assets.mkdir(parents=True, exist_ok=True)
     mapping = {}
     copied = []
+    outside = set()
 
     def relocate(match, *, require_image):
         prefix, target, suffix = match.group(1), match.group(2), match.group(3)
@@ -202,11 +249,14 @@ def _relocate_assets(text, source_dir, bundle):
         local = _local_source(path, source_dir)
         if local is None:
             return match.group(0)
-        if require_image and not _inside(local, source_dir):
-            raise PipelineError(
-                f"{path} names an image outside the Markdown file's directory; "
-                f"the bundle packages only what sits beside the book",
-                stage=STAGE,
+        if not _inside(local, source_dir):
+            if path not in outside:
+                print(OUTSIDE_ASSET.format(path=path))
+                outside.add(path)
+            # Preserve what the reader saw without leaving an active target
+            # for preflight, Pandoc or an ebook reader to resolve later.
+            return "".join(
+                "\\" + ch if ch in string.punctuation else ch for ch in match.group(0)
             )
         if not local.is_file():
             if require_image:
@@ -214,18 +264,22 @@ def _relocate_assets(text, source_dir, bundle):
                     f"{path} is referenced but not readable at {local}", stage=STAGE
                 )
             return match.group(0)
-        destination = _asset_destination(bundle, local, source_dir)
-        if not destination.exists() or sha256_file(destination) != sha256_file(local):
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(local, destination)
-            copied.append(destination.relative_to(bundle.root).as_posix())
-        relative = destination.relative_to(bundle.root).as_posix()
+        relative = _copy_asset(bundle, local, source_dir, copied)
         mapping[path] = relative
         return f"{prefix}{_join_target(relative, title)}{suffix}"
 
     text = INLINE_IMAGE.sub(lambda m: relocate(m, require_image=True), text)
     text = INLINE_LINK.sub(lambda m: relocate(m, require_image=False), text)
     return text, copied
+
+
+def _copy_asset(bundle, local, source_dir, copied):
+    destination = _asset_destination(bundle, local, source_dir)
+    if not destination.exists() or sha256_file(destination) != sha256_file(local):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(local, destination)
+        copied.append(destination.relative_to(bundle.root).as_posix())
+    return destination.relative_to(bundle.root).as_posix()
 
 
 def _split_target(target):
@@ -259,53 +313,39 @@ def _local_source(path, source_dir):
     decoded = unquote(path.split("#", 1)[0])
     if not decoded:
         return None
-    candidate = Path(decoded)
-    if candidate.is_absolute():
-        return candidate
-    return (Path(source_dir) / candidate).resolve()
+    return (Path(source_dir) / decoded).resolve()
 
 
 def _asset_destination(bundle, local, source_dir):
-    """Where a source file lands under `assets/`.
-
-    Its path relative to the Markdown file is kept when that path stays
-    inside the source directory, so `figures/ch1/plate.png` does not
-    collide with `figures/ch2/plate.png`. Anything else -- an absolute path,
-    a `../` path -- is flattened to its name, with a counter if that name
-    is taken by different bytes.
-    """
-    try:
-        relative = local.relative_to(Path(source_dir).resolve())
-    except ValueError:
-        relative = Path(local.name)
+    """Keep a contained source's directory and disambiguate different bytes."""
+    relative = local.relative_to(Path(source_dir).resolve())
     if relative.parts and relative.parts[0] == bundle.assets.name:
         # The source already keeps its images in an `assets/` directory;
         # nesting it inside the bundle's would give `assets/assets/...`.
         relative = (
             Path(*relative.parts[1:]) if len(relative.parts) > 1 else Path(local.name)
         )
-    try:
-        destination = contained_path(bundle.assets, relative, what="asset")
-    except PipelineError:
-        destination = bundle.assets / local.name
+    root = contained_path(bundle.root, bundle.assets.name, what="asset")
+    destination = contained_path(root, relative, what="asset")
     if destination.exists() and sha256_file(destination) != sha256_file(local):
         stem, suffix = destination.stem, destination.suffix
         counter = 2
         while True:
-            candidate = destination.with_name(f"{stem}-{counter}{suffix}")
+            candidate = contained_path(
+                root, destination.with_name(f"{stem}-{counter}{suffix}"), what="asset"
+            )
             if not candidate.exists() or sha256_file(candidate) == sha256_file(local):
                 return candidate
             counter += 1
     return destination
 
 
-def _document_metadata(pandoc, text, report):
+def _document_metadata(ast, report):
     """Title and author, from the document itself and nowhere else."""
-    ast = parse_markdown(pandoc, text)
     meta = ast.get("meta") or {}
     result = {}
     for key in ("title", "author"):
-        value = _meta_text(meta.get(key))
+        value = meta_text(meta.get(key))
         if value:
             result[key] = value
     if "title" not in result:
@@ -314,20 +354,3 @@ def _document_metadata(pandoc, text, report):
                 result["title"] = heading
                 break
     return result
-
-
-def _meta_text(node):
-    if node is None:
-        return None
-    kind, content = node.get("t"), node.get("c")
-    if kind == "MetaString":
-        return str(content).strip()
-    if kind in ("MetaInlines", "MetaBlocks"):
-        from .preflight import plain_text
-
-        if kind == "MetaBlocks":
-            content = [i for b in content for i in (b.get("c") or [])]
-        return plain_text(content)
-    if kind == "MetaList" and content:
-        return _meta_text(content[0])
-    return None

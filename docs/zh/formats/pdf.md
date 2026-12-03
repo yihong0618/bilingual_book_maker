@@ -22,7 +22,7 @@ PDF 可以走两条路线。除非你只想要纯文本，否则选第一条。
 
 ### 你会得到什么
 
-- PDF 旁边的 `<name>_book/`：`source.md`、`images/`、`book_bilingual.md`、一份清单，以及 `.work/`。
+- PDF 旁边的 `<name>_book/`：`source.md`、`assets/`、`book_bilingual.md`、一份清单，以及 `.work/`。
 - PDF 旁边的 `<name>_bilingual.epub`，是成书的一份副本。
 - `source.md` 中，每一页开头都有一条 `<!-- page N -->` 注释，编号与 PDF 文件中的一致（从 1 开始，与 `--pages` 的计数相同），空白页也包括在内。docling 没有给出页码的条目（很少见）放在最后，位于 `<!-- unplaced -->` 下面；运行时会说明有多少条。
 - 使用 `--pages 12-30` 时：`<name>_pages-12-30_book/` 和 `<name>_pages-12-30_bilingual.epub`，所以某一章永远不会覆盖整本书。
@@ -43,6 +43,7 @@ PDF 可以走两条路线。除非你只想要纯文本，否则选第一条。
 | `--img-model MODEL` | 根据页面图像纠正区域角色的视觉模型。只有在这里指定，或在提供方条目的 `img_model` 中指定时才开启（自带的 `openai` 条目指定了一个）；`none` 可以关掉它。绝不会退而使用翻译模型。每页约 3,000 个提示 token。 |
 | `--img-base-url URL` | 这个模型所在的地址，当它不在本次运行的端点上时使用（仅限 OpenAI 兼容接口）。 |
 | `--img-key KEY` | `--img-base-url` 所用的 key；默认在本次运行自己的端点上使用本次运行的 key。 |
+| `--no-zh-punctuation` | 目标语言为中文时：保留模型输出的标点。默认情况下，译文中紧邻中文的 ASCII 标点 `, : ; ! ? ( )` 会写成全角。没有这样处理过的已完成的书：见[手工修补译文](../features/pdf-to-epub.md#手工修补译文)。 |
 | `--quiet` | 提取期间不显示实时进度行。 |
 
 其他所有参数都原样传给 Markdown 翻译。下面这些在那里会起作用：
@@ -60,15 +61,13 @@ PDF 可以走两条路线。除非你只想要纯文本，否则选第一条。
 | `--source_lang LANGUAGE` | 明确给出源语言。会写进每一个大模型提示词；在 `qwen` 和 `customapi` 上作为一个字段发送。 |
 | `--prompt VALUE_OR_FILE` | 自定义提示词：`user` 模板（必须包含 `{text}`）、`system`、`style`。 |
 | `--temperature FLOAT` | 采样温度，用于接受这一参数的格式。 |
-| `--no-thinking` | 要求模型回答之前不做推理。在 OpenAI 形式的路线上，这个字段会自动协商；anthropic 上是 `thinking: disabled`；codex 上会被拒绝。 |
+| `--no-thinking` | 要求模型回答之前不做推理。在 OpenAI 形式的路线上，这个字段会自动协商；anthropic 上协商的是 `thinking` 的值（先 `disabled`，再 `between_tools`，最后不带）；codex 上会被拒绝。 |
 | `--extra_body JSON` | openai 和 anthropic 路线上额外的请求体字段。 |
 | `--extra_headers JSON` | openai 和 anthropic 路线上额外的 HTTP 头。 |
 | `--interval SECONDS` | 请求之间的间隔。只有 gemini 格式使用它。 |
 | `-p`, `--proxy URL` | 本次运行使用的 HTTP 代理。 |
 | `--test` | 只翻译开头的若干段。 |
 | `--test_num N` | 配合 `--test`：翻译多少段（默认 10）。 |
-| `--resume` | 从检查点继续一次中断的运行。 |
-| `--single_translate` | 只写出译文，不带原文。 |
 | `--batch_size N` | 每个请求包含的正文块数（默认 10）。 |
 | `--use_context [window\|session]` | 携带前文。推荐 `session`：PDF 会被提取成许多短小的文本块。 |
 | `--context_paragraph_limit N` | 窗口模式：重发多少对原文与译文。 |
@@ -88,7 +87,8 @@ PDF 可以走两条路线。除非你只想要纯文本，否则选第一条。
 - `--accumulated_num`、`--max-batch-units` 以及计划模式参数（`--plan-classify`、`--plan-dry-run`、`--plan-min-coverage`）：计划模式只用于 EPUB；Markdown 加载器用 `--batch_size` 分组。
 - `--classify-model`、`--classify-base-url`、`--classify-key`：这条路线上暂时没有任何东西做分类。运行时会警告该参数被忽略。
 - `--translate-tags`、`--exclude-translate-tags`、`--allow_navigable_strings`、`--only_filelist`、`--exclude_filelist`、`--block_size`、`--sentence_mode`、`--translation_style`、`--translation_color`、`--retranslate`：仅用于 EPUB 输入。
-- `--batch`、`--batch-use`：这条路线没有实现。
+- `--batch`、`--batch-use`：这条路线没有实现；在提取之前就会被拒绝。
+- `--resume`、`--single_translate`：在提取之前就会被拒绝。重跑同一条命令就会自动续跑，而这本书总是双语的。
 
 ## 纯文本路线（不加 `--to-epub`）
 
@@ -118,10 +118,13 @@ bbook_maker \
 |---|---|
 | `--batch_size N` | 每个请求包含的行数（默认 10）。 |
 | `--pdf_layout none\|top-bottom\|side-by-side\|all` | 另外按这种版式写出一个双语 PDF（需要 `reportlab`）。 |
+| `--resume` | 从检查点继续一次中断的运行。检查点属于这个 PDF、`--batch_size`、语言和提示词：为另一组设置保存的进度会被拒绝，换一个模型或 key 则可以接着翻完。 |
+| `--single_translate` | 只写出译文，不带原文。 |
 
 ### 不适用于纯文本路线的参数
 
 - `--parallel-workers`：运行保持串行。运行时会给出警告。
+- `--batch`、`--batch-use`：纯文本路线没有实现 Batch API；会被拒绝。
 - `--pdf-ocr`、`--ocr-replace-layer`、`--device`、`--ocr-lang`、`--pages`、`--no-formula-images`：仅用于 `--to-epub`。运行时会给出警告，并读取整个文件。
 - `--img-model`、`--img-base-url`、`--img-key`：图像这一步属于 `--to-epub`。运行时会给出警告。
 - `--classify-model` 及其两个配套参数：这里没有任何东西做分类。运行时会给出警告。

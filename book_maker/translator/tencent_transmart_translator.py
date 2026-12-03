@@ -2,7 +2,13 @@ import time
 import uuid
 import requests
 
+from ..request_retry import patient_retry, raise_if_refused
 from .base_translator import Base, NO_PROMPT_SECTIONS
+
+# (connect, read), in seconds, for both requests a translation makes.
+# `requests` waits for ever by default, and the analysis request had no
+# limit at all.
+TIMEOUT = (10, 30)
 
 
 class TencentTranSmart(Base):
@@ -12,6 +18,10 @@ class TencentTranSmart(Base):
 
     # Handed text and nothing else: --prompt has no slot here.
     PROMPT_SECTION_SLOTS = NO_PROMPT_SECTIONS
+
+    # `translate` waits out its own failures (`request_retry`), so no loader
+    # wraps it in a second wait.
+    owns_request_retries = True
 
     def __init__(self, key, language, **kwargs) -> None:
         super().__init__(key, language)
@@ -33,7 +43,14 @@ class TencentTranSmart(Base):
         pass
 
     def translate(self, text):
-        source_language, text_list = self.text_analysis(text)
+        """TranSmart's translation of `text`: an analysis, then the request.
+
+        The shared policy owns every retry, of either request.
+        """
+        return self._translate_analyzed(*self.text_analysis(text))
+
+    @patient_retry()
+    def _translate_analyzed(self, source_language, text_list):
         client_key = self.get_client_key()
         api_form_data = {
             "header": {
@@ -50,11 +67,23 @@ class TencentTranSmart(Base):
         }
 
         response = self.session.post(
-            self.api_url, json=api_form_data, headers=self.header, timeout=3
+            self.api_url, json=api_form_data, headers=self.header, timeout=TIMEOUT
         )
-        t_text = "".join(response.json()["auto_translation"])
+        self._check(response)
+        t_text = "".join(response.json().get("auto_translation") or [])
+        if not t_text:
+            raise ValueError(
+                f"TranSmart's reply carries no translation: {response.text[:200]}"
+            )
         return t_text
 
+    @staticmethod
+    def _check(response):
+        """Raise for a failed answer: a refusal stops, the rest is waited."""
+        raise_if_refused("TranSmart", response.status_code, response.text)
+        response.raise_for_status()
+
+    @patient_retry()
     def text_analysis(self, text):
         client_key = self.get_client_key()
         self.header.update({"Cookie": f"TSMT_CLIENT_KEY={client_key}"})
@@ -70,10 +99,14 @@ class TencentTranSmart(Base):
             "normalize": {"merge_broken_line": "false"},
         }
         r = self.session.post(
-            self.api_url, json=analysis_request_data, headers=self.header
+            self.api_url,
+            json=analysis_request_data,
+            headers=self.header,
+            timeout=TIMEOUT,
         )
-        if not r.ok:
-            return text
+        # It used to return the bare text here, which `translate` could not
+        # unpack into a language and a list.
+        self._check(r)
         response_json_data = r.json()
         text_list = [item["tgt_str"] for item in response_json_data["sentence_list"]]
         language = response_json_data["language"]

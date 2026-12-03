@@ -5,8 +5,6 @@ from book_maker.loader.helper import EPUBBookLoaderHelper
 
 
 class FakeTranslateModel:
-    TRANSLATION_ERROR_MARKER = "[Translation failed for this paragraph]"
-
     def __init__(self):
         self.received = None
 

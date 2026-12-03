@@ -32,7 +32,7 @@ from book_maker.cli import (
     resolve_plan_mode,
     run_facts,
 )
-from book_maker.translator import FORMAT_DICT
+from book_maker.translator import FORMAT_DICT, LLM_FORMATS
 
 REPO = Path(__file__).resolve().parent.parent
 BOOK = REPO / "test_books" / "animal_farm.epub"
@@ -89,15 +89,18 @@ def facts(argv, **resolved):
     """A resolved run, built exactly the way `main` builds one."""
     options = parse_args(list(argv))
     given = normalize_options(options)
-    classify_mode, plan_auto = resolve_classify_mode(options)
+    book_type = resolved.pop("book_type", "epub")
+    classify_mode, plan_auto = resolve_classify_mode(options, book_type)
     api_format = resolved.pop("api_format", "openai")
     return run_facts(
         options,
         given,
-        book_type=resolved.pop("book_type", "epub"),
+        book_type=book_type,
         api_format=api_format,
         translate_model=resolved.pop("translate_model", FORMAT_DICT[api_format]),
-        model_names=resolved.pop("model_names", ["a-model"]),
+        model_names=resolved.pop(
+            "model_names", ["a-model"] if api_format in LLM_FORMATS else []
+        ),
         classify_mode=classify_mode,
         plan_auto=plan_auto,
         **resolved,
@@ -385,6 +388,16 @@ class TestStops:
             book_type="pdf",
         )
         assert "C37" not in tripped(f)
+
+    def test_the_punctuation_opt_out_beside_to_epub_is_not_warned_about(self):
+        f = facts(
+            ["--book_name", "b.pdf", "--to-epub", "--no-zh-punctuation"],
+            book_type="pdf",
+        )
+        assert "C39" not in tripped(f)
+
+    def test_the_default_punctuation_is_never_warned_about(self):
+        assert "C39" not in tripped(facts(["--book_name", "b.md"], book_type="md"))
 
     def test_the_default_image_dpi_is_never_warned_about(self):
         f = facts(["--book_name", "b.pdf"], book_type="pdf")
@@ -870,6 +883,16 @@ WARN_FIXTURES = [
         ["--no-formula-images"],
         {},
         "only runs with --to-epub",
+    ),
+    (
+        # C39: --no-zh-punctuation keeps a Chinese translation's ASCII
+        # marks, which only the --to-epub route writes full-width (261201)
+        "C39",
+        ["--no-zh-punctuation"],
+        {},
+        "--no-zh-punctuation keeps the ASCII punctuation the model wrote next "
+        "to Chinese text, which only the --to-epub route rewrites; this run "
+        "reads it and does nothing with it.",
     ),
     (
         # C37: --pdf-image-dpi sets how sharp the PDF route draws figures,
@@ -1673,3 +1696,15 @@ def test_the_codex_preamble_warning_needs_the_codex_model_to_classify(
         **resolved,
     )
     assert ("A11" in tripped(f)) is fires
+
+
+def test_a_preview_with_the_builtin_pair_file_needs_no_custom_budget_notice(tmp_path):
+    proc = _cli(
+        "--book_name",
+        str(_book(tmp_path)),
+        "--plan-dry-run",
+        "--prompt",
+        str(REPO / "prompt_template.json"),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "assumes the stock prompt overhead" not in _flat(proc)

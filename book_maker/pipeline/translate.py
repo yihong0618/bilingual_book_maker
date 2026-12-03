@@ -26,7 +26,14 @@ import json
 import os
 import re
 import shlex
+from book_maker.provider_loader import provider_notices
+from dataclasses import dataclass
 from pathlib import Path
+
+from book_maker.loader.md_loader import MarkdownCheckpointRefused
+from book_maker.redaction import redact
+from book_maker.request_retry import refusal_message, refused_by_provider
+from book_maker.translator.claude_batch import state_path_beside
 
 from .bundle import TRANSLATE_RESULT, TRANSLATE_STATE, sha256_file, sha256_text
 from .errors import PipelineError
@@ -34,12 +41,21 @@ from .messages import (
     BILINGUAL_EDITED,
     BILINGUAL_EDITED_EXPORT,
     BILINGUAL_MARKDOWN_SAVED,
+    MESSAGE_BATCHES_PENDING,
+    ENDPOINT_CREDENTIAL_CHANGED,
+    ENDPOINT_DEFAULT,
+    ENDPOINT_VALUE_CHANGED,
     SETTINGS_CHANGED,
+    MISSING_SAVED_ASSETS,
     STAGE_COMPLETE,
+    TRANSLATION_ENDPOINT_CHANGED,
     TRANSLATION_REUSED,
+    UNSPECIFIED_MODEL,
+    FINISHED_EARLIER_PROMPT_REUSED,
+    EARLIER_PROMPT_UNFINISHED,
 )
 from .preflight import inspect
-from .reading_edition import reading_edition_loader_class
+from .reading_edition import reading_edition_loader_class, saved_credit
 
 STAGE = "translate"
 
@@ -49,16 +65,17 @@ FORMATTER_VERSION = 2
 
 # Bumped when a default the run translates under changes -- what the model
 # is asked, not how the book is laid out. `option_identity` writes down only
-# what was typed, so a changed default is invisible to it, and a bundle
-# translated under the old one would be reused as finished, or resumed into
-# a book that is half one default and half the other. One entry, written
-# unconditionally, moves every identity when this does.
+# what was typed. Mark the default so an interrupted book cannot mix two
+# versions. A verified, finished translation need not be bought again.
 #   1 (261125): the LLM routes' built-in prompt became `prompt_template.json`'s
 #               system + user pair (`book_maker.translator.base_translator.
 #               BUILTIN_PROMPT`); before it, the identities had no entry.
 #               The prompt variables' entries (`prompt_variable_identity`)
 #               came in with the same unreleased change, under this number.
-IDENTITY_VERSION = 1
+#   2 (261202): dropped “accurate” from the built-in system prompt.
+IDENTITY_VERSION = 2
+# Current version -> earlier versions whose only default difference is the built-in system text.
+COMPATIBLE_PROMPT_VERSIONS = {2: frozenset({1})}
 
 # Owned by the harness: the book is the bundle's, the resume decision is
 # made from the bundle's state, and the deliverable is bilingual.
@@ -68,11 +85,6 @@ FORBIDDEN_OPTIONS = {
     "single_translate": (
         "--single_translate",
         "the bundle's deliverable is bilingual Markdown",
-    ),
-    "batch_flag": ("--batch", "a batch-API run produces no book on this path"),
-    "batch_use_flag": (
-        "--batch-use",
-        "a batch-API run produces no book on this path",
     ),
     "retranslate": ("--retranslate", "it edits an existing translated epub"),
     "plan_dry_run": ("--plan-dry-run", "it writes a plan instead of a book"),
@@ -122,11 +134,39 @@ ROUTE_FIELDS = ("figure_policy", "pdf_image_dpi")
 # bundle translated one way resumes the other (261026).
 EXECUTION_FIELDS = ("batch_api",)
 IGNORED_FIELDS = (
-    ("book_name", "resume", "glossary_flag")
+    ("book_name", "resume", "glossary_flag", "quiet")
     + SIDECAR_FIELDS
     + ROUTE_FIELDS
     + EXECUTION_FIELDS
 )
+# Who answers, not what is asked: the wire format, the models, the address,
+# the key, a proxy, the headers (where a key may go; hashed as a secret), a
+# named provider and the endpoint it resolves to (`provider_endpoint_digest`
+# holds exactly that). They stay in the identity -- a finished bundle is not
+# repaid on another model, and an interrupted one
+# resumes when only these changed (lead 261130: a quota spent on one
+# endpoint, the rest of the book on another). Its saved batches are cut from
+# the source alone (the Markdown loader's batch size and character budget)
+# and the session window starts fresh on every resume, so nothing saved
+# depends on the endpoint. What the model is asked -- language, prompt,
+# glossary, context mode, batching, `--extra_body`, sampling and reasoning
+# flags -- still has to match.
+ENDPOINT_FIELDS = (
+    "api_format",
+    "model",
+    "model_list",
+    "api_base",
+    "key",
+    "proxy",
+    "extra_headers",
+    "provider",
+    "provider_config",
+)
+# The endpoint fields a switch shows by value. The others -- an address, a
+# key, a proxy, headers, a provider's resolved digest -- are named as changed
+# and kept in the history as a digest: an address can carry a key in its
+# query string, which `CREDENTIALED_URL` does not see (Astra review 261130).
+ENDPOINT_SHOWN = ("api_format", "model", "model_list", "provider")
 
 
 _DEFAULTS = None
@@ -140,7 +180,7 @@ def _parser_defaults():
     return _DEFAULTS
 
 
-def parse_bbm_options(bbm_options):
+def parse_bbm_options(bbm_options, *, require_key=False):
     """The trailing options as the real CLI parses them.
 
     Everything this module needs to know -- which language, which endpoint,
@@ -156,13 +196,22 @@ def parse_bbm_options(bbm_options):
     try:
         with contextlib.redirect_stderr(buffer):
             legacy = translate_legacy_argv(list(bbm_options))
-            return parse_args(legacy.argv)
+            options = parse_args(legacy.argv)
     except SystemExit:
         detail = buffer.getvalue().strip().splitlines()
         raise PipelineError(
             detail[-1] if detail else "the translation options did not parse",
             stage=STAGE,
         )
+
+    if require_key:
+        from book_maker.endpoints import resolve_run_endpoint
+
+        try:
+            resolve_run_endpoint(options).bind_run_key(options.key, legacy.env_keys)
+        except SystemExit as err:
+            raise PipelineError(str(err), stage=STAGE) from err
+    return options
 
 
 def check_options(bbm_options):
@@ -180,24 +229,12 @@ def check_options(bbm_options):
     minute of Java and OCR to be told something that was true of the command
     line they typed.
     """
-    from book_maker.cli import (
-        PARALLEL_SESSION_REFUSAL,
-        compat_stops,
-        parallel_session_conflict,
-    )
+    from book_maker.compat import compat_stops
 
     options = parse_bbm_options(bbm_options)
     for field, (flag, why) in FORBIDDEN_OPTIONS.items():
         if getattr(options, field, None):
             raise PipelineError(f"{flag} cannot be passed through: {why}", stage=STAGE)
-    if parallel_session_conflict(options):
-        raise PipelineError(PARALLEL_SESSION_REFUSAL, stage=STAGE)
-    if getattr(options, "plan_classify", None) == "agent":
-        raise PipelineError(
-            "--plan-classify agent cannot be passed through: it stops before "
-            "translating and hands off a plan",
-            stage=STAGE,
-        )
     # The compatibility table's stop rows, for the Markdown book the inner
     # run translates (packet F, after the port's Codex review: the route
     # diverts before `check_compatibility`, so a stop there came after the
@@ -285,12 +322,12 @@ def prompt_variable_identity(environ=None):
     name and a hash of its value -- the empty string hashes too -- and never
     the value: a prompt is the operator's text, not the manifest's.
 
-    The variables are the CLI's own list (`cli.PROMPT_ENV_VARS`), not a
+    The variables are the shared list (`book_maker.prompt_options.PROMPT_ENV_VARS`), not a
     second one. They are read only by the openai family and Gemini, and are
     written down whatever the route: on another route a set variable costs a
     translation the run did not need, never reuses one it should not.
     """
-    from book_maker.cli import PROMPT_ENV_VARS
+    from book_maker.prompt_options import PROMPT_ENV_VARS
 
     environ = os.environ if environ is None else environ
     return [
@@ -300,23 +337,11 @@ def prompt_variable_identity(environ=None):
     ]
 
 
-# The formats whose translator is handed `--api_base`: every LLM format
-# except the codex sidecar (it ignores an address and a key: it signs in on
-# its own), plus `customapi`, whose address is its whole configuration. The
-# fixed machine-translation engines call their own URL, so on those an
-# address is not part of what the run sends. Derived from the translator
-# table so a format added there is addressed here without a second list.
-def _addressed_formats():
-    from book_maker.translator import LLM_FORMATS
-
-    return tuple(name for name in LLM_FORMATS if name != "codex") + ("customapi",)
-
-
 def provider_endpoint_digest(options):
     """A digest of the endpoint `--provider` makes this run call.
 
     The identity is what reaches the request from the entry, resolved by the
-    CLI's own `resolve_endpoint` (typed flags outrank the entry, the entry's
+    `book_maker.endpoints.resolve_run_endpoint` (typed flags outrank the entry, the entry's
     key variable stays with the entry's address, the format's default
     address and model are filled in): the wire format, the address where
     the route uses one, the models the run will rotate in their order, and
@@ -345,23 +370,15 @@ def provider_endpoint_digest(options):
     refuse is refused in the CLI's words, as `compat_stops` does. Nothing is
     constructed and nothing authenticates: no translator, no key read.
     """
-    from book_maker.cli import FORMAT_ENV_KEYS, resolve_endpoint
+    from book_maker.endpoints import resolve_run_endpoint
 
     copy = argparse.Namespace(**vars(options))
     try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            models, api_format, provider_keys = resolve_endpoint(copy)
+        with provider_notices(isolated=True), contextlib.redirect_stdout(io.StringIO()):
+            choice = resolve_run_endpoint(copy)
     except SystemExit as err:
         raise PipelineError(str(err), stage=STAGE)
-    endpoint = {"api_format": api_format, "models": list(models)}
-    if api_format in _addressed_formats():
-        endpoint["api_base"] = copy.api_base or ""
-    # The lookup order `cli.resolve_api_key` walks, on the formats that read
-    # a key from the environment by name.
-    if api_format in FORMAT_ENV_KEYS and not copy.key:
-        endpoint["key_variables"] = list(provider_keys) + list(
-            FORMAT_ENV_KEYS[api_format]
-        )
+    endpoint = choice.identity_fields(copy.key)
     return hashlib.sha256(
         json.dumps(endpoint, sort_keys=True).encode("utf-8")
     ).hexdigest()
@@ -370,11 +387,16 @@ def provider_endpoint_digest(options):
 def translation_fingerprint(bundle, bbm_options, options=None):
     """One hash over everything that decides what the translations are."""
     options = options if options is not None else parse_bbm_options(bbm_options)
+    return _fingerprint(bundle, option_identity(options))
+
+
+def _fingerprint(bundle, identity, assets=None):
+    """`translation_fingerprint` for an identity already built (or recorded)."""
     payload = {
         "formatter": FORMATTER_VERSION,
         "source": sha256_text(bundle.source.read_text(encoding="utf-8")),
-        "assets": _translated_assets(bundle),
-        "options": option_identity(options),
+        "assets": _translated_assets(bundle) if assets is None else assets,
+        "options": identity,
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode(
@@ -383,7 +405,7 @@ def translation_fingerprint(bundle, bbm_options, options=None):
     ).hexdigest()
 
 
-def _translated_assets(bundle):
+def _translated_assets(bundle, files=None):
     """The asset fingerprints the translation identity holds.
 
     Every asset, except the figures a PDF extraction drew
@@ -399,7 +421,9 @@ def _translated_assets(bundle):
         kind = (bundle.read_manifest().get("source") or {}).get("kind")
     return {
         path: digest
-        for path, digest in bundle.asset_fingerprints().items()
+        for path, digest in (
+            bundle.asset_fingerprints() if files is None else files
+        ).items()
         if not (kind == "pdf" and is_drawn_figure(path))
     }
 
@@ -414,8 +438,14 @@ def language_tag(options):
         raise PipelineError(f"--language is not usable: {err}", stage=STAGE)
 
 
-def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
-    """Translate `source.md` into `book_bilingual.md`. Returns its path."""
+@provider_notices()
+def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=True):
+    """Translate `source.md` into `book_bilingual.md`. Returns its path.
+
+    `zh_punctuation` False keeps a Chinese translation's punctuation as the
+    model wrote it (`--no-zh-punctuation`). It shapes the written book, not
+    what the model is asked, so it is not part of the identity.
+    """
     bbm_options = check_options(bbm_options)
     options = parse_bbm_options(bbm_options)
     manifest = bundle.read_manifest()
@@ -433,6 +463,40 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
 
     _refuse_to_clobber_edits(bundle, manifest)
 
+    identity = option_identity(options)
+    assets = _translated_assets(bundle)
+    fingerprint = _fingerprint(bundle, identity, assets)
+    recorded = (manifest.get("translation") or {}).get("fingerprint")
+    finished = (stages.get(STAGE) or {}).get("status") == "completed"
+    change = None
+    if recorded and fingerprint != recorded:
+        if finished or bundle.work_file(TRANSLATE_STATE).is_file():
+            previous_assets = manifest["translation"].get("assets")
+            if previous_assets is None:
+                previous_assets = _translated_assets(
+                    bundle, (manifest.get("source") or {}).get("assets", {})
+                )
+            missing = {
+                name: previous_assets[name]
+                for name in previous_assets.keys() - assets.keys()
+            }
+            restored = assets | missing
+            restored_change = missing and _matching_change(
+                bundle, manifest["translation"], identity, restored
+            )
+            if missing and (
+                _fingerprint(bundle, identity, restored) == recorded
+                or (
+                    restored_change and (finished or not restored_change.earlier_prompt)
+                )
+            ):
+                raise PipelineError(
+                    MISSING_SAVED_ASSETS.format(files=", ".join(sorted(missing))),
+                    stage=STAGE,
+                )
+        change = _matching_change(bundle, manifest["translation"], identity)
+    resume = _resume_decision(bundle, manifest, stages, fingerprint, change)
+
     report = inspect(
         bundle.source.read_text(encoding="utf-8"),
         root=bundle.root,
@@ -444,27 +508,58 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
         print(line)
     bundle.add_limitations(report.preserved_lines())
 
-    fingerprint = translation_fingerprint(bundle, bbm_options, options)
-    if _already_translated(bundle, manifest, stages, fingerprint):
-        # Same source, same settings, the recorded output still in place:
-        # running the translation again would buy the same book twice. A
-        # rerun after a failed export, or to rebuild the EPUB, lands here.
-        print(TRANSLATION_REUSED.format(path=bundle.bilingual_markdown))
+    if (
+        finished
+        and bundle.bilingual_markdown.is_file()
+        and (fingerprint == recorded or change)
+    ):
+        # The edit guard verified the producer's output hash.
+        try:
+            completion = json.loads(bundle.work_file(TRANSLATE_RESULT).read_bytes())
+            models = completion.get("translator")
+        except (OSError, ValueError):
+            models = None
+        models = models or saved_credit(bundle.bilingual_markdown) or UNSPECIFIED_MODEL
+        message = (
+            FINISHED_EARLIER_PROMPT_REUSED
+            if change and change.earlier_prompt
+            else TRANSLATION_REUSED
+        )
+        print(message.format(models=redact(models)))
         return bundle.bilingual_markdown
-    resume = _resume_decision(bundle, manifest, fingerprint)
 
     tag = language_tag(options)
     sample = bool(options.test)
-    bundle.update_manifest(
-        translation={
-            "fingerprint": fingerprint,
-            "language_tag": tag,
-            "formatter": FORMATTER_VERSION,
-            "options": option_identity(options),
-            "sample": sample,
-        }
+    translation = {
+        "fingerprint": fingerprint,
+        "assets": assets,
+        "language_tag": tag,
+        "formatter": FORMATTER_VERSION,
+        "options": identity,
+        "sample": sample,
+    }
+    if resume and change and change.endpoint_changes:
+        print(
+            TRANSLATION_ENDPOINT_CHANGED.format(
+                changes="; ".join(change.endpoint_changes)
+            )
+        )
+    if not resume:
+        translation["endpoint_history"] = []
+        # Retire a clean finish's terminal checkpoint *before* attributing
+        # any state to the new attempt. A kill before its first request
+        # must not make the old translations look like progress on this run.
+        state = bundle.work_file(TRANSLATE_STATE)
+        state.unlink(missing_ok=True)
+        batches = state_path_beside(state)
+        if finished and batches.is_file():
+            # A deliberate redo buys fresh requests; keep the old batch receipts.
+            batches.replace(
+                batches.with_suffix(f".finished-{sha256_file(batches)}.json")
+            )
+    bundle.set_stage(
+        STAGE, "running", sections={"translation": translation}, resumed=resume
     )
-    bundle.set_stage(STAGE, "running", resumed=resume)
 
     completion = bundle.work_file(TRANSLATE_RESULT)
     completion.unlink(missing_ok=True)
@@ -482,30 +577,45 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
         bundle,
         language_tag=tag,
         heading_ids=report.top_level_heading_ids,
+        endpoint=_endpoint_record(_endpoint(identity)),
+        legacy_history=(
+            (manifest.get("translation") or {}).get("endpoint_history", [])
+            if resume
+            else []
+        ),
         pandoc=pandoc,
+        zh_punctuation=zh_punctuation,
     )
     runner = main
     if runner is None:
         from book_maker.cli import main as runner
 
     try:
-        runner(argv, markdown_loader_class=loader)
+        runner(argv, markdown_loader_class=loader, propagate_refusal=True)
+    except MarkdownCheckpointRefused as err:
+        bundle.set_stage(STAGE, "failed")
+        raise PipelineError(str(err), stage=STAGE) from err
     except SystemExit as err:
-        # Zero included: the loader's interrupt path exits zero after
-        # saving progress, and that is not a finished book.
+        # A successful exit is not proof the finished book was saved.
         if not completion.is_file():
             bundle.set_stage(STAGE, "failed", exit_code=err.code)
             raise PipelineError(
                 f"the translation run stopped before finishing (exit {err.code}); "
                 f"rerun translate to resume",
                 stage=STAGE,
+                exit_code=130 if err.code == 130 else 1,
             )
     except PipelineError:
         bundle.set_stage(STAGE, "failed")
         raise
     except Exception as err:
         bundle.set_stage(STAGE, "failed")
-        raise PipelineError(f"{type(err).__name__}: {err}", stage=STAGE) from err
+        detail = (
+            refusal_message(err)
+            if refused_by_provider(err)
+            else f"{type(err).__name__}: {redact(err)}"
+        )
+        raise PipelineError(detail, stage=STAGE) from None
 
     record = _completion_record(bundle, completion)
     bundle.update_manifest(
@@ -568,36 +678,177 @@ def _refuse_to_clobber_edits(bundle, manifest):
     raise BilingualEdited(bundle)
 
 
-def _already_translated(bundle, manifest, stages, fingerprint):
-    """Whether the bundle already holds this exact translation, finished.
-
-    Three things must agree: the stage completed, the recorded fingerprint
-    is this run's (source, options, formatter), and the bilingual file is
-    the one that run wrote (`_refuse_to_clobber_edits` has already refused
-    an edited one, so a hash match here means untouched). Deleting the
-    bilingual file is how a translation is redone on purpose.
-    """
-    if (stages.get(STAGE) or {}).get("status") != "completed":
-        return False
-    if (manifest.get("translation") or {}).get("fingerprint") != fingerprint:
-        return False
-    if not bundle.bilingual_markdown.is_file():
-        return False
-    recorded = ((manifest.get("outputs") or {}).get("bilingual_markdown") or {}).get(
-        "sha256"
-    )
-    return bool(recorded) and recorded == sha256_file(bundle.bilingual_markdown)
-
-
-def _resume_decision(bundle, manifest, fingerprint):
-    """Whether the saved batches still belong to this source and settings."""
+def _resume_decision(bundle, manifest, stages, fingerprint, change):
+    """An unfinished checkpoint may change endpoint, but never other settings."""
     state = bundle.work_file(TRANSLATE_STATE)
+    translation = manifest.get("translation") or {}
+    recorded = translation.get("fingerprint")
+    stage = stages.get(STAGE) or {}
+    finished = stage.get("status") == "completed"
+    if finished and (
+        stage.get("resumed") is False or change or recorded == fingerprint
+    ):
+        # No interrupted run's progress: if this book was reusable the
+        # caller already returned it, otherwise begin a fresh translation.
+        return False
+    if recorded == fingerprint or (
+        change and not change.earlier_prompt and not change.endpoint_changes
+    ):
+        return state.is_file()
+
+    batches = state_path_beside(state)
+    if batches.is_file() and not finished:
+        raise PipelineError(
+            MESSAGE_BATCHES_PENDING.format(path=shlex.quote(str(batches))),
+            stage=STAGE,
+        )
     if not state.is_file():
         return False
-    recorded = (manifest.get("translation") or {}).get("fingerprint")
-    if recorded != fingerprint:
+    if change and change.earlier_prompt:
+        raise PipelineError(
+            EARLIER_PROMPT_UNFINISHED.format(path=shlex.quote(str(state))), stage=STAGE
+        )
+    if finished or not change:
         raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
     return True
+
+
+@dataclass(frozen=True)
+class _TranslationChange:
+    endpoint_changes: list
+    earlier_prompt: bool
+
+
+def _matching_change(bundle, translation, identity, assets=None):
+    """Recognize only a verified change of endpoint or the earlier prompt version."""
+    options = translation.get("options")
+    if not isinstance(options, list) or not all(
+        isinstance(entry, list) and len(entry) == 2 for entry in options
+    ):
+        return None
+    settings = _without_endpoint(identity)
+    prior = _canonical(_without_endpoint(options))
+    # option_identity appends the version last; do not treat a missing or
+    # unknown version, or any other difference, as this prompt change.
+    version = dict(options).get("identity_version")
+    earlier_prompt = version in COMPATIBLE_PROMPT_VERSIONS.get(
+        IDENTITY_VERSION, ()
+    ) and prior == _canonical([*settings[:-1], ("identity_version", version)])
+    if not earlier_prompt and prior != _canonical(settings):
+        return None
+    if _fingerprint(bundle, options, assets) != translation.get("fingerprint"):
+        return None
+    endpoint = _endpoint(options)
+    changes = _endpoint_changes(endpoint, _endpoint(identity))
+    if not (changes or earlier_prompt):
+        return None
+    return _TranslationChange(
+        changes, earlier_prompt and _used_builtin_system(dict(options))
+    )
+
+
+def _used_builtin_system(options):
+    """Only exempt an older recording that proves the changed default was unused."""
+    from book_maker.endpoints import infer_api_format
+    from book_maker.prompt_options import CHATGPT_PROMPT_ENV_MAP, GEMINI_PROMPT_ENV_MAP
+    from book_maker.translator import ChatGPTAPI, Codex, FORMAT_DICT, Gemini, ROUTE_DICT
+    from book_maker.translator.base_translator import NO_PROMPT_SECTIONS
+
+    if options.get("prompt_arg"):
+        # A valid explicit prompt always supplies a user section. Even when
+        # it supplies no system section, resolve_prompt does not send stock system text.
+        return False
+    model = options.get("model_list") or options.get("model") or ""
+    route = ROUTE_DICT.get(model.lower())
+    if route is None:
+        if options.get("provider"):
+            return True  # The old entry's settings are a digest, not a route.
+        base = options.get("api_base") or ""
+        if base.startswith("secret:") and not options.get("api_format"):
+            return True
+        fmt = options.get("api_format") or infer_api_format(base, model.split(",")[0])
+        route = FORMAT_DICT.get(fmt)
+    if route is None:
+        return True
+    if getattr(route, "PROMPT_SECTION_SLOTS", None) == NO_PROMPT_SECTIONS or issubclass(
+        route, Codex
+    ):
+        return False
+    if issubclass(route, ChatGPTAPI):
+        variables = CHATGPT_PROMPT_ENV_MAP
+        if "env:OPENAI_API_SYS_MSG" in options:
+            return False
+    elif issubclass(route, Gemini):
+        variables = GEMINI_PROMPT_ENV_MAP
+    else:
+        return True
+    user = options.get("env:" + variables["user"])
+    return "env:" + variables["system"] not in options and user in (
+        None,
+        "sha256:" + sha256_text(""),
+    )
+
+
+def _canonical(value):
+    """`value` serialized as `_fingerprint` serializes the options."""
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _without_endpoint(identity):
+    return [
+        entry
+        for entry in identity
+        if entry[0] not in ENDPOINT_FIELDS and entry[0] != "quiet"
+    ]
+
+
+def _endpoint(identity):
+    return [list(entry) for entry in identity if entry[0] in ENDPOINT_FIELDS]
+
+
+def _endpoint_changes(before, after):
+    """`name: old -> new` per endpoint entry that differs, in field order.
+
+    A field the identity left out was at its parser default. Only the
+    `ENDPOINT_SHOWN` fields show their values; the others are named as
+    changed.
+    """
+    old, new = dict(before), dict(after)
+    changes = []
+    for name in ENDPOINT_FIELDS:
+        values = (old.get(name), new.get(name))
+        if _canonical(values[0]) == _canonical(values[1]):
+            continue
+        if name not in ENDPOINT_SHOWN:
+            changes.append(ENDPOINT_CREDENTIAL_CHANGED.format(name=name))
+            continue
+        before_text, after_text = (ENDPOINT_DEFAULT if v is None else v for v in values)
+        changes.append(
+            ENDPOINT_VALUE_CHANGED.format(
+                name=name, before=before_text, after=after_text
+            )
+        )
+    return changes
+
+
+def _endpoint_record(entries):
+    """The replaced endpoint as the history keeps it.
+
+    The `ENDPOINT_SHOWN` values as they are; any other value -- already a
+    `secret:` digest or not -- as a digest of itself, so the history keeps no
+    address, key or header after the options that held it are replaced.
+    """
+    return [
+        [
+            name,
+            (
+                value
+                if name in ENDPOINT_SHOWN or value is None
+                else f"sha256:{sha256_text(_canonical(value))}"
+            ),
+        ]
+        for name, value in entries
+    ]
 
 
 def _completion_record(bundle, completion):

@@ -77,6 +77,59 @@ def test_the_image_base_is_identity():
     )
 
 
+def test_private_image_addresses_do_not_escape_and_still_distinguish_bundles(
+    tmp_path, capsys
+):
+    from book_maker.pipeline.bundle import DOCLING_PROVENANCE, sha256_file
+
+    public = "https://image.example:8443/v1"
+    private = "https://user-sentinel:pass-sentinel@image.example:8443/v1?query-sentinel"
+    pdf = tmp_path / "book.pdf"
+    pdf.write_bytes(b"%PDF-1.7")
+    bundle = Bundle(tmp_path / "bundle").create()
+    bundle.update_manifest(source={"origin_sha256": sha256_file(pdf)})
+
+    def settings(base):
+        return ExtractionSettings(
+            structure="vision", structure_rev=REV, structure_base=base
+        )
+
+    translator = FakeVisionTranslator({})
+    translator.usage.summary = lambda: "1 token"
+    image = request(translator, model="vision", base=private)
+    docling_parser._write_provenance(
+        bundle,
+        pdf,
+        "cpu",
+        "auto",
+        None,
+        None,
+        settings=settings(image.base),
+        structure={"status": "complete"},
+        image=image,
+    )
+    to_epub._print_image_usage(image)
+    for text in (
+        bundle.work_file(DOCLING_PROVENANCE).read_text(),
+        bundle.manifest_path.read_text(),
+        capsys.readouterr().out,
+    ):
+        assert public in text and "sentinel" not in text
+
+    def reused(base):
+        return stages.already_prepared(bundle, pdf, "docling", None, settings(base))
+
+    assert reused(private)
+    assert not reused(private + "-other")
+    assert not reused(public)
+    # A bundle written with a plain URL before digests existed.
+    manifest = bundle.read_manifest()
+    del manifest["extraction"]["structure_base_sha256"]
+    bundle.write_manifest(manifest)
+    assert reused(public)
+    assert not reused(private)
+
+
 def test_from_manifest_reads_the_structure_back():
     luna = ExtractionSettings(structure="gpt-5.6-luna", structure_rev=REV)
     manifest = {"structure": "gpt-5.6-luna", "structure_rev": REV}
@@ -501,6 +554,7 @@ def test_the_image_usage_is_its_own_line(fake_pdf, monkeypatch, capsys):
     monkeypatch.setattr(to_epub, "find_pandoc", lambda explicit=None: "pandoc")
 
     def prepare_stage(bundle, source, **kwargs):
+        bundle.create()
         meter.note(prompt=3000, completion=40)
 
     def translate_stage(bundle, options, *, pandoc):
@@ -590,6 +644,7 @@ def test_without_the_flag_nothing_of_the_pass_is_loaded_or_probed(
     seen = {}
 
     def prepare_stage(bundle, source, **kwargs):
+        bundle.create()
         seen.update(kwargs)
 
     def translate_stage(bundle, options, *, pandoc):
@@ -641,14 +696,9 @@ def test_the_harness_hands_the_structure_request_to_the_stage(
     tmp_path, fake_pdf, monkeypatch
 ):
     pandoc = pandoc_or_skip()
-    import importlib.util
 
-    spec = importlib.util.spec_from_file_location(
-        "pdf_to_book",
-        Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py",
-    )
-    harness = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(harness)
+    from book_maker.pipeline import cli as harness
+
     seen = {}
 
     def record(bundle, path, **kwargs):
@@ -672,15 +722,10 @@ def test_the_harness_hands_the_structure_request_to_the_stage(
 def test_the_harness_resolves_no_image_model_for_datalab(fake_pdf, monkeypatch):
     """A provider entry's img_model is docling's; `run` with Datalab must
     not resolve it (and be refused for its endpoint or key)."""
-    import importlib.util
     from types import SimpleNamespace
 
-    spec = importlib.util.spec_from_file_location(
-        "pdf_to_book",
-        Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py",
-    )
-    harness = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(harness)
+    from book_maker.pipeline import cli as harness
+
     made = []
     monkeypatch.setattr(
         docling_parser,
@@ -894,3 +939,49 @@ def test_a_timed_out_or_refused_question_is_lost_not_the_run(error):
     schema = {"schema": {"properties": {"1": {"enum": ["text", "abstain"]}}}}
     with pytest.raises(decisions.AskFailed):
         structure.ask("prompt", schema, b"png")
+
+
+def test_refused_image_probe_stops_before_conversion(
+    real_pdf, device, monkeypatch, capsys
+):
+    import httpx
+    from test_translation_requests import reply
+
+    pandoc_or_skip()
+    images = []
+
+    def send(_client, request, **kwargs):
+        prompt = json.loads(request.content)["messages"][-1]["content"]
+        if isinstance(prompt, list):
+            images.append(prompt)
+            return httpx.Response(
+                402,
+                request=request,
+                json={"error": {"message": "declined offline-secret"}},
+            )
+        assert not images, "another request after the image probe was refused"
+        response = reply("ok")
+        response.request = request
+        return response
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    with pytest.raises(SystemExit) as caught:
+        cli.main(
+            [
+                "--book_name",
+                str(real_pdf),
+                "--to-epub",
+                "--pdf-parser",
+                "docling",
+                "--api_format",
+                "openai",
+                "--img-model",
+                "vision",
+                "--key",
+                "offline-secret",
+            ]
+        )
+    output = capsys.readouterr().out
+    assert caught.value.code == 1 and len(images) == 1
+    assert "declined" in output and "offline-secret" not in output
+    assert not real_pdf.with_name("paper_bilingual.epub").exists()

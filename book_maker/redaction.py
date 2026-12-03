@@ -11,12 +11,28 @@ environment, and any `--extra_headers` value. Everything else is the
 endpoint's own message and is printed unchanged.
 """
 
+from urllib.parse import urlsplit, urlunsplit
+
 _SECRETS = set()
 
 MASK = "<redacted>"
 # Below this, a "secret" is something like "1" or "on" and blanking every
 # occurrence of it would destroy the message instead of protecting anything.
 _MIN_LENGTH = 8
+
+
+def public_address(address):
+    """A display-only address: never expose URL userinfo or a query."""
+    if not address or not ("@" in address or "?" in address):
+        return address
+    # Proxy addresses may omit the scheme.
+    bare = "://" not in address and not address.startswith("//")
+    try:
+        url = urlsplit("//" + address if bare else address)
+    except ValueError:
+        return MASK
+    clean = urlunsplit(url._replace(netloc=url.netloc.rsplit("@", 1)[-1], query=""))
+    return clean.removeprefix("//") if bare else clean
 
 
 def remember(*values):
@@ -29,7 +45,9 @@ def remember(*values):
 def redact(text):
     """`text` with every registered secret replaced by `MASK`."""
     text = str(text)
-    for secret in _SECRETS:
+    # Longest first: where one registered value is part of another, the
+    # longer one is replaced whole instead of being left with its ends showing.
+    for secret in sorted(_SECRETS, key=len, reverse=True):
         if secret in text:
             text = text.replace(secret, MASK)
     return text

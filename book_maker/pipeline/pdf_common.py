@@ -12,7 +12,7 @@ import ctypes
 import re
 from pathlib import Path
 
-from .bundle import parse_pages
+from .bundle import parse_pages, sha256_file
 from .errors import PipelineError
 from .preflight import CONTROL_CHARACTER
 from .messages import (
@@ -308,6 +308,25 @@ def first_selected_page(page_range):
 
 
 TOP_HEADING = re.compile(r"^#\s+\S")
+
+
+SITE_NAME = r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}"
+SITE_SUFFIX = re.compile(rf"\s*\(\s*{SITE_NAME}(?:\s*,\s*{SITE_NAME})+\s*\)\s*$", re.I)
+
+
+def pdf_heading_title(bundle, origin):
+    origin = Path(origin)
+    stem = origin.stem
+    cleaned = SITE_SUFFIX.sub("", stem).rstrip()
+    if origin.suffix.lower() != ".pdf" or not cleaned or cleaned == stem:
+        return stem
+    if bundle.source.is_file():
+        source = bundle.read_manifest().get("source") or {}
+        if source.get("title") == stem and source.get("origin_sha256") == sha256_file(
+            origin
+        ):
+            return stem  # Keep the previous heading when rebuilding the same PDF.
+    return cleaned
 
 
 def heading_for_top(markdown_text, first_page, title):

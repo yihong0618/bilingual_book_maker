@@ -36,11 +36,13 @@ defaults:
 # amd64 only.
 #
 # Every platform builds on its own native runner (no QEMU) and pushes by
-# digest; one merge job per image then writes the multi-arch manifest and
+# digest; once each digest passes its smoke, the merge job writes the manifest and
 # the tags (docker/build-push-action's "distribute build across multiple
 # runners" pattern). Layer cache lives in the registry, one ref per image and
 # architecture, and `pdf` also reads core's, so the dependency layers the
-# two share (the Dockerfile's `core-deps` stage) hit.
+# two share (the Dockerfile's `core-deps` stage) can hit. The pdf build
+# requires the core build to succeed for those shared layers; it does not
+# wait for core's smoke or tags.
 # Pull requests build every image without pushing and without writing the
 # cache: a fork PR has no registry credentials.
 
@@ -48,7 +50,7 @@ jobs:
   build-core:
     name: Build core (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    strategy:
+    strategy: &core_platforms
       fail-fast: false
       matrix:
         include:
@@ -127,25 +129,30 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # pdf starts from core's dependency stage, so it starts once core's cache
-  # is in the registry. pdf-cuda's base is the PyTorch image, not core; it builds
-  # beside pdf.
   build-pdf:
-    name: Build ${{ matrix.target }} (${{ matrix.arch }})
     needs: build-core
+    name: Build pdf (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    strategy:
+    strategy: &pdf_platforms
       fail-fast: false
       matrix:
         include:
           - { target: pdf, arch: amd64, runner: ubuntu-latest }
           - { target: pdf, arch: arm64, runner: ubuntu-24.04-arm }
+    steps: *build_steps
+
+  build-pdf-cuda:
+    name: Build pdf-cuda (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy: &cuda_platforms
+      matrix:
+        include:
           - { target: pdf-cuda, arch: amd64, runner: ubuntu-latest }
     steps: *build_steps
 
   merge-core:
     name: Publish core
-    needs: build-core
+    needs: smoke-core
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     strategy:
@@ -206,7 +213,7 @@ jobs:
 
   merge-pdf:
     name: Publish ${{ matrix.target }}
-    needs: build-pdf
+    needs: smoke-pdf
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     strategy:
@@ -214,30 +221,33 @@ jobs:
       matrix:
         include:
           - { target: pdf, rolling: pdf, alias: "", suffix: -pdf }
+    steps: *merge_steps
+
+  merge-pdf-cuda:
+    name: Publish pdf-cuda
+    needs: smoke-pdf-cuda
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
           - { target: pdf-cuda, rolling: pdf-cuda, alias: "", suffix: -pdf-cuda }
     steps: *merge_steps
 
-  # Pulls each image just published under its `sha-…` tag and runs it on
+  # Pull the exact digest that would be tagged and run it on
   # the CPU. pdf-cuda runs here too: there is no GPU on a hosted runner, so
   # `torch.cuda.is_available()` prints False and only the import is checked.
   # pdf is also run on arm64, the image every Mac pulls.
-  smoke:
+  smoke-core:
     name: Smoke ${{ matrix.target }} (${{ matrix.arch }})
-    needs: [merge-core, merge-pdf]
+    needs: build-core
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: core, suffix: "", arch: amd64, runner: ubuntu-latest }
-          - { target: pdf, suffix: -pdf, arch: amd64, runner: ubuntu-latest }
-          - { target: pdf, suffix: -pdf, arch: arm64, runner: ubuntu-24.04-arm }
-          - { target: pdf-cuda, suffix: -pdf-cuda, arch: amd64, runner: ubuntu-latest }
-    steps:
+    strategy: *core_platforms
+    steps: &smoke_steps
       - uses: actions/checkout@v6
 
       - name: Free disk space
@@ -253,9 +263,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Pull
+      - name: Download the digest for this image
+        uses: actions/download-artifact@v8
+        with:
+          name: digests--${{ matrix.target }}--${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests
+
+      - name: Pull by digest
+        working-directory: ${{ runner.temp }}/digests
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA::7}${{ matrix.suffix }}"
+          digests=(*)
+          test "${#digests[@]}" -eq 1
+          image="ghcr.io/${GITHUB_REPOSITORY,,}@sha256:${digests[0]}"
           echo "IMAGE=$image" >> "$GITHUB_ENV"
           docker pull "$image"
           size=$(docker image inspect --format '{{.Size}}' "$image")
@@ -332,6 +351,28 @@ jobs:
           with zipfile.ZipFile(sys.argv[1]) as epub:
               pages = [epub.read(n).decode() for n in epub.namelist() if n.endswith(".xhtml")]
           assert any('class="bbm-translation"' in page for page in pages), "no translation in the EPUB"
-          assert any("译:" in page for page in pages), "the stand-in translated nothing"
+          assert any("译：" in page for page in pages), "the stand-in translated nothing"
           print("translation blocks:", sum(page.count('class="bbm-translation"') for page in pages))
           EOF
+
+  smoke-pdf:
+    name: Smoke ${{ matrix.target }} (${{ matrix.arch }})
+    needs: build-pdf
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
+    strategy: *pdf_platforms
+    steps: *smoke_steps
+
+  smoke-pdf-cuda:
+    name: Smoke ${{ matrix.target }} (${{ matrix.arch }})
+    needs: build-pdf-cuda
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
+    strategy: *cuda_platforms
+    steps: *smoke_steps

@@ -115,7 +115,8 @@ EPUB 把文字放在多种标记里：段落、标题、列表项、表格单元
 
 - **`plan mode: on (endpoint verified strict JSON schema)`**、`plan mode: on (no structured output here; classifying over a plain session)` 或 `plan mode: on (classified by …)`。不是问题，只是说明计划将如何决定。
 - **`plan: this endpoint missed the reply format twice at 5 per turn; continuing at 3 per turn`**。普通对话分类器降了一级。什么都不用做，只是多花几轮。**`plan: this endpoint missed the reply format twice even one at a time; classification stops here and the remaining N signature(s) are translated`**。模型守不住单个词的回答格式。书照样会翻译，而且宁多勿少。想要更好的计划，就用 `--classify-model` 指定一个更强的分类器，或者使用 `--plan-classify agent`。
-- **`… doesn't apply JSON schema (…), using delimiter method`** 或 **`… honors JSON schema shape but not value constraints; using the delimiter method for translation, schema kept for classification`**。不是问题。端点不做严格的 schema 解码，所以翻译改用分隔符格式。在 anthropic 路线、大多数代理和本地服务器上，这是预期行为。
+- **`… doesn't apply JSON schema (…), using delimiter method`**、**`… honors JSON schema shape but not value constraints; using JSON schema for grouped translation`** 或 **`… returns JSON but does not apply the schema; using JSON object mode for grouped translation`**。不是问题。端点不做严格的 schema 解码，所以分组翻译改用 JSON schema、JSON object 模式发送，完全不支持 JSON 时则用分隔符格式。在 anthropic 路线、大多数代理和本地服务器上，这是预期行为。
+- **`… could not probe '…' right now (…); using the delimiter method until the endpoint answers`**。探测时遇到了网关错误、超时、连接中断或限流。结论会推迟：在之后的请求里再探测，一次运行最多三次，之后就按不支持 schema 来评定这个端点。
 - **`plan mode: off (…)`**。运行翻译 `--translate-tags` 选中的标签。括号里写明了原因：路线没有模型、给了 `--translate-tags`，或者探测失败。如果这不在你意料之中，就看看原因。在不会自己做计划的路线上，运行会建议使用 `--plan-classify model`。
 - **`N misaligned batches this run — if this keeps happening, a lower --max-batch-units or --accumulated_num may fit this model better`**。从第三个恢复的批次起打印。模型在大请求上总是数错。没有丢失任何内容（每个出错的批次都拆成两半重试过了），但会多花请求。下次运行把单元数上限减半：`--max-batch-units 8`，然后 `4`。
 - **`Plan coverage X% is below the required 50.0% — refusing to translate a fraction of the book silently.`** 计划会跳过书的大部分内容。打开 `<book>_plan.json`，看看哪些被标成了 `skip`。词典或带大量校勘材料的书可能确实只需翻译较少的部分；这时就有意识地调低 `--plan-min-coverage`。
@@ -126,5 +127,9 @@ EPUB 把文字放在多种标记里：段落、标题、列表项、表格单元
 - **`BBM_JEV_MIN_CONFIDENCE must be a number from 0 to 1; got …`** 改正或取消这个变量。
 - **`<book>_plan.json has N undecided signature(s) …`**。用过 `--plan-classify agent` 之后，还有一些行没有决定。把每个 `action` 都填成 `translate` 或 `skip`，然后重新运行。
 - **`…: invalid action '…' — use …`**。手工编辑计划时打错了字。改正 JSON 后重新运行。
-- **续跑因指纹信息被拒绝。**写下检查点之后，书或计划发生了变化。用原来的参数重新运行，或者删掉检查点从头开始——前提是清楚哪些部分要重新付费。
+- **`The progress file … was written in plan mode; this run continues in plan mode.`**（或 `tag mode`）。不是问题。续跑保持检查点写入时的模式，不管 `--plan-classify auto` 现在会怎么选。
+- **`The progress file … was written in plan mode, and no plan file is at …. …`** 那次运行的计划文件不见了。这行信息给出了两条路：如果那次运行用的是 `--plan-classify all`，就用 `--plan-classify all` 续跑；否则把计划文件放回去。或者删掉进度文件，从头开始。
+- **`The progress file … was written in plan mode, which does not work with …. …`** 本次运行的某个参数与计划模式冲突。去掉它点名的参数再续跑，或者删掉进度文件，从头开始。
+- **`The progress file … was written in plan mode. Resume with the plan settings of that run …`** 本次运行读的不是那次运行所用的计划。用那次运行的 `--plan-classify` 值和它的计划文件重跑，或者删掉进度文件，从头开始。
+- **`The resume cache … was written under a different plan (…)`**。写下检查点之后，书或计划发生了变化。用原来的参数重新运行，或者删掉检查点从头开始——前提是清楚哪些部分要重新付费。
 - **计划跳过了你想要的内容。**删掉 `<book>_plan.json` 再运行一次，或者手工编辑其中的 `action` 字段。`--test` 运行会为整本书分类，而不只是那一小段，所以它得出的计划就是真正的计划。

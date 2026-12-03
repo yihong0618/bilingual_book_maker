@@ -44,7 +44,9 @@ def stages(recorder, *, export=True, fail=None):
         formula_images=True,
         progress=True,
         structure=None,
+        before_extract=None,
     ):
+        bundle.create()
         recorder.append(("extract", device, ocr, progress, pages, ocr_lang))
         if structure is not None:
             recorder.append(("structure", structure.model, structure.rev))
@@ -100,8 +102,12 @@ class TestRouting:
             quiet,
             figure_policy,
             pdf_parser,
+            zh_punctuation,
         ):
             assert pdf_parser == "docling"
+            # ASCII marks next to Chinese text are written full-width unless
+            # --no-zh-punctuation is typed
+            assert zh_punctuation is True
             seen.update(
                 ocr_replace_layer=ocr_replace_layer,
                 ocr_engine=ocr_engine,
@@ -199,6 +205,7 @@ class TestRouting:
             "img_key": None,
             "figure_policy": FIGURE_POLICY_DEFAULT,
             "pdf_parser": "docling",
+            "zh_punctuation": True,
             "quiet": True,
         }
 
@@ -237,6 +244,7 @@ class TestRouting:
             "img_key": None,
             "figure_policy": FIGURE_POLICY_DEFAULT,
             "pdf_parser": "docling",
+            "zh_punctuation": True,
             "quiet": False,
         }
 
@@ -270,6 +278,7 @@ class TestRouting:
             "img_key": None,
             "figure_policy": FIGURE_POLICY_DEFAULT,
             "pdf_parser": "docling",
+            "zh_punctuation": True,
             "quiet": False,
         }
 
@@ -293,6 +302,7 @@ class TestRouting:
             "img_key": None,
             "figure_policy": FIGURE_POLICY_DEFAULT,
             "pdf_parser": "docling",
+            "zh_punctuation": True,
             "quiet": False,
         }
 
@@ -330,6 +340,7 @@ class TestRouting:
             "img_key": None,
             "figure_policy": FIGURE_POLICY_DEFAULT,
             "pdf_parser": "docling",
+            "zh_punctuation": True,
             "quiet": False,
             **expected,
         }
@@ -337,6 +348,16 @@ class TestRouting:
         assert "deprecated" in out
         for name in names:
             assert name in out
+
+    def test_the_punctuation_opt_out_reaches_the_pipeline(self, pdf, monkeypatch):
+        seen = {}
+        monkeypatch.setattr(
+            to_epub, "pdf_to_epub", lambda path, argv, **kwargs: seen.update(kwargs)
+        )
+        cli.main(
+            ["--book_name", str(pdf), "--to-epub", "--no-zh-punctuation", *TRANSLATION]
+        )
+        assert seen["zh_punctuation"] is False
 
     def test_the_current_device_flag_wins_over_the_retired_one(self, pdf, monkeypatch):
         """The operator who wrote the current flag meant it."""
@@ -600,6 +621,26 @@ class TestTheStages:
             to_epub.pdf_to_epub(pdf, ["--not-an-option"], **stages(order))
         assert order == []
 
+    def test_the_punctuation_opt_out_reaches_the_translate_stage(
+        self, pdf, no_pandoc_lookup
+    ):
+        received = []
+
+        def translate_stage(bundle, options, *, pandoc, **kwargs):
+            received.append((list(options), kwargs))
+            bundle.bilingual_markdown.write_text("# Title\n", encoding="utf-8")
+
+        seams = {**stages([]), "translate_stage": translate_stage}
+        to_epub.pdf_to_epub(pdf, TRANSLATION, **seams)
+        to_epub.pdf_to_epub(
+            pdf, ["--no-zh-punctuation", *TRANSLATION], zh_punctuation=False, **seams
+        )
+        # handed on only when turned off, and never as a translation option
+        assert received == [
+            (TRANSLATION, {}),
+            (TRANSLATION, {"zh_punctuation": False}),
+        ]
+
 
 @pytest.mark.parametrize(
     "argv,kept",
@@ -622,6 +663,9 @@ class TestTheStages:
         (["--ocr-lang=ja", "--key", "k"], ["--key", "k"]),
         # route-owned: the inner run would warn (C34) and fingerprint it
         (["--ocr-replace-layer", "--key", "k"], ["--key", "k"]),
+        # route-owned: how the book's punctuation is written, not what the
+        # model is asked (row C39 would warn; the fingerprint must not move)
+        (["--no-zh-punctuation", "--key", "k"], ["--key", "k"]),
         # route-owned: the engine is the extraction's (row C36 would warn)
         (["--ocr-engine", "ocrmac", "--key", "k"], ["--key", "k"]),
         (["--ocr-engine=easyocr", "--key", "k"], ["--key", "k"]),
@@ -840,6 +884,7 @@ class TestOcrReplaceLayer:
         handed = []
 
         def prepare_stage(bundle, source, **kwargs):
+            bundle.create()
             handed.append(kwargs.get("ocr_replace_layer", False))
             bundle.source.write_text("# Title\n\nProse.\n", encoding="utf-8")
 

@@ -244,7 +244,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
   优先级：项目级 `./bbm_providers.json` 覆盖全局 `~/.bbm/providers.json`。
 
-  `--model` 指定该 provider 下的模型；不写就用 `default_models` 的第一个。
+  `--model` 指定该 provider 下的模型；不写就用 `default_models` 的第一个；列了多个时，运行会在它们之间轮换，从第一个开始。
 
   ```shell
   python3 make_book.py --provider siliconflow --key sk-xxx --book_name test_books/animal_farm.epub --use_context session
@@ -467,6 +467,8 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
   把 PDF 变成带目录的双语 EPUB，见 [PDF 转双语 EPUB](#pdf-转-双语-epub)。
 
+- `--no-zh-punctuation`：保留模型输出的标点。默认情况下，目标语言为中文时，译文中紧邻中文的 ASCII 标点 `, : ; ! ? ( )` 会写成全角。已完成的书：先运行 `python -m book_maker.pipeline punctuation <bundle>`，再运行 `export`。
+
 - `--sentence_mode`:
 
   将 EPUB 的每个段落拆成句子逐句翻译，而不是整段翻译。与 EPUB 计划模式不兼容。
@@ -509,7 +511,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--no-thinking`:
 
-  让推理模型回答前不要先思考：翻译一段散文，思考带不来质量，只多花 token 和时间。
+  让推理模型回答前不要先思考：翻译一段散文，思考带不来质量，只多花 token 和时间。小模型无法思考时，可能会对标题这样的极短文本给出评论，而不是译文。
 
   ```shell
   python3 make_book.py --book_name book.epub --no-thinking
@@ -656,7 +658,7 @@ python3 make_book.py --book_name my_book.epub --key ${key} --plan-classify agent
 
 ### PDF 转 **双语** EPUB
 
-`--to-epub` 把 PDF 变成可重排、带目录的双语 EPUB：每段后面紧跟译文，图和行间公式保留为图片。需要从代码库安装 PDF 依赖，以及 [Pandoc](https://pandoc.org/installing.html) 3.1.12 或更新版本，见[安装 PDF 依赖](https://github.com/yihong0618/bilingual_book_maker/wiki/安装-PDF-扩展)。
+`--to-epub` 把 PDF 变成可重排、带目录的双语 EPUB：每段后面紧跟译文，图和行间公式保留为图片。需要从代码库（或从 PyPI：`pip install "bbook_maker[pdf]"`）安装 PDF 依赖，以及 [Pandoc](https://pandoc.org/installing.html) 3.1.12 或更新版本，见[安装 PDF 依赖](https://github.com/yihong0618/bilingual_book_maker/wiki/安装-PDF-扩展)。
 
 ```shell
 pip install ".[pdf]"

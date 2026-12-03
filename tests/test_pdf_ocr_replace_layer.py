@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from pipeline_helpers import PNG, pandoc_or_skip, write_pdf  # noqa: E402
 
+from book_maker.pipeline import cli as harness
 from book_maker.pipeline import docling_parser, stages  # noqa: E402
 from book_maker.pipeline.bundle import Bundle  # noqa: E402
 from book_maker.pipeline.errors import PipelineError  # noqa: E402
@@ -775,14 +776,6 @@ def test_a_rerun_that_toggles_the_flag_extracts_again(bundle, layered, pandoc):
 
 
 # ---------------------------------------------------------------- harness
-def _harness():
-    import importlib.util
-
-    path = Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py"
-    spec = importlib.util.spec_from_file_location("pdf_to_book", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def test_the_harness_takes_the_flag_to_the_extraction(tmp_path, pandoc, monkeypatch):
@@ -795,7 +788,7 @@ def test_the_harness_takes_the_flag_to_the_extraction(tmp_path, pandoc, monkeypa
     monkeypatch.setattr(docling_parser, "extract_pdf", record)
     pdf = tmp_path / "book.pdf"
     pdf.write_bytes(b"%PDF-1.7\n%fake\n")
-    code = _harness().main(
+    code = harness.main(
         [
             "--pandoc",
             pandoc,
@@ -820,7 +813,7 @@ def test_the_harness_refuses_the_flag_without_ocr(
     monkeypatch.setattr(docling_parser, "extract_pdf", refuse)
     pdf = tmp_path / "book.pdf"
     pdf.write_bytes(b"%PDF-1.7\n%fake\n")
-    code = _harness().main(
+    code = harness.main(
         [
             "--pandoc",
             pandoc,

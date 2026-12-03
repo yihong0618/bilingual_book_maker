@@ -62,3 +62,41 @@ def test_pdf_loader_extracts_and_translates(tmp_path):
         epub_file = tmp_path / "test_bilingual.epub"
         assert epub_file.exists()
         assert epub_file.stat().st_size > 0
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_pdf_resumes_nonblank_batches_in_source_order(tmp_path, monkeypatch, interrupt):
+    from book_maker.request_retry import RequestRefused
+    from make_book import main
+    from pipeline_helpers import FakeTranslator, register_fake_format, write_pdf
+
+    class Multiline(FakeTranslator):
+        def _account(self, text):
+            if not interrupt and self.fail_after == len(self.translated):
+                raise RequestRefused("refused")
+            super()._account(text)
+
+        def _answer(self, text):
+            return f"Translated: {text}\nEnd."
+
+    book = tmp_path / "book.pdf"
+    write_pdf(book, pages=["First\nSecond", " \n ", "Third\nFourth", "Last"])
+    fmt = register_fake_format(monkeypatch, cls=Multiline)
+    argv = ["--book_name", str(book), "--api_format", fmt, "--batch_size", "2"]
+    Multiline.fail_after = 1
+    with pytest.raises(SystemExit) as stopped:
+        main(argv)
+    assert stopped.value.code == (130 if interrupt else 1)
+    assert Multiline.instances[-1].translated == ["First\nSecond"]
+    first = "First\nSecond\nTranslated: First\nSecond\nEnd."
+    assert (tmp_path / "book_bilingual_temp.txt").read_text() == (
+        first + "\nThird\nFourth\nLast"
+    )
+
+    Multiline.fail_after = None
+    main([*argv, "--resume"])
+    assert Multiline.instances[-1].translated == ["Third\nFourth", "Last"]
+    assert (tmp_path / "book_bilingual.txt").read_text() == (
+        first
+        + "\nThird\nFourth\nTranslated: Third\nFourth\nEnd.\nLast\nTranslated: Last\nEnd."
+    )

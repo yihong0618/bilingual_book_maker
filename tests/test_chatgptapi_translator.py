@@ -47,9 +47,7 @@ BATCH_FIELD = batch_field_name(LANGUAGE)
 def _no_backoff_naps(monkeypatch):
     """Sit out none of the retry waits.
 
-    Every retry in this module is `stop_after_attempt(3)` with
-    `wait_exponential`, so the attempt count — the thing these tests assert
-    — does not depend on the waiting, only the wall clock does. A test that
+    Scripted endpoint failures do not depend on elapsed wall time. A test that
     made the endpoint raise was spending 4s asleep in `tenacity.nap`.
     What the waits themselves are is pinned in
     tests/test_translate_with_backoff.py, off the retry's own object.
@@ -666,7 +664,6 @@ def test_cut_off_batch_is_halved_by_the_loader_ladder():
 
     parse = Mock(side_effect=parse)
     translator = _translator(parse=parse)
-    translator._fatal_error_detected = False
     translator.capabilities.verdicts["test-model"] = "strict"
     loader = EPUBBookLoader.__new__(EPUBBookLoader)
     loader.translate_model = translator
@@ -1192,11 +1189,11 @@ def test_delimiter_batch_context_is_untouched_by_a_misaligned_reply():
 
 
 def test_context_flag_is_restored_when_the_batch_call_raises():
-    create = Mock(side_effect=RuntimeError("boom"))
+    create = Mock(side_effect=_api_error(AuthenticationError, 401))
     translator = _delimiter_translator("unused")
     translator.openai_client.chat.completions.create = create
 
-    with pytest.raises(Exception):
+    with pytest.raises(AuthenticationError):
         translator.translate_list(["one", "two"])
     assert translator.context_flag is True
 
@@ -1504,44 +1501,18 @@ def test_a_route_refusal_is_not_re_probed_by_every_retry():
     assert create.call_count == 1
 
 
-def test_the_check_narrows_the_list_to_the_models_that_answer():
+def test_a_partially_available_model_list_is_not_silently_narrowed():
     create = Mock(
         side_effect=[
             _completion("PONG"),
             _api_error(NotFoundError, 404, "no such model"),
-            _completion("PONG"),
-            _completion('{"probe":"schema_ok"}'),
         ]
     )
     translator = _routed(create, models=["gpt-a", "ghost", "gpt-c"])
-
-    translator._probe_verdict()
-
-    assert translator._model_names == ["gpt-a", "gpt-c"]
-    # rotation keeps the order the user typed, minus what the endpoint refused
-    assert [next(translator.model_list) for _ in range(3)] == [
-        "gpt-a",
-        "gpt-c",
-        "gpt-a",
-    ]
-
-
-def test_a_refused_current_model_is_replaced_by_one_that_answers():
-    create = Mock(
-        side_effect=[
-            _api_error(NotFoundError, 404, "no such model"),
-            _completion("PONG"),
-            _completion('{"probe":"schema_ok"}'),
-        ]
-    )
-    translator = _routed(create, models=["ghost", "gpt-c"])
-    assert translator.model == "ghost"
-
-    translator._probe_verdict()
-
-    assert translator.model == "gpt-c"
-    # the capability probe asked about the survivor, not the refused model
-    assert create.call_args_list[-1].kwargs["model"] == "gpt-c"
+    with pytest.raises(ModelUnavailable, match="ghost"):
+        translator._probe_verdict()
+    assert create.call_count == 2
+    assert translator._model_names == ["gpt-a", "ghost", "gpt-c"]
 
 
 def test_a_model_the_endpoint_serves_but_does_not_list_is_kept():
@@ -1576,10 +1547,12 @@ def test_the_classification_path_checks_the_route_too():
         translator.structured_json("classify", {"schema": {}})
 
 
-def test_a_transport_failure_never_reads_as_a_missing_model(capsys):
+def test_a_transport_failure_never_reads_as_a_missing_model(capsys, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _: None)
     create = Mock(
         side_effect=[
             APIConnectionError(request=httpx.Request("POST", "https://x/v1")),
+            _completion("PONG"),
             _completion('{"probe":"schema_ok"}'),
         ]
     )
@@ -1727,9 +1700,9 @@ def test_requests_have_a_timeout_shorter_than_the_sdk_default():
 
     t = ChatGPTAPI("k", "zh-hans")
     assert t.openai_client.timeout == REQUEST_LIMITS["timeout"] == 300.0
-    assert t.openai_client.max_retries == REQUEST_LIMITS["max_retries"] == 1
+    assert t.openai_client.max_retries == REQUEST_LIMITS["max_retries"] == 0
     client = t._create_async_client("k")
-    assert client.timeout == 300.0 and client.max_retries == 1
+    assert client.timeout == 300.0 and client.max_retries == 0
 
 
 def test_an_odd_usage_record_never_stops_a_request():
@@ -1857,3 +1830,58 @@ def test_a_refusal_never_repeats_a_header_value_back(capsys):
     assert "sk-SECRET" not in out
     assert "<redacted>" in out
     assert "Authorization" in out  # the endpoint's own words otherwise intact
+
+
+def test_only_the_models_whose_repaired_answers_survived_are_counted():
+    from book_maker.loader.helper import translate_list_or_singles
+    from book_maker.translator.contributions import capture_models
+
+    t = _delimiter_translator("unused")
+    t.model_list = cycle(["group", "first", "second"])
+    t.capabilities.verdicts.update(dict.fromkeys(["group", "first", "second"], False))
+    send = Mock(
+        side_effect=[_completion("wrong count"), _completion("一"), _completion("二")]
+    )
+    t.openai_client.chat.completions.create = send
+    with capture_models(True) as names:
+        assert translate_list_or_singles(t, ["one", "two"]) == ["一", "二"]
+    assert [call.kwargs["model"] for call in send.call_args_list] == [
+        "group",
+        "first",
+        "second",
+    ]
+    assert names == ["first", "second"]
+
+
+def test_parallel_credit_follows_the_wire_not_a_later_rotation():
+    from concurrent.futures import ThreadPoolExecutor
+    from book_maker.translator.contributions import capture_models
+
+    first_sent = threading.Event()
+    second_done = threading.Event()
+
+    def create(model, **params):
+        if model == "first":
+            first_sent.set()
+            assert second_done.wait(5)
+        return _completion(model)
+
+    t = _translator(create=create)
+    t.model_list = cycle(["first", "second"])
+    t.capabilities.verdicts.update(dict.fromkeys(["first", "second"], False))
+
+    def translate(text):
+        with capture_models(True) as names:
+            return t.translate(text), names
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        early = pool.submit(translate, "one")
+        assert first_sent.wait(5)
+        try:
+            assert pool.submit(translate, "two").result(timeout=5) == (
+                "second",
+                ["second"],
+            )
+        finally:
+            second_done.set()
+        assert early.result(timeout=5) == ("first", ["first"])

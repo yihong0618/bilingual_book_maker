@@ -69,7 +69,6 @@ class OfflineTranslator:
     make every context flag untestable offline.
     """
 
-    TRANSLATION_ERROR_MARKER = None
     SUPPORTS_SESSION_CONTEXT = True
     SUPPORTS_PARALLEL_CONTEXT = True
     # it has none of the Batch API methods, and the CLI's refusal of --batch
@@ -83,7 +82,6 @@ class OfflineTranslator:
     context_paragraph_limit = 3
 
     def __init__(self, *args, **kwargs):
-        self._fatal_error_detected = False
         self.is_test = False
         # A fully context-capable route carries the session knobs, and the
         # loader reads them back off the translator to decide what to

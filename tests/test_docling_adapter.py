@@ -32,8 +32,9 @@ from pipeline_helpers import (  # noqa: E402
     write_pdf,
 )
 
+from book_maker.pipeline import cli as harness
 from book_maker.pipeline import docling_parser, pdf_common, stages  # noqa: E402
-from book_maker.pipeline.bundle import EXTRACTION_JOB, Bundle  # noqa: E402
+from book_maker.pipeline.bundle import DOCLING_PROVENANCE, Bundle  # noqa: E402
 from book_maker.pipeline.epub_export import export_epub  # noqa: E402
 from book_maker.pipeline.errors import PipelineError  # noqa: E402
 from book_maker.pipeline.messages import (  # noqa: E402
@@ -66,8 +67,6 @@ from book_maker.pipeline.pdf_common import (  # noqa: E402
 from book_maker.pipeline.pdf_settings import ExtractionSettings  # noqa: E402
 from book_maker.pipeline.translate import translate_bundle  # noqa: E402
 
-HARNESS = Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py"
-
 BREAK = docling_parser.PAGE_BREAK
 
 # What the parser returns: Markdown with its own page-break placeholder
@@ -88,15 +87,6 @@ PAGE_TWO = """## Notes
 A closing paragraph under the second heading."""
 
 CONVERTED = f"{PAGE_ONE}\n{BREAK}\n{PAGE_TWO}\n"
-
-
-def load_harness():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("pdf_to_book", HARNESS)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 @pytest.fixture
@@ -276,14 +266,7 @@ def test_a_missing_pdf_install_is_an_error_not_a_cpu_fallback(monkeypatch):
     assert 'pip install ".[pdf]"' in detail
     assert "--extra-index-url https://download.pytorch.org/whl/cpu" in detail
     assert "docs/en/installation-pdf.md" in detail
-    # PIN (260921): the published package has no `pdf` extra, and pip meets a
-    # missing extra with a warning and a successful install of the release
-    # without it -- an operator who followed that line would arrive back here
-    # unchanged. The message may name the command only to say it does not
-    # work, and the checkout route has to come first.
-    assert 'pip install "bbook_maker[pdf]"' in detail
-    assert detail.index('pip install ".[pdf]"') < detail.index("bbook_maker[pdf]")
-    assert "does not carry this route yet" in detail
+    assert 'from PyPI, run pip install "bbook_maker[pdf]"' in detail
 
 
 def test_the_real_docling_decision_is_reused():
@@ -363,7 +346,7 @@ def test_a_conversion_produces_the_same_bundle_contract(bundle, pdf, pandoc, dev
     assert extraction["page_range"] == "1-2"
     # Nothing was bought: the local parser has no provider charge.
     assert extraction["cost_cents"] is None
-    job = json.loads(bundle.work_file(EXTRACTION_JOB).read_text(encoding="utf-8"))
+    job = json.loads(bundle.work_file(DOCLING_PROVENANCE).read_text(encoding="utf-8"))
     assert job["parser"] == "docling"
     assert job["device"] == "mps"
 
@@ -631,7 +614,8 @@ def test_the_bundle_it_produces_translates_and_exports_like_any_other(
     # comments, so a reader never sees them and the model never gets them.
     assert "<!-- page 1 -->" in text
     assert "<!-- page 1 -->" in body
-    assert "<p>page 1" not in body and "译:<!--" not in body
+    # (the stand-in's `译:` is written `译：` for a Chinese target)
+    assert "<p>page 1" not in body and "译：<!--" not in body
     # The marker above the first heading must not become a chapter of its
     # own: that is an empty page with a table-of-contents entry.
     assert "page 1" not in nav
@@ -859,7 +843,7 @@ def test_a_page_with_no_text_layer_is_read_by_the_models_and_recorded(
     assert extraction["pages_without_text_layer"] == [2]
     assert extraction["pages_read_by_ocr"] == [2]
     assert extraction["ocr"] is True
-    job = json.loads(bundle.work_file(EXTRACTION_JOB).read_text(encoding="utf-8"))
+    job = json.loads(bundle.work_file(DOCLING_PROVENANCE).read_text(encoding="utf-8"))
     assert job["ocr"] is True
 
 
@@ -944,7 +928,7 @@ def test_named_languages_reach_the_parser_and_the_manifest(
     manifest = bundle.read_manifest()
     assert manifest["extraction"]["ocr_lang"] == ["zh", "en"]
     assert not [n for n in manifest["limitations"] if n.startswith("OCR engine:")]
-    job = json.loads(bundle.work_file(EXTRACTION_JOB).read_text(encoding="utf-8"))
+    job = json.loads(bundle.work_file(DOCLING_PROVENANCE).read_text(encoding="utf-8"))
     assert job["ocr_lang"] == ["zh", "en"]
 
 
@@ -1145,7 +1129,6 @@ def test_the_harness_and_the_adapter_name_the_same_parser():
     `stages.py` must not import the adapter for a Markdown run, so the
     string is written twice; this is what holds the two copies equal.
     """
-    harness = load_harness()
     assert harness.PDF_PARSER == docling_parser.PARSER == "docling"
     assert stages.PDF_PARSER == docling_parser.PARSER
 
@@ -1163,7 +1146,6 @@ def test_a_pdf_goes_to_docling_with_no_flag_at_all(tmp_path, pandoc, pdf, monkey
         raise PipelineError("stopped before the models", stage="extract")
 
     monkeypatch.setattr(docling_parser, "extract_pdf", record)
-    harness = load_harness()
     code = harness.main(
         ["--pandoc", pandoc, "extract", str(pdf), "--output", str(tmp_path / "b")]
     )
@@ -1181,7 +1163,6 @@ def test_the_device_and_the_page_selection_reach_the_parser(
         raise PipelineError("stopped before the models", stage="extract")
 
     monkeypatch.setattr(docling_parser, "extract_pdf", record)
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -1288,7 +1269,6 @@ def test_a_non_pdf_run_imports_neither_docling_nor_torch(tmp_path, pandoc, monke
         if name in HEAVY or any(name.startswith(f"{h}.") for h in HEAVY):
             monkeypatch.delitem(sys.modules, name)
 
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -1328,7 +1308,6 @@ def test_the_parser_selector_names_docling_or_datalab_only(
     unknown value before anything looks for Pandoc, so this pin runs on a
     base install too rather than skipping where it is least watched.
     """
-    harness = load_harness()
     with pytest.raises(SystemExit) as exited:
         harness.main(
             [
@@ -1368,7 +1347,6 @@ def test_a_pdf_only_option_on_markdown_is_refused_not_ignored(
         raise AssertionError("a Markdown input reached the PDF parser")
 
     monkeypatch.setattr(docling_parser, "extract_pdf", refuse)
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -1407,7 +1385,6 @@ def test_a_finished_run_does_not_extract_again_or_clobber_an_edited_source(
         raise AssertionError("a finished extraction was bought again")
 
     monkeypatch.setattr(docling_parser, "extract_pdf", refuse)
-    harness = load_harness()
     code = harness.main(
         [
             "--pandoc",
@@ -1438,7 +1415,6 @@ def test_a_rerun_with_a_different_page_selection_extracts_again(
     docling_parser.extract_pdf(
         bundle, pdf, pandoc=pandoc, page_range="1-2", convert=fake_convert()
     )
-    harness = load_harness()
     assert harness.already_prepared(bundle, pdf, "docling", "1-2")
     assert not harness.already_prepared(bundle, pdf, "docling", "3-4")
     # A bundle another parser wrote is not this parser's to resume; the
@@ -2234,7 +2210,7 @@ def test_the_raw_document_is_named_in_the_manifest(tmp_path, pdf, pandoc, device
     extraction = bundle.read_manifest()["extraction"]
     assert extraction["raw_document"] == ".work/extraction/docling.json"
     assert (bundle.root / extraction["raw_document"]).is_file()
-    job = json.loads(bundle.work_file(EXTRACTION_JOB).read_text(encoding="utf-8"))
+    job = json.loads(bundle.work_file(DOCLING_PROVENANCE).read_text(encoding="utf-8"))
     assert job["raw_document"] == ".work/extraction/docling.json"
 
 
@@ -2275,7 +2251,7 @@ def test_the_engine_docling_chose_is_named_and_recorded(
     assert extraction["ocr_engine_requested"] == "auto"
     assert extraction["ocr_mode"] == "default"
     assert extraction["table_mode"] == "accurate"
-    job = json.loads(bundle.work_file(EXTRACTION_JOB).read_text(encoding="utf-8"))
+    job = json.loads(bundle.work_file(DOCLING_PROVENANCE).read_text(encoding="utf-8"))
     assert job["ocr_engine"] == "rapidocr"
     assert job["ocr_engine_requested"] == "auto"
 
@@ -2368,7 +2344,6 @@ def test_ocr_on_a_typed_pdf_is_named_in_the_progress_label(
 def test_the_harness_hands_the_formula_setting_to_the_stage(
     tmp_path, pandoc, pdf, monkeypatch
 ):
-    harness = load_harness()
     seen = {}
 
     def record(bundle, path, **kwargs):

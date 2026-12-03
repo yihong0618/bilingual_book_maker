@@ -20,7 +20,8 @@ from anthropic.types import Message
 
 from book_maker.cli import attach_message_batches, message_batch_state_path
 from book_maker.loader.md_loader import MarkdownBookLoader
-from book_maker.translator.base_translator import BATCH_DELIMITER
+from book_maker.translator import reasoning
+from book_maker.translator.base_translator import BATCH_DELIMITER, PriceTable
 from book_maker.translator.claude_batch import (
     PARALLEL_SET_ASIDE,
     BatchFailed,
@@ -335,9 +336,14 @@ def test_a_refused_create_is_final_and_leaves_no_marker(tmp_path, fake):
 
 def test_usage_is_counted_once_when_the_batch_is_read(tmp_path, fake):
     loader = make_loader(tmp_path, fake)
+    meter = loader.translate_model.usage
+    meter.prices = PriceTable({loader.translate_model.model: {"input": 1, "output": 2}})
     loader.make_bilingual_book()
-    first = loader.translate_model.usage.summary()
-    assert first
+    count = sum(len(batch) for batch in fake.created)
+    assert (meter.prompt, meter.completion) == (10 * count, 5 * count)
+    assert meter.spent == pytest.approx(count * 20 / 2_000_000)
+    loader.translate_model._note_usage(message("live"))
+    assert meter.spent == pytest.approx((count * 10 + 20) / 1_000_000)
 
     again = make_loader(tmp_path, FakeAnthropic())
     again.make_bilingual_book()
@@ -391,10 +397,351 @@ def test_parallel_workers_do_not_replay_the_batch_concurrently(
         def __init__(self, *args, **kwargs):
             raise AssertionError("a batch replay ran on worker threads")
 
-    monkeypatch.setattr("book_maker.loader.md_loader.ThreadPoolExecutor", NoPool)
+    monkeypatch.setattr("book_maker.loader.md_loader.run_parallel", NoPool)
     loader = make_loader(tmp_path, fake)
     loader.parallel_workers = 2
     loader.make_bilingual_book()
     assert len(fake.created) == 1 and fake.live == []
     out = " ".join(capsys.readouterr().out.split())
     assert " ".join(PARALLEL_SET_ASIDE.split()) in out
+
+
+class RefusesThinkingDisabled(FakeAnthropic):
+    """A model that turns thinking off only with `between_tools`.
+
+    It refuses `thinking: {"type": "disabled"}` in the batch (the item comes
+    back errored) and live (a 400), in the words api.anthropic.com uses.
+    """
+
+    REFUSAL = (
+        'To turn thinking off on this model, send "thinking": {"type": '
+        '"between_tools"} instead of {"type": "disabled"}.'
+    )
+
+    @staticmethod
+    def _refused(body):
+        return (body.get("thinking") or {}).get("type") == "disabled"
+
+    def _error_body(self):
+        return {
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": self.REFUSAL},
+        }
+
+    def _create(self, **params):
+        self.live.append(params)
+        if self._refused(params.get("extra_body") or {}):
+            raise BadRequestError(
+                "Error code: 400",
+                response=httpx.Response(
+                    400,
+                    request=httpx.Request(
+                        "POST", "https://api.anthropic.com/v1/messages"
+                    ),
+                ),
+                body=self._error_body(),
+            )
+        return self.answer(params)
+
+    def _results(self, batch_id):
+        entries = []
+        for request in self.batches_store[batch_id]:
+            if self._refused(request["params"]):
+                error = self._error_body()
+                result = SimpleNamespace(
+                    type="errored",
+                    error=SimpleNamespace(model_dump=lambda mode, e=error: e),
+                )
+            else:
+                result = SimpleNamespace(
+                    type="succeeded", message=self.answer(request["params"])
+                )
+            entries.append(
+                SimpleNamespace(custom_id=request["custom_id"], result=result)
+            )
+        return iter(entries)
+
+
+def test_no_thinking_refused_in_the_batch_is_negotiated_when_sent_live(
+    tmp_path, monkeypatch
+):
+    """`--no-thinking` with `--batch-api` on a model that refuses `disabled`.
+
+    The batch is built before anything is known, so it asks with the first
+    rung and every item comes back errored. The replay sends each live: the
+    first refusal moves the ladder and that request goes again with
+    `between_tools`; every later one is built with it.
+    """
+    monkeypatch.setattr(reasoning, "ANTHROPIC_CONTROLS", reasoning.anthropic_controls())
+    fake = RefusesThinkingDisabled()
+    loader = make_loader(tmp_path, fake)
+    loader.translate_model.no_thinking = True
+    loader.make_bilingual_book()
+
+    assert len(fake.created) == 1
+    assert all(
+        request["params"]["thinking"] == {"type": "disabled"}
+        for request in fake.created[0]
+    )
+    live = [(params["extra_body"] or {}).get("thinking") for params in fake.live]
+    assert live[0] == {"type": "disabled"}
+    assert live[1:] and all(t == {"type": "between_tools"} for t in live[1:])
+    # one live request per batch item, plus the one refusal
+    assert len(live) == len(fake.created[0]) + 1
+    book = output(tmp_path)
+    for paragraph in PARAGRAPHS:
+        assert f"ZH<{paragraph}>" in book
+
+
+def test_live_cli_discards_cut_groups_and_waits_out_cut_singles(
+    tmp_path, monkeypatch, caplog, capsys
+):
+    from make_book import main
+    from book_maker.translator import claude_translator as route
+    from book_maker.request_retry import request_attempts
+
+    src = tmp_path / "book.md"
+    src.write_text("First paragraph.\n\nSecond paragraph.\n", encoding="utf-8")
+    caps = []
+    waits = []
+
+    def answer(params):
+        content = params["messages"][-1]["content"]
+        if BATCH_DELIMITER in content:
+            return message("CUT GROUP", stop_reason="max_tokens")
+        if "First paragraph." in content:
+            caps.append(params["max_tokens"])
+            if caps.count(route.REPLY_TOKEN_CEILING) < 3:
+                return message("CUT SINGLE", stop_reason="max_tokens", tokens=(10, 777))
+        return message(translate_content(content))
+
+    fake = FakeAnthropic(answer)
+    monkeypatch.setattr(route, "Anthropic", lambda **kwargs: fake)
+    monkeypatch.setattr(
+        route, "request_attempts", lambda: request_attempts().copy(sleep=waits.append)
+    )
+    main(
+        [
+            "--book_name",
+            str(src),
+            "--api_format",
+            "anthropic",
+            "--model",
+            "claude-test",
+            "--key",
+            "test-key",
+            "--batch_size",
+            "2",
+        ]
+    )
+    book = output(tmp_path)
+    assert "ZH<First paragraph.>" in book and "ZH<Second paragraph.>" in book
+    assert len(fake.live) == len(caps) + 2  # one rejected group, one other single
+    assert (
+        caps == sorted(caps) and caps[0] == 4096 < caps[-1] == route.REPLY_TOKEN_CEILING
+    )
+    report = " ".join(capsys.readouterr().out.split())
+    assert (
+        report.count("cut at 4096 tokens, after 777 output tokens; asking again") == 1
+    )
+    assert waits == [1, 2]
+    assert caplog.text.count(f"cut at {caps[-1]} tokens, after 777 output tokens") == 2
+    assert all(b"CUT" not in f.read_bytes() for f in tmp_path.rglob("*") if f.is_file())
+
+
+@pytest.mark.parametrize("operation", ["retrieve", "results"])
+def test_repeatable_batch_read_waits_then_stops_without_resubmitting(
+    tmp_path, fake, operation
+):
+    from anthropic import APIStatusError
+
+    loader = make_loader(tmp_path, fake)
+    fake.processing_polls = 0
+    calls = []
+    waits = []
+
+    def read(batch_id):
+        calls.append(batch_id)
+        response = httpx.Response(
+            503 if len(calls) == 1 else 413,
+            request=httpx.Request("GET", "https://batch.test"),
+        )
+        raise APIStatusError("batch read failed", response=response, body=None)
+
+    setattr(fake.messages.batches, operation, read)
+    loader.translate_model.batch_queue.sleep = waits.append
+    with pytest.raises(BatchFailed):
+        loader.make_bilingual_book()
+    assert len(fake.created) == 1 and not fake.live
+    assert calls == ["msgbatch_1"] * 2 and waits == [1]
+    assert not (tmp_path / "book_bilingual.md").exists()
+
+
+@pytest.mark.parametrize("batched", [True, False])
+@pytest.mark.parametrize("reason", [None, "stop_sequence"])
+def test_gateway_text_is_usable_without_end_turn(tmp_path, reason, batched):
+    fake = FakeAnthropic(
+        lambda params: message(
+            translate_content(params["messages"][-1]["content"]), stop_reason=reason
+        )
+    )
+    loader = make_loader(tmp_path, fake)
+    if not batched:
+        loader.translate_model.batch_queue = None
+        loader.batch_api = False
+    loader.make_bilingual_book()
+    assert all(f"ZH<{paragraph}>" in output(tmp_path) for paragraph in PARAGRAPHS)
+    assert bool(fake.live) != batched
+
+
+@pytest.mark.parametrize("cap", [32, 10000])
+def test_explicit_cap_remains_in_force_after_a_cut(tmp_path, monkeypatch, caplog, cap):
+    from book_maker.translator import claude_translator as route
+    from book_maker.request_retry import request_attempts
+
+    fake = FakeAnthropic()
+    loader = make_loader(tmp_path, fake, text="A short paragraph.")
+    loader.translate_model.batch_queue = None
+    loader.translate_model.extra_body = {"max_tokens": cap}
+    waits = []
+    monkeypatch.setattr(
+        route, "request_attempts", lambda: request_attempts().copy(sleep=waits.append)
+    )
+    fake.answer = lambda params: message(
+        "partial" if len(fake.live) == 1 else "complete",
+        stop_reason="max_tokens" if len(fake.live) == 1 else "end_turn",
+    )
+    loader.make_bilingual_book()
+    assert [p["max_tokens"] for p in fake.live] == [cap, cap]
+    assert waits == [1] and "cap from --extra_body" in caplog.text
+    assert "complete" in output(tmp_path) and "partial" not in output(tmp_path)
+
+
+@pytest.mark.parametrize("batched", [True, False])
+def test_derived_cap_exceeds_an_explicit_thinking_budget(tmp_path, fake, batched):
+    loader = make_loader(tmp_path, fake)
+    loader.translate_model.extra_body = {
+        "thinking": {"type": "enabled", "budget_tokens": 9000}
+    }
+    if not batched:
+        loader.translate_model.batch_queue = None
+    loader.make_bilingual_book()
+    requests = [r["params"] for r in fake.created[0]] if batched else fake.live
+    assert requests and all(r["max_tokens"] == 9000 + 4096 for r in requests)
+
+
+@pytest.mark.parametrize("thinking", [0, 2000])
+def test_grown_cap_survives_a_transient_error_and_learns_the_gateway_limit(
+    tmp_path, monkeypatch, capsys, thinking
+):
+    from anthropic import APIStatusError
+    from book_maker.translator import claude_translator as route
+    from book_maker.request_retry import request_attempts
+
+    waits = []
+    monkeypatch.setattr(
+        route, "request_attempts", lambda: request_attempts().copy(sleep=waits.append)
+    )
+    actions = iter(["cut", 503, 400, "ok", "cut", "ok"])
+
+    def answer(params):
+        action = next(actions)
+        if isinstance(action, int):
+            response = httpx.Response(
+                action, request=httpx.Request("POST", "https://gateway.invalid")
+            )
+            raise APIStatusError(
+                "cap rejected or unavailable", response=response, body=None
+            )
+        return message(
+            "partial" if action == "cut" else "complete",
+            stop_reason="max_tokens" if action == "cut" else "end_turn",
+        )
+
+    fake = FakeAnthropic(answer)
+    loader = make_loader(tmp_path, fake, text="First.\n\nSecond.")
+    loader.batch_size = 1
+    loader.translate_model.batch_queue = None
+    if thinking:
+        loader.translate_model.extra_body = {
+            "thinking": {"type": "enabled", "budget_tokens": thinking}
+        }
+    loader.make_bilingual_book()
+    floor, grown = 4096 + thinking, 8192 + thinking
+    assert [p["max_tokens"] for p in fake.live] == [
+        floor,
+        grown,
+        grown,
+        floor,
+        floor,
+        floor,
+    ]
+    assert all(p["timeout"] == route.reply_timeout(p["max_tokens"]) for p in fake.live)
+    assert waits == [1, 1]
+    assert f"using {floor} instead" in capsys.readouterr().out
+    assert "partial" not in output(tmp_path)
+
+
+def test_first_derived_cap_can_fall_back_to_the_historical_limit(tmp_path):
+    from anthropic import APIStatusError
+
+    def answer(params):
+        if len(fake.live) == 1:
+            response = httpx.Response(
+                400, request=httpx.Request("POST", "https://gateway.invalid")
+            )
+            raise APIStatusError("cap rejected", response=response, body=None)
+        return message("complete")
+
+    fake = FakeAnthropic(answer)
+    loader = make_loader(tmp_path, fake, text="A long paragraph. " * 1500)
+    loader.translate_model.batch_queue = None
+    loader.make_bilingual_book()
+    caps = [call["max_tokens"] for call in fake.live]
+    assert len(caps) == 2 and caps[0] > 4096 and caps[1] == 4096
+    assert "complete" in output(tmp_path)
+
+
+def test_persistent_rejection_at_the_last_accepted_cap_stops(tmp_path):
+    from anthropic import APIStatusError
+
+    def answer(params):
+        if len(fake.live) == 1:
+            return message("partial", stop_reason="max_tokens")
+        assert len(fake.live) <= 3, "another request after the fallback was refused"
+        response = httpx.Response(
+            400, request=httpx.Request("POST", "https://gateway.invalid")
+        )
+        raise APIStatusError("bad request", response=response, body=None)
+
+    fake = FakeAnthropic(answer)
+    loader = make_loader(tmp_path, fake, text="Only paragraph.")
+    loader.translate_model.batch_queue = None
+    with pytest.raises(APIStatusError):
+        loader.make_bilingual_book()
+    assert [p["max_tokens"] for p in fake.live] == [4096, 8192, 4096]
+    assert not (tmp_path / "book_bilingual.md").exists()
+
+
+@pytest.mark.parametrize("budget", [4096, 8192])
+def test_first_refusal_is_preserved_when_the_fallback_cannot_hold_thinking(
+    tmp_path, budget
+):
+    from anthropic import APIStatusError
+
+    def answer(params):
+        assert len(fake.live) == 1
+        response = httpx.Response(
+            400, request=httpx.Request("POST", "https://gateway.invalid")
+        )
+        raise APIStatusError("initial cap rejected", response=response, body=None)
+
+    fake = FakeAnthropic(answer)
+    loader = make_loader(tmp_path, fake, text="Only paragraph.")
+    loader.translate_model.batch_queue = None
+    loader.translate_model.extra_body = {
+        "thinking": {"type": "enabled", "budget_tokens": budget}
+    }
+    with pytest.raises(APIStatusError, match="initial cap rejected"):
+        loader.make_bilingual_book()
+    assert [p["max_tokens"] for p in fake.live] == [budget + 4096]

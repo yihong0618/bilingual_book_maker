@@ -24,6 +24,11 @@ When every spelling has been refused the run continues without a control and
 says so once. A reasoning model that will not be told to stop reasoning is a
 slower, costlier run, never a broken one, so it is a warning and not a stop.
 
+The anthropic wire format has one field, `thinking`, and the same question
+one level down: which of its values the model behind the endpoint takes. The
+same negotiation answers it over a ladder of its own, read by a matcher of
+its own (`ANTHROPIC_CONTROLS`).
+
 Ported from the sibling `jev-ultrafast` project, which negotiates the same
 field against the same class of endpoints; the matcher below is its
 `rejected_parameter`, adapted to the OpenAI SDK's exception shape.
@@ -31,6 +36,7 @@ field against the same class of endpoints; the matcher below is its
 
 import json
 import re
+import threading
 
 from rich import print
 
@@ -59,9 +65,24 @@ NO_THINKING_FIELDS = frozenset(
     field for control in NO_THINKING_CONTROLS for field in control
 )
 
-# The anthropic wire format has exactly one spelling and every endpoint that
-# speaks it takes the field, so that route sends this and negotiates nothing.
-ANTHROPIC_NO_THINKING = {"thinking": {"type": "disabled"}}
+# The anthropic wire format's ladder. `thinking` is part of the format, so
+# every endpoint that speaks it knows the field; what differs is the value the
+# model takes. Measured on api.anthropic.com (261201): Haiku 5.5 and the older
+# models take `disabled`; Sonnet 5.5 refuses it and turns thinking off with
+# `between_tools`; Opus 5.5 refuses both and has no off at all. Where a model
+# has none, nothing is sent in its place: the empty control is the omission
+# the warning announces, as above.
+ANTHROPIC_NO_THINKING_CONTROLS = (
+    {"thinking": {"type": "disabled"}},
+    {"thinking": {"type": "between_tools"}},
+    {},
+)
+
+# The field that ladder writes; an `--extra_body` that sets it is sent as
+# written and never negotiated — see `Claude._no_thinking_control`.
+ANTHROPIC_NO_THINKING_FIELDS = frozenset(
+    field for control in ANTHROPIC_NO_THINKING_CONTROLS for field in control
+)
 
 NO_CONTROL_WARNING = (
     "[yellow]--no-thinking: this endpoint rejected every known reasoning "
@@ -150,6 +171,56 @@ def rejected_parameter(error, control):
     )
 
 
+# Anthropic's refusals of a `thinking.type`, in the two shapes the API answers
+# with (seen live 261201; the body is `{"type": "error", "error": {"type":
+# "invalid_request_error", "message": ...}}`, with no `param` and no `code`,
+# so the message is all there is to read):
+#
+#   "thinking.type.disabled" is not supported for this model. Use ...
+#   To turn thinking off on this model, send "thinking": {"type":
+#   "between_tools"} instead of {"type": "disabled"}. ...
+#
+# Both name the value refused, and the value is what is matched: on a model
+# with no off the two rungs are refused in turn, and both write the same
+# field, so a rule that read only the field (as `rejected_parameter` does)
+# would take a refusal of one for a refusal of the other. `{value}` is the
+# escaped value sent.
+_THINKING_TYPE_REFUSALS = (
+    r'(?<![\w.])thinking\.type\.{value}(?![\w.])"?\s+is not supported\b',
+    r'"thinking"\s*:\s*\{[^{}]*\}\s+instead of\s+\{\s*"type"\s*:\s*"{value}"\s*\}',
+)
+
+
+def rejected_thinking_type(error, control):
+    """Whether `error` is the anthropic-shape endpoint refusing this `thinking`.
+
+    The anthropic ladder's `rejected_parameter`, narrower still: only the
+    endpoint's own words for "this model does not take that value", naming
+    the value `control` sent. A history it refuses, a token limit, another
+    parameter, a model that does not exist, a message about `thinking` that
+    is not this refusal: none of them is an answer, so each propagates.
+    """
+    if not control:
+        return False
+    if getattr(error, "status_code", None) not in (400, 422):
+        return False
+    detail = _error_detail(error)
+    if detail is None:
+        return False
+    message = detail.get("message")
+    if not isinstance(message, str):
+        return False
+    thinking = control.get("thinking")
+    value = thinking.get("type") if isinstance(thinking, dict) else None
+    if not isinstance(value, str):
+        return False
+    value = re.escape(value)
+    return any(
+        re.search(shape.replace("{value}", value), message)
+        for shape in _THINKING_TYPE_REFUSALS
+    )
+
+
 def _advance_note(rejected, accepted):
     """What the operator is told when the ladder moves on one rung.
 
@@ -172,16 +243,27 @@ def _advance_note(rejected, accepted):
 class ThinkingOff:
     """Which reasoning-off field an endpoint takes, learned by being told.
 
-    One instance per process (`CONTROLS` below). Keyed by endpoint and model
-    because a gateway routinely serves models of different generations behind
-    one address, and the field that works is the model's property as much as
-    the server's.
+    One instance per ladder per process (`CONTROLS`, `ANTHROPIC_CONTROLS`
+    below). Keyed by endpoint and model because a gateway routinely serves
+    models of different generations behind one address, and the field that
+    works is the model's property as much as the server's.
+
+    `matcher(error, control)` is the rule for "this refused that control";
+    `announce` is whether a move to a rung that still sends something is
+    told (the omission is always told, by `control`).
     """
 
-    def __init__(self, controls=NO_THINKING_CONTROLS):
+    def __init__(
+        self, controls=NO_THINKING_CONTROLS, matcher=rejected_parameter, announce=True
+    ):
         self._controls = tuple(controls)
+        self._matcher = matcher
+        self._announce = announce
         self._accepted = {}
         self._warned = set()
+        # Parallel workers share the instance; the anthropic route's are
+        # threads. Held for the reads and the moves, never across a request.
+        self._lock = threading.Lock()
 
     def control(self, endpoint, model):
         """The spelling to send to this endpoint and model right now.
@@ -190,29 +272,51 @@ class ThinkingOff:
         at the moment the first request without a control goes out, and once.
         """
         key = (endpoint, model)
-        control = self._controls[self._accepted.get(key, 0)]
-        if not control and key not in self._warned:
+        with self._lock:
+            control = self._controls[self._accepted.get(key, 0)]
+            if control or key in self._warned:
+                return control
             self._warned.add(key)
-            print(NO_CONTROL_WARNING)
+        print(NO_CONTROL_WARNING)
         return control
 
-    def rejected(self, endpoint, model, error):
+    def _position(self, control):
+        for position, rung in enumerate(self._controls):
+            if rung == control:
+                return position
+        return None
+
+    def rejected(self, endpoint, model, error, sent=None):
         """Advance to the next spelling if `error` refused the one just sent.
 
         Returns whether the caller should send the request again. False for
         every error that is not this endpoint rejecting this field, and False
         once the ladder has run out — at which point `control` sends nothing
         and nothing can be rejected on its behalf again.
+
+        `sent` is the control the refused request carried, as `control` gave
+        it; None means the current rung, which is all a caller with one
+        request in flight needs. Requests in flight together were all built
+        before any refusal came back, so the ladder may already have moved
+        past what one of them carried: that refusal is read against what it
+        refused, and asks for the request again without moving the ladder a
+        second time.
         """
         key = (endpoint, model)
-        index = self._accepted.get(key, 0)
-        if not rejected_parameter(error, self._controls[index]):
-            return False
-        if index + 1 >= len(self._controls):
-            return False
-        self._accepted[key] = index + 1
-        following = self._controls[index + 1]
-        if following:
+        with self._lock:
+            index = self._accepted.get(key, 0)
+            position = index if sent is None else self._position(sent)
+            if position is None or position > index:
+                return False
+            if not self._matcher(error, self._controls[position]):
+                return False
+            if position < index:
+                return True
+            if index + 1 >= len(self._controls):
+                return False
+            self._accepted[key] = index + 1
+            following = self._controls[index + 1]
+        if following and self._announce:
             # The omission rung announces itself in `control`, with the
             # warning that says the ladder is spent; this line is only for
             # the moves that still have a field to send.
@@ -220,6 +324,22 @@ class ThinkingOff:
         return True
 
 
-# The process's cache. Read through the module (`reasoning.CONTROLS`) rather
+def anthropic_controls():
+    """A fresh negotiation over the anthropic ladder.
+
+    Silent on the move from `disabled` to `between_tools`: that move is the
+    format's answer for a whole model family, paid once per run on every
+    run that uses one, not an endpoint that failed to understand. Running
+    out is still told, by `control`.
+    """
+    return ThinkingOff(
+        ANTHROPIC_NO_THINKING_CONTROLS,
+        matcher=rejected_thinking_type,
+        announce=False,
+    )
+
+
+# The process's caches. Read through the module (`reasoning.CONTROLS`) rather
 # than imported by value, so a test can put a fresh one in place.
 CONTROLS = ThinkingOff()
+ANTHROPIC_CONTROLS = anthropic_controls()

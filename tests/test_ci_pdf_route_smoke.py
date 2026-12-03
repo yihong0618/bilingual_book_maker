@@ -11,7 +11,6 @@ the CI job's business, not every suite run's. The job asks for it by
 name: `pytest -p no:cacheprovider -m pdf_route_ci tests/test_ci_pdf_route_smoke.py`.
 """
 
-import importlib.util
 import subprocess
 import sys
 import zipfile
@@ -28,24 +27,17 @@ from pipeline_helpers import (  # noqa: E402
     write_pdf,
 )
 
+from book_maker.pipeline import cli as harness
 from book_maker.pipeline.bundle import Bundle  # noqa: E402
 
 pytestmark = pytest.mark.pdf_route_ci
 
-HARNESS = Path(__file__).resolve().parent.parent / "tools" / "pdf_to_book.py"
 RUNNER = Path(__file__).resolve().parent / "ci_fake_make_book.py"
 
 PAGES = (
     "The first page of a typed PDF, with a full sentence of prose on it.",
     "The second page of it, also a sentence long.",
 )
-
-
-def load_harness():
-    spec = importlib.util.spec_from_file_location("pdf_to_book", HARNESS)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def test_two_page_pdf_extracts_translates_and_exports(tmp_path, monkeypatch):
@@ -56,7 +48,6 @@ def test_two_page_pdf_extracts_translates_and_exports(tmp_path, monkeypatch):
 
     pdf = write_pdf(tmp_path / "ci_smoke.pdf", pages=PAGES)
     book = tmp_path / "ci_smoke_book"
-    harness = load_harness()
 
     def stage(*argv):
         code = harness.main(["--pandoc", pandoc, *argv])
@@ -94,7 +85,8 @@ def test_two_page_pdf_extracts_translates_and_exports(tmp_path, monkeypatch):
     for text in PAGES:
         original = body.find(text)
         assert original != -1, f"{text!r} is not in the EPUB"
-        translated = body.find(f"译:{text}", original)
+        # the stand-in's `译:` is written `译：` for a Chinese target
+        translated = body.find(f"译：{text}", original)
         assert translated != -1, f"no translation of {text!r} in the EPUB"
         between = body[original + len(text) : translated]
         assert '<div class="bbm-translation"' in between, between
@@ -146,4 +138,4 @@ def test_the_docker_smoke_runner_makes_a_bilingual_epub(tmp_path):
         )
     assert 'class="bbm-translation"' in body
     assert "first page" in body
-    assert "译:" in body
+    assert "译：" in body

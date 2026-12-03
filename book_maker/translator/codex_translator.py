@@ -548,7 +548,7 @@ class Codex(Base):
             f"(--no-context-compact) —[/bold cyan]"
         )
 
-    def _unit_text(self, text):
+    def _unit_text(self, text, template=None):
         """What the turn carries.
 
         Bare source by default — the thread instructions already say to
@@ -557,13 +557,14 @@ class Codex(Base):
         `--prompt` template is honored when given, since it may say more than
         that.
         """
-        if not self.prompt_template:
+        template = self.prompt_template if template is None else template
+        if not template:
             return text
-        return self.prompt_template.format(text=text, language=self.language, crlf="\n")
+        return template.format(text=text, language=self.language, crlf="\n")
 
     # ---- translation ------------------------------------------------------
 
-    def translate(self, text, needprint=True):
+    def translate(self, text, needprint=True, *, batch=None):
         # Serialized on purpose. Parallel chapters share this instance —
         # `_clone_translator_for_context` only clones translators carrying
         # `context_flag`, and a codex thread *is* the context, so there are no
@@ -578,7 +579,7 @@ class Codex(Base):
             # than with the thread instructions, which every later turn would
             # re-read.
             block = self.glossary.prompt_block(text) if self.glossary else ""
-            payload = self._unit_text(text)
+            payload = self._unit_text(text) if batch is None else batch.user_content
             payload = f"{block}\n\n{payload}" if block else payload
 
             translated = self._run_turn(thread_id, payload)
@@ -621,11 +622,7 @@ class Codex(Base):
         the source is the base's own segment count.
         """
         return self._do_batch_translate(
-            text_list,
-            self.prompt_template,
-            self.prompt_sys_msg,
-            BATCH_PROMPT,
-            self.translate,
+            text_list, BATCH_PROMPT, self._unit_text, self.translate
         )
 
     def _chat_completion(self, prompt, model=None):

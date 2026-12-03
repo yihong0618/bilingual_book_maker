@@ -39,12 +39,11 @@ DC_NS = epub.NAMESPACES["DC"]
 class StubModel:
     """A translator that knows its model and the host it talks to."""
 
-    TRANSLATION_ERROR_MARKER = None
     model = "x/y"
     api_base = "https://api.openai.com/v1"
 
     def __init__(self, *args, **kwargs):
-        self._fatal_error_detected = False
+        pass
 
     def translate(self, text):
         return f"T{text}"

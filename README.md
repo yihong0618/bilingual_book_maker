@@ -274,7 +274,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
   Priority: project-level `./bbm_providers.json` overrides global `~/.bbm/providers.json`.
 
-  `--model` names a model at that provider; without it the first of `default_models` is used.
+  `--model` names a model at that provider; without it the first of `default_models` is used, or, when it lists several, the run rotates across them, the first one first.
 
   ```shell
   python3 make_book.py --provider siliconflow --key sk-xxx --book_name test_books/animal_farm.epub --use_context session
@@ -548,6 +548,8 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
   Turn a PDF into a bilingual EPUB with a table of contents. See [PDF to bilingual EPUB](#pdf-to-bilingual-epub).
 
+- `--no-zh-punctuation`: keep the translation's punctuation as the model wrote it. By default, for a Chinese target, ASCII `, : ; ! ? ( )` next to Chinese text are written full-width. For a finished bundle: `python -m book_maker.pipeline punctuation <bundle>`, then `export`.
+
 - `--sentence_mode`:
 
   Translate EPUB text sentence by sentence instead of translating each paragraph as one
@@ -589,7 +591,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 - `--no-thinking`:
 
   Ask a reasoning model not to think before answering; on a paragraph of
-  prose it buys nothing and costs tokens and time.
+  prose it buys nothing and costs tokens and time. A small model may answer a very short text, such as a title, with a remark instead of a translation when it cannot think.
 
   ```shell
   python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --no-thinking
@@ -756,7 +758,7 @@ python3 make_book.py --book_name my_book.epub --key ${key} --plan-classify agent
 
 ### PDF to **bilingual** EPUB
 
-`--to-epub` turns a PDF into a reflowable bilingual EPUB with a table of contents: every paragraph followed by its translation, figures and display formulas kept as pictures. It needs the PDF extra, installed from a clone, and [Pandoc](https://pandoc.org/installing.html) 3.1.12 or newer; see [Installing the PDF extra](https://github.com/yihong0618/bilingual_book_maker/wiki/Installing-the-PDF-extra).
+`--to-epub` turns a PDF into a reflowable bilingual EPUB with a table of contents: every paragraph followed by its translation, figures and display formulas kept as pictures. It needs the PDF extra, installed from a clone or from PyPI (`pip install "bbook_maker[pdf]"`), and [Pandoc](https://pandoc.org/installing.html) 3.1.12 or newer; see [Installing the PDF extra](https://github.com/yihong0618/bilingual_book_maker/wiki/Installing-the-PDF-extra).
 
 ```shell
 pip install ".[pdf]"

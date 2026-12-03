@@ -7,7 +7,6 @@ Fixtures:
   div.poetry_line*; tests skip if the file is absent.
 """
 
-import copy as copy_mod
 import json
 import os
 import re
@@ -836,9 +835,6 @@ class TestPlanArtifact:
 
 class FakeModel:
     """Minimal translator satisfying EPUBBookLoader's expectations."""
-
-    TRANSLATION_ERROR_MARKER = None
-    _fatal_error_detected = False
 
     def __init__(self, key, language, **kwargs):
         self.list_calls = []
@@ -2153,23 +2149,6 @@ class TestEpubHardening:
             loader.make_bilingual_book()
         assert excinfo.value.code == 1
 
-    def test_clone_fatal_flag_propagates_without_an_exception(self, tmp_path):
-        # review finding: gemini marks itself fatal and returns error
-        # markers instead of raising, so a clone's death stayed invisible to
-        # the shared model and the other workers kept firing
-        loader, _ = _make_loader(tmp_path, FakeModel)
-        clone = copy_mod.copy(loader.translate_model)
-        clone.context_list = []
-        clone.context_translated_list = []
-
-        def marker_return(text_list):
-            clone._fatal_error_detected = True
-            return [clone.TRANSLATION_ERROR_MARKER] * len(text_list)
-
-        clone.translate_list = marker_return
-        loader._translate_texts_aligned(["one", "two"], clone)
-        assert loader.translate_model._fatal_error_detected
-
     def test_recovery_book_replay_honors_file_filters(self, tmp_path):
         # review finding: the positional cache is written over the filtered
         # item sequence, so a recovery book that walks every document
@@ -3269,9 +3248,9 @@ class TestRerunCommandRedaction:
             return EPUBBookLoader._rerun_command()
 
     def test_an_abbreviated_key_flag_is_redacted(self):
-        # argparse accepts any unambiguous abbreviation, so `--openai_k` is a
-        # working spelling of `--openai_key` — and an exact-name lookup would
-        # print the key it carries straight back at the user.
+        # The parser refuses `--openai_k`, but this line is rebuilt from argv
+        # as typed, and a command the parser refused must not print a key
+        # either: an exact-name lookup would echo the key it carries.
         line = self._rerun(
             ["make_book.py", "--book_name", "b.epub", "--openai_k", "sk-live-secret"]
         )
@@ -3334,16 +3313,29 @@ class TestRerunCommandRedaction:
         assert command == "python3 make_book.py --language monkey"
 
     def test_every_key_flag_the_cli_accepts_has_a_placeholder(self):
-        # a new vendor flag added to the CLI without a row in the table would
-        # print its key in the clear, and nothing else here would notice
-        import book_maker.cli as cli_mod
-        from book_maker.loader.epub_loader import KEY_FLAG_ENV
+        from book_maker.cli import build_parser
 
-        declared = set(
-            re.findall(r'"(--[a-z_]*key[a-z_]*)"', Path(cli_mod.__file__).read_text())
-        )
-        assert declared, "the flag scan found nothing, so it proves nothing"
-        assert declared <= set(KEY_FLAG_ENV)
+        for action in build_parser()._actions:
+            if any("key" in flag for flag in action.option_strings):
+                assert action.credential_env
+                for flag in action.option_strings:
+                    command = self._rerun(["make_book.py", flag, "private-value"])
+                    assert "private-value" not in command
+                    assert f'"${action.credential_env}"' in command
+
+    @pytest.mark.parametrize(
+        "flag", ["--api_base", "--img-base-url", "--classify-base-url", "--proxy"]
+    )
+    def test_a_credentialed_address_keeps_only_its_public_parts(self, flag):
+        base = "https://name:secret@[::1]:8080/path?token=private"
+        for args in ([flag, base], [f"{flag}={base}"]):
+            command = self._rerun(["make_book.py", *args])
+            assert (
+                "name" not in command
+                and "secret" not in command
+                and "private" not in command
+            )
+            assert "https://[::1]:8080/path" in command
 
     def test_the_key_is_absent_from_a_real_handoff(self, tmp_path, capsys):
         loader, _ = _make_loader(tmp_path, FakeModel)

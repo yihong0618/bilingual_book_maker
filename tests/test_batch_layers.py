@@ -225,7 +225,6 @@ class TestGeminiRaisesBatchMismatch:
 
         g = Gemini.__new__(Gemini)
         g.interval = 0
-        g._fatal_error_detected = False
         return g, payload
 
     def test_a_short_reply_raises_instead_of_returning_none(self):
@@ -243,11 +242,8 @@ class TestGeminiRaisesBatchMismatch:
         body = json.dumps({"translated_paragraphs": ["一", "二"]})
         assert g._parse_batch_response(body, 2) == ["一", "二"]
 
-    def test_a_mismatch_is_not_retried(self):
-        from book_maker.translator.gemini_translator import _should_retry
-
-        assert _should_retry(BatchMismatch("nope")) is False
-        assert _should_retry(ValueError("transient")) is True
+    # That a mismatch is sent once and never retried is measured on the wire:
+    # tests/test_vendor_requests.py, test_a_misaligned_gemini_reply_is_raised_and_forgotten.
 
 
 # --------------------------------------- markers through the insertion path
@@ -260,14 +256,11 @@ def _fp(html):
 
 def _loader():
     loader = EPUBBookLoader.__new__(EPUBBookLoader)
-    loader.translate_model = SimpleNamespace(TRANSLATION_ERROR_MARKER=None)
     loader.language_tag = "zh-Hant"
     loader.translation_style = ""
     loader.single_translate = False
     loader.exclude_translate_tags = "sup,code"
-    loader.helper = EPUBBookLoaderHelper(
-        SimpleNamespace(TRANSLATION_ERROR_MARKER=None), "", False, "zh-Hant"
-    )
+    loader.helper = EPUBBookLoaderHelper(SimpleNamespace(), "", False, "zh-Hant")
     return loader
 
 
@@ -452,8 +445,6 @@ class TestReconcileAgainstIssuedTokens:
 class TestTagModeBatchMismatch:
     def _model(self):
         class Model:
-            TRANSLATION_ERROR_MARKER = None
-
             def __init__(self):
                 self.singles = []
 

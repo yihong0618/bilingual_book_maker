@@ -15,14 +15,14 @@ writes). The copy is made after the export has validated its navigation, so
 the file next to the PDF is never a half-built one.
 """
 
-import os
 import shutil
-import tempfile
+from book_maker.files import replacement_for
+from book_maker.provider_loader import provider_notices
 from pathlib import Path
 from types import SimpleNamespace
 
 from .bundle import Bundle, parse_ocr_lang, parse_pages
-from .epub_export import export_epub
+from .epub_export import SavedExportFailed, export_epub
 from .errors import PipelineError
 from .messages import (
     PANDOC_ON_PATH,
@@ -64,6 +64,10 @@ OWNED_OPTIONS = (
     "--no-gpu",
     "--no-formula-images",
     "--ocr-replace-layer",
+    # How a Chinese translation's punctuation is written into the book, not
+    # what the model is asked: kept out of the translation run (where row
+    # C39 would warn) and of its fingerprint.
+    "--no-zh-punctuation",
 )
 OWNED_VALUE_OPTIONS = (
     "--book_name",
@@ -152,6 +156,7 @@ def epub_path(pdf_path, pages=None):
     return pdf.parent / f"{selection_stem(pdf, pages)}{EPUB_SUFFIX}"
 
 
+@provider_notices()
 def pdf_to_epub(
     pdf_path,
     argv,
@@ -170,6 +175,7 @@ def pdf_to_epub(
     pandoc=None,
     figure_policy=FIGURE_POLICY_DEFAULT,
     pdf_parser=PDF_PARSER,
+    zh_punctuation=True,
     prepare_stage=prepare,
     figure_stage=render_figures,
     translate_stage=translate_bundle,
@@ -180,6 +186,9 @@ def pdf_to_epub(
     `pdf_parser` picks the engine that reads a PDF: docling (local models)
     or datalab (the hosted Convert API). A Markdown file -- one Datalab
     wrote earlier, say -- is imported instead, and neither engine runs.
+
+    `zh_punctuation` False (`--no-zh-punctuation`) keeps a Chinese
+    translation's ASCII punctuation as the model wrote it.
 
     The stage functions are parameters so the routing can be tested without
     a PDF parser, a model or Pandoc; the defaults are the real stages and
@@ -239,13 +248,7 @@ def pdf_to_epub(
 
         structure = image_request(image, translation)
 
-    # Created here only when there is no directory yet (the stages are
-    # handed a bundle). An existing one is left to the stage, which creates
-    # what it needs after refusing to replace an edited source.md, so a
-    # refusal leaves that directory as it was.
     bundle = Bundle(bundle_path(pdf, pages))
-    if not bundle.root.exists():
-        bundle.create()
     print(TO_EPUB_BUNDLE.format(path=bundle.root))
     prepare_stage(
         bundle,
@@ -258,6 +261,7 @@ def pdf_to_epub(
         formula_images=formula_images,
         progress=not quiet,
         structure=structure,
+        before_extract=lambda: parse_bbm_options(options, require_key=True),
         # Handed on only when asked for, as the stage's seams take it.
         **({"parser": parser} if parser != PDF_PARSER else {}),
         **({"ocr_replace_layer": True} if ocr_replace_layer else {}),
@@ -272,7 +276,13 @@ def pdf_to_epub(
     figure_stage(bundle, pdf, figure_policy)
     destination = epub_path(pdf, pages)
     try:
-        translate_stage(bundle, options, pandoc=executable)
+        translate_stage(
+            bundle,
+            options,
+            pandoc=executable,
+            # Handed on only when turned off, as the stage's seams take it.
+            **({} if zh_punctuation else {"zh_punctuation": False}),
+        )
     except BilingualEdited as edited:
         # The translate stage refuses a hand-edited book_bilingual.md
         # without knowing this route's copy; the route's refusal names the
@@ -280,31 +290,25 @@ def pdf_to_epub(
         # export writes nothing beside the PDF (lead 260925, Codex review
         # 01a0dc74, docs/260925-docs-SKILL_FIELD_TEST_FRICTIONS.md).
         raise edited.naming_copy(destination) from None
-    built = export_stage(bundle, pandoc=executable)
+    try:
+        built = export_stage(bundle, pandoc=executable)
+    except SavedExportFailed as refused:
+        # The same for the export's check of the finished book_bilingual.md:
+        # its refusal names the export, and the route's the copy as well.
+        raise refused.naming_copy(destination) from None
 
     # Only now, with a validated book in the bundle: a copy made from a
     # failed export would put a broken EPUB under the name a reader opens.
     # Through a sibling and a rename: a copy that dies halfway must not
     # leave a truncated file under the name a reader opens, and a previous
     # good book under that name survives until the new one is complete.
-    # The sibling's name is this invocation's own (`mkstemp`), so two runs
-    # writing the same book do not share, or delete, each other's partial
-    # file (Codex review 01a0dc74).
-    partial = None
     try:
-        handle, name = tempfile.mkstemp(
-            dir=destination.parent, prefix=f"{destination.name}.", suffix=".part"
-        )
-        os.close(handle)
-        partial = Path(name)
-        shutil.copyfile(built, partial)
-        # mkstemp makes the file owner-only; the book keeps the bundle
-        # EPUB's permissions, as a plain copy would.
-        shutil.copymode(built, partial)
-        os.replace(partial, destination)
+        with replacement_for(destination) as candidate:
+            shutil.copyfile(built, candidate)
+            shutil.copymode(built, candidate)
     except OSError as err:
-        if partial is not None:
-            partial.unlink(missing_ok=True)
-        raise PipelineError(f"could not save {destination}: {err}", stage="export")
+        raise SavedExportFailed(
+            bundle, f"could not save {destination}: {err}"
+        ).naming_copy(destination) from None
     print(TO_EPUB_COPY.format(path=destination))
     return destination

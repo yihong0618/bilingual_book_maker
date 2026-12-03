@@ -13,7 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import requests
 
+from book_maker.request_retry import RequestRefused
 from book_maker.vendor import deeplx
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,10 +113,19 @@ class TestWhatTheEndpointRefuses:
             deeplx.translate("hi")
         assert "blocked by DeepL" in str(blocked.value)
 
-    def test_any_other_failure_answers_none_as_upstream_did(self, monkeypatch, capsys):
+    # Upstream printed any other status and answered None, which the route
+    # wrote into the book as the word "None". It raises now: weather as an
+    # HTTPError the route waits out, a definitive refusal as one.
+    def test_a_server_failure_raises_for_the_route_to_wait_out(self, monkeypatch):
         monkeypatch.setattr(deeplx.requests, "post", Recorder(status_code=503))
-        assert deeplx.translate("hi") is None
-        assert "503" in capsys.readouterr().out
+        with pytest.raises(requests.HTTPError, match="503"):
+            deeplx.translate("hi")
+
+    def test_a_refusal_raises_with_the_endpoints_reason(self, monkeypatch):
+        recorder = Recorder({"error": {"message": "unsupported client"}}, 403)
+        monkeypatch.setattr(deeplx.requests, "post", recorder)
+        with pytest.raises(RequestRefused, match="403.*unsupported client"):
+            deeplx.translate("hi")
 
 
 class TestTheTimestampRule:

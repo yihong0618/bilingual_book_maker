@@ -5,7 +5,7 @@ the user has said to use it**. Do not lint before asking. The format itself,
 with examples, is on `docs/en/prompt.md`; this file is the checklist to run
 against the user's file before the first paid run.
 
-## The contract (`book_maker/cli.py:parse_prompt_arg`)
+## The contract (`book_maker/prompt_options.py:parse_prompt_arg`)
 
 - `.json`: an object with **only** the keys `user` (required), `system` and
   `style` (both optional). Any other key is rejected outright.

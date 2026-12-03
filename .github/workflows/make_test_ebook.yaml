@@ -71,29 +71,22 @@ jobs:
             grep -q "first page" ci_smoke_book/source.md
             grep -q "second page" ci_smoke_book/source.md
 
-      # The route end to end on the same two pages: extract, translate with
-      # the test suite's fixed stand-in translator (no model, no key), export
-      # with Pandoc, then the EPUB is opened and its contents entry, both
-      # phrases and each one's translation beside it are checked. A pytest
-      # file because the stand-in is registered in-process; its marker keeps
-      # it out of every other pytest run.
-      - name: PDF route end to end (extract, translate, export)
+      # These contracts use the installed serializer, backend, OCR settings
+      # and layout types. A skip is not a pass in the job that supplies them.
+      # The end-to-end route uses the suite's stand-in translation provider.
+      - name: PDF route and installed docling contracts
         run: |
-            pip install pytest
-            python -m pytest -q -p no:cacheprovider -m pdf_route_ci tests/test_ci_pdf_route_smoke.py
-
-      # The page-by-page export leans on docling-core's private
-      # `_with_pictures_refs`, and pyproject admits docling up to 3; the
-      # contract is pinned in this file, which the base job skips (no
-      # docling there). Here everything it needs is installed, so a skip
-      # is a failure.
-      - name: docling-core contract (the page-by-page export)
-        run: |
-            set -o pipefail
-            python -m pytest -q -p no:cacheprovider -rs tests/test_pdf_ocr_replace_layer.py | tee docling_contract.log
-            if grep -q '^SKIPPED' docling_contract.log; then
-              echo "::error::a docling contract test was skipped where docling is installed"; exit 1
-            fi
+          pip install pytest
+          set -o pipefail
+          python -m pytest -q -p no:cacheprovider -rs -m 'not corpus and not live_provider' \
+            tests/test_bundle_pipeline.py tests/test_datalab_adapter.py \
+            tests/test_ci_pdf_route_smoke.py tests/test_docling_adapter.py \
+            tests/test_pdf_decisions.py tests/test_pdf_figures.py tests/test_pdf_formula.py \
+            tests/test_pdf_headings.py tests/test_pdf_ocr_replace_layer.py tests/test_pdf_render.py \
+            tests/test_pdf_source_edit_guard.py tests/test_pdf_structure_wiring.py | tee docling_contract.log
+          if grep -q '^SKIPPED' docling_contract.log; then
+            echo "::error::a docling contract test was skipped where docling is installed"; exit 1
+          fi
 
   # The acceptance gate: every one of the 45 IDPF epub3-samples books
   # (release 20230704) must partition, classify and round-trip into a book

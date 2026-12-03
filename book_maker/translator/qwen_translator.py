@@ -1,10 +1,20 @@
 import time
 from rich import print
-from openai import OpenAI
+from openai import APIStatusError, OpenAI
 
+from ..request_retry import patient_retry, raise_if_refused
 from .base_translator import Base, NO_PROMPT_SECTIONS
 
 QWEN_MODELS = ("qwen-mt-turbo", "qwen-mt-plus")
+
+
+UNKNOWN_MODEL = "unknown qwen model '{model}'; expected one of {choices}"
+
+
+def qwen_model_error(model):
+    if model not in QWEN_MODELS:
+        return UNKNOWN_MODEL.format(model=model, choices=", ".join(QWEN_MODELS))
+    return None
 
 
 class QwenTranslator(Base):
@@ -27,6 +37,10 @@ class QwenTranslator(Base):
 
     # The window a request carries as `tm_list` when the command names none.
     DEFAULT_CONTEXT_PARAGRAPH_LIMIT = 5
+
+    # `translate` waits out its own failures (`request_retry`), so no loader
+    # wraps it in a second wait.
+    owns_request_retries = True
 
     # Language mapping from bilingual_book_maker format to Qwen language codes
     LANGUAGE_MAP = {
@@ -93,8 +107,10 @@ class QwenTranslator(Base):
 
         # API configuration
         self.api_base = api_base or "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        # No SDK retries: each would be another request and a wait nobody
+        # sees. Every retry is the shared policy's, one line each.
         self.client = OpenAI(
-            api_key=next(self.keys), base_url=self.api_base, timeout=60
+            api_key=next(self.keys), base_url=self.api_base, timeout=60, max_retries=0
         )
 
         # Model configuration
@@ -204,11 +220,6 @@ class QwenTranslator(Base):
             self.context_list.pop(0)
             self.context_translated_list.pop(0)
 
-    @staticmethod
-    def _is_rate_limit_error(error):
-        message = str(error)
-        return "429" in message or "limit_requests" in message
-
     def _pace_request(self):
         if self.request_interval <= 0:
             return
@@ -219,65 +230,36 @@ class QwenTranslator(Base):
         self._last_request_at = time.time()
 
     def translate(self, text):
-        """Main translation method"""
+        """Qwen-MT's translation of `text`, or the error that stopped it."""
         start_time = time.time()
+        t_text = self._request(text)
+        # Only an answer joins the translation memory.
+        self.save_context(text, t_text)
+        print(f"[dim]Translation time: {time.time() - start_time:.2f}s[/dim]")
+        return t_text
 
-        attempt_count = 0
-        max_attempts = 6
-        t_text = ""
-
-        while attempt_count < max_attempts:
-            try:
-                self.rotate_key()
-
-                # Prepare messages
-                messages = [{"role": "user", "content": text}]
-
-                # Create translation options
-                translation_options = self._create_translation_options()
-
-                # Make API request
-                self._pace_request()
-                completion = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    extra_body={"translation_options": translation_options},
-                )
-
-                self._note_usage(completion)
-
-                # Extract translated text
-                if completion.choices[0].message.content:
-                    t_text = completion.choices[0].message.content.strip()
-                else:
-                    t_text = ""
-
-                # Save to context for translation memory
-                if self.context_flag and t_text:
-                    self.save_context(text, t_text)
-
-                break
-
-            except Exception as e:
-                attempt_count += 1
-                is_rate_limit = self._is_rate_limit_error(e)
-                print(
-                    f"[red]Translation attempt {attempt_count} failed: {str(e)}[/red]"
-                )
-
-                if attempt_count >= max_attempts:
-                    if is_rate_limit:
-                        raise
-                    print(
-                        f"[red]Translation failed after {max_attempts} attempts[/red]"
-                    )
-                    t_text = text  # Fallback to original text
-                else:
-                    time.sleep(min(60, 10 * attempt_count) if is_rate_limit else 1)
-
-        end_time = time.time()
-        print(f"[dim]Translation time: {end_time - start_time:.2f}s[/dim]")
-
+    @patient_retry()
+    def _request(self, text):
+        """One request for `text`; the shared policy decides about the next."""
+        self.rotate_key()
+        self._pace_request()
+        try:
+            completion = self.client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "user", "content": text}],
+                extra_body={"translation_options": self._create_translation_options()},
+            )
+        except APIStatusError as e:
+            # The SDK names only some 4xx; a 402 or 413 would otherwise wait
+            # for ever.
+            raise_if_refused("Qwen", e.status_code, e.message)
+            raise
+        self._note_usage(completion)
+        t_text = (completion.choices[0].message.content or "").strip()
+        if not t_text:
+            # an answer with nothing in it is not a translation; asked again
+            # like any reply that could not be read
+            raise ValueError("Qwen answered with an empty translation")
         return t_text
 
     def set_terminology(self, terminology):
@@ -320,11 +302,9 @@ class QwenTranslator(Base):
         # set_qwen_model substitutes qwen-mt-turbo for anything it does not
         # recognize. Silently translating a whole book on a model the user did
         # not ask for — and billing it — is not a recovery.
-        if models[0] not in QWEN_MODELS:
-            raise ValueError(
-                f"unknown qwen model '{models[0]}'; expected one of "
-                f"{', '.join(QWEN_MODELS)}"
-            )
+        error = qwen_model_error(models[0])
+        if error:
+            raise ValueError(error)
         self.set_qwen_model(models[0])
 
     def set_qwen_model(self, model_name):

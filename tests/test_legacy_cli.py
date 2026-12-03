@@ -235,6 +235,73 @@ class TestVendorRoutes:
 
 
 class TestKeys:
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize(
+        "args,expected",
+        [
+            (["--model", "groq"], "groq-sentinel"),
+            (["--api_format=groq", "--model", "real-id"], "groq-sentinel"),
+            (["--model", "gpt4o"], "openai-sentinel"),
+            (["--model", "qwen-mt-plus", "--api_format", "openai"], "openai-sentinel"),
+            (["--api_format", "openai", "--api_format", "groq"], "groq-sentinel"),
+        ],
+    )
+    def test_two_legacy_keys_follow_the_effective_route(self, reverse, args, expected):
+        keys = ["--openai_key=openai-sentinel", "--groq_key=groq-sentinel"]
+        if reverse:
+            keys.reverse()
+        result = translate_legacy_argv([*keys, *args])
+        assert result.argv.count("--key") == 1
+        assert result.argv[result.argv.index("--key") + 1] == expected
+        assert "sentinel" not in " ".join(result.notices)
+
+    def test_an_inferred_alias_route_respects_the_base_override(self):
+        assert (
+            flags(
+                "--model",
+                "claude",
+                "--api_base",
+                "https://gateway.example/v1",
+                "--claude_key",
+                "claude-value",
+                "--openai_key",
+                "gateway-value",
+            )["--key"]
+            == "gateway-value"
+        )
+
+    @pytest.mark.parametrize("flag", ["--key", "--api_key"])
+    def test_modern_key_wins_even_without_a_deciding_route(self, flag):
+        from book_maker.cli import parse_args
+
+        result = translate_legacy_argv(
+            [flag, "modern", "--openai_key=one-sentinel", "--groq_key=two-sentinel"]
+        )
+        assert parse_args(result.argv).key == "modern"
+        assert "sentinel" not in str(result)
+
+    def test_an_abbreviated_modern_key_is_a_parse_error(self, capsys):
+        # `--ke` is no spelling of `--key`: the shim leaves it for the
+        # parser, which takes no abbreviation.
+        from book_maker.cli import parse_args
+
+        result = translate_legacy_argv(["--ke", "modern", "--openai_key=one-sentinel"])
+        with pytest.raises(SystemExit) as err:
+            parse_args(result.argv)
+        assert err.value.code == 2
+        assert "unrecognized arguments: --ke" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_ambiguous_keys_are_refused_without_printing_values(self, reverse):
+        keys = ["--groq_key=one-sentinel", "--openai_key=two-sentinel"]
+        if reverse:
+            keys.reverse()
+        with pytest.raises(SystemExit) as err:
+            rewrite("--model", "real-id", *keys)
+        message = str(err.value)
+        assert "--groq_key" in message and "--openai_key" in message
+        assert "sentinel" not in message
+
     @pytest.mark.parametrize(
         "flag",
         [
@@ -483,3 +550,48 @@ class TestCodex:
             "openai",
         ]
         assert notices("--api_format", "openai", "--model", "codex") == ""
+
+
+def test_a_full_claude_id_sends_only_the_claude_key(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from book_maker.cli import main
+
+    send = Mock(
+        return_value=SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="Translated.")],
+            stop_reason="end_turn",
+        )
+    )
+    client = Mock(return_value=SimpleNamespace(messages=SimpleNamespace(create=send)))
+    monkeypatch.setattr("book_maker.translator.claude_translator.Anthropic", client)
+    source = tmp_path / "book.txt"
+    source.write_text("Source text.")
+    main(
+        [
+            "--book_name",
+            str(source),
+            "--model",
+            "claude-sonnet-4-6",
+            "--openai_key",
+            "unused-key",
+            "--claude_key",
+            "chosen-key",
+        ]
+    )
+    assert client.call_args.kwargs["api_key"] == "chosen-key"
+    assert send.call_count == 1
+    assert "Translated." in (tmp_path / "book_bilingual.txt").read_text()
+
+
+@pytest.mark.parametrize(
+    ("model", "base", "key"),
+    [
+        ("claude-sonnet-4-6", [], "C"),
+        ("claude-sonnet-4-6", ["--api_base", "https://gw.example/v1"], "C"),
+        ("gpt-5", [], "O"),
+    ],
+)
+def test_old_key_flags_follow_the_named_family(model, base, key):
+    argv = rewrite("--model", model, *base, "--openai_key", "O", "--claude_key", "C")
+    assert argv[argv.index("--key") + 1] == key
