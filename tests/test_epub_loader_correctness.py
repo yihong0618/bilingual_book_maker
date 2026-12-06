@@ -203,6 +203,23 @@ def _document_texts(path):
     }
 
 
+def test_console_translation_output_escapes_rich_markup(
+    tmp_path, monkeypatch, capsys
+):
+    phonetic_tag = "[/juːˈtəʊpɪə/]"
+    loader, output = _make_loader(
+        tmp_path,
+        monkeypatch,
+        [("chapter.xhtml", [phonetic_tag])],
+    )
+
+    loader.make_bilingual_book()
+
+    captured = capsys.readouterr()
+    assert phonetic_tag in captured.out
+    assert output.exists()
+
+
 def test_plan_mode_preserves_translated_imported_nav_and_manifest(
     tmp_path, monkeypatch
 ):

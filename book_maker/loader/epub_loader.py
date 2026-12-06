@@ -2946,8 +2946,8 @@ class EPUBBookLoader(BaseBookLoader):
                 insert(k, p, t)
                 self.p_to_save.append(t)
                 if not self.quiet:
-                    print(text)
-                    print(f"[bold green]{t}[/bold green]")
+                    print(escape(text))
+                    print(f"[bold green]{escape(t)}[/bold green]")
                     print()
             else:
                 # Resumed from cache
