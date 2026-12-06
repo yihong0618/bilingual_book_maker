@@ -203,9 +203,7 @@ def _document_texts(path):
     }
 
 
-def test_console_translation_output_escapes_rich_markup(
-    tmp_path, monkeypatch, capsys
-):
+def test_console_translation_output_escapes_rich_markup(tmp_path, monkeypatch, capsys):
     phonetic_tag = "[/juːˈtəʊpɪə/]"
     loader, output = _make_loader(
         tmp_path,
