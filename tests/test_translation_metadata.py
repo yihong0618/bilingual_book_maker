@@ -813,10 +813,12 @@ def _old_shape_book(tmp_path):
         "AI translation (old/model, 2025).\n"
         "Original text unaltered; translation quality not verified.",
     )
-    colophon = epub.EpubHtml(
-        title="Translation note", file_name="bbm_translation_note.xhtml", lang="en"
+    # Keep the legacy generator meta verbatim; EpubHtml rebuilds the head.
+    colophon = epub.EpubItem(
+        uid="bbm-translation-note",
+        file_name="bbm_translation_note.xhtml",
+        media_type="application/xhtml+xml",
     )
-    colophon.id = "bbm-translation-note"
     colophon.content = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<html xmlns="http://www.w3.org/1999/xhtml">\n  <head>\n'

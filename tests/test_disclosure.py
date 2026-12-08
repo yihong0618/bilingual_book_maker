@@ -545,10 +545,12 @@ def test_a_rebuild_with_disclosure_off_carries_no_prior_line(tmp_path):
 
 def _old_apparatus_source():
     """A book carrying every piece of the apparatus this build dropped."""
-    colophon = epub.EpubHtml(
-        title="Translation note", file_name=LEGACY_COLOPHON_FILE, lang="en"
+    # Keep the legacy generator meta verbatim; EpubHtml rebuilds the head.
+    colophon = epub.EpubItem(
+        uid=LEGACY_COLOPHON_ID,
+        file_name=LEGACY_COLOPHON_FILE,
+        media_type="application/xhtml+xml",
     )
-    colophon.id = LEGACY_COLOPHON_ID
     colophon.content = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<html xmlns="http://www.w3.org/1999/xhtml">\n  <head>\n'
