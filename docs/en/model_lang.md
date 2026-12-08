@@ -148,6 +148,7 @@ is cheaper.
 | OpenRouter | `https://openrouter.ai/api/v1` |
 | Azure OpenAI | the deployment's OpenAI-compatible URL; `--model` names the deployment |
 | Ollama | `http://localhost:11434/v1` |
+| Rapid-MLX (Apple Silicon) | `http://localhost:8000/v1` |
 | vLLM / LM Studio / llama.cpp | whatever host they serve |
 
 ```sh
