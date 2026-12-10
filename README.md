@@ -99,7 +99,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   OpenAI's own API, and `--model` for `gpt-6-luna`.
 - Or translate through `--provider`: `bbm_providers.example.json` has an
   entry for each vendor below (Gemini, Qwen, xAI, Groq, OrcaRouter, Ollama,
-  LiteLLM, SiliconFlow, OpenRouter). Copy it to
+  LiteLLM, SiliconFlow, OpenRouter, Nodecode). Copy it to
   `bbm_providers.json`, set the key in it, and `--provider gemini` uses the
   Gemini API from it.
 - `--use_context session` translates in session mode; the history compacts
@@ -192,6 +192,16 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   ```
 
   To name one model instead: `--provider orcarouter --model <id>`.
+
+* [Nodecode](https://nodecode.ai/docs/cyber)
+
+  OpenAI-compatible endpoint serving `nodecode-cyber-v1` (prompt caching and
+  zero data retention). `--provider nodecode` uses the entry in
+  `bbm_providers.example.json` with `--key` or `NODECODE_API_KEY`.
+
+  ```shell
+  python3 make_book.py --book_name test_books/animal_farm.epub --provider nodecode --key ${nodecode_key} --use_context session
+  ```
 
 * [Ollama](https://github.com/ollama/ollama)
 

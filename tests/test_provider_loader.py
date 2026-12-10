@@ -399,6 +399,19 @@ class TestShippedExample:
         for name, entry in config["providers"].items():
             validate_provider(name, entry)
 
+    def test_the_shipped_nodecode_entry_resolves_as_openai_compatible(
+        self, configs, monkeypatch
+    ):
+        shipped = Path(__file__).resolve().parent.parent / "bbm_providers.example.json"
+        monkeypatch.setattr(provider_loader, "EXAMPLE_CONFIG_PATH", shipped)
+
+        route = resolve_provider("nodecode")
+
+        assert route.api_format == "openai"
+        assert route.api_base == "https://api.nodecode.ai/v1"
+        assert route.models == ["nodecode-cyber-v1"]
+        assert route.env_key == "NODECODE_API_KEY"
+
 
 class TestEndpointFields:
     """`img_*` / `classify_*` (packet F, 260923): an entry may name the
