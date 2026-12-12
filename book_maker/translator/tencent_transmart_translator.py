@@ -2,6 +2,8 @@ import time
 import uuid
 import requests
 
+from book_maker.utils import TO_LANGUAGE_CODE
+
 from ..request_retry import patient_retry, raise_if_refused
 from .base_translator import Base, NO_PROMPT_SECTIONS
 
@@ -9,6 +11,28 @@ from .base_translator import Base, NO_PROMPT_SECTIONS
 # `requests` waits for ever by default, and the analysis request had no
 # limit at all.
 TIMEOUT = (10, 30)
+
+# The tags TranSmart's one Chinese (`zh`, Simplified) serves.
+SIMPLIFIED_CHINESE = ("zh", "zh-hans", "zh-cn", "zh-sg")
+
+
+def transmart_target(language):
+    """The target `lang` TranSmart is asked for, from a `--language` name or tag.
+
+    This route serves Chinese and English only. Anything else used to fall
+    through to `zh`, so a French book came back in Chinese, as did
+    `--language English`, whose title-cased name missed the old match; it
+    is refused by name instead.
+    """
+    code = TO_LANGUAGE_CODE.get(language.lower(), language).lower()
+    if code in SIMPLIFIED_CHINESE:
+        return "zh"
+    if code.split("-")[0] == "en":
+        return "en"
+    raise ValueError(
+        f"Tencent TranSmart does not support {language}: it translates into "
+        "Chinese and English"
+    )
 
 
 class TencentTranSmart(Base):
@@ -35,9 +59,7 @@ class TencentTranSmart(Base):
         }
         self.uuid = str(uuid.uuid4())
         self.session = requests.Session()
-        self.translate_type = "zh"
-        if self.language == "english":
-            self.translate_type = "en"
+        self.translate_type = transmart_target(language)
 
     def rotate_key(self):
         pass
