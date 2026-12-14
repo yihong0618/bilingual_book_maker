@@ -11,8 +11,8 @@
 | `google` | 谷歌翻译的公开网页端点 | 无 | 大多数语言；源语言自动检测 |
 | `deepl` | 通过 RapidAPI 上的 [DeepL Translator](https://rapidapi.com/splintPRO/api/dpl-translator) 使用 DeepL | `--key`，或 `BBM_DEEPL_API_KEY` | DeepL 支持的语言；其他语言会以 `DeepL do not support …` 拒绝 |
 | `deeplfree` | DeepL 的免费网页端点 | 无 | DeepL 支持的语言 |
-| `caiyun` | [彩云小译](https://fanyi.caiyunapp.com) | `--key`，或 `BBM_CAIYUN_API_KEY` | 简体中文、英语、日语 |
-| `tencent` | [腾讯交互翻译](https://transmart.qq.com) | 无 | 中文或英语 |
+| `caiyun` | [彩云小译](https://fanyi.caiyunapp.com) | `--key`，或 `BBM_CAIYUN_API_KEY` | 简体中文、英语、日语；其他语言会以 `Caiyun does not support …` 拒绝 |
+| `tencent` | [腾讯交互翻译](https://transmart.qq.com) | 无 | 简体中文或英语；其他语言会以 `Tencent TranSmart does not support …` 拒绝 |
 | `customapi` | 你自己的 HTTP 服务 | 无；地址写在 `--api_base` | 取决于你的服务 |
 
 两条 DeepL 路线都把源语言当作英语发送。请用它们翻译英文书。

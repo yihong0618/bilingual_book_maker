@@ -11,8 +11,8 @@ Pick one with `--api_format`.
 | `google` | Google Translate's public web endpoint | none | most; the source is detected |
 | `deepl` | DeepL through the RapidAPI [DeepL Translator](https://rapidapi.com/splintPRO/api/dpl-translator) | `--key`, or `BBM_DEEPL_API_KEY` | DeepL's list; others are refused with `DeepL do not support …` |
 | `deeplfree` | DeepL's free web endpoint | none | DeepL's list |
-| `caiyun` | [Caiyun](https://fanyi.caiyunapp.com) | `--key`, or `BBM_CAIYUN_API_KEY` | Simplified Chinese, English, Japanese |
-| `tencent` | [Tencent TranSmart](https://transmart.qq.com) | none | Chinese or English |
+| `caiyun` | [Caiyun](https://fanyi.caiyunapp.com) | `--key`, or `BBM_CAIYUN_API_KEY` | Simplified Chinese, English, Japanese; others are refused with `Caiyun does not support …` |
+| `tencent` | [Tencent TranSmart](https://transmart.qq.com) | none | Simplified Chinese or English; others are refused with `Tencent TranSmart does not support …` |
 | `customapi` | your own HTTP service | none; the address goes in `--api_base` | whatever your service does |
 
 Both DeepL routes send the source as English. Use them for English books.

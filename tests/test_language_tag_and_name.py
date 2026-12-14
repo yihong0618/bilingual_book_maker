@@ -238,6 +238,14 @@ class TestTheFieldName:
 
 from book_maker.translator.deepl_translator import DeepL, deepl_target  # noqa: E402
 from book_maker.translator.google_translator import Google, google_target  # noqa: E402
+from book_maker.translator.caiyun_translator import (  # noqa: E402
+    Caiyun,
+    caiyun_trans_type,
+)
+from book_maker.translator.tencent_transmart_translator import (  # noqa: E402
+    TencentTranSmart,
+    transmart_target,
+)
 
 
 class TestTheEnginesSpellItTheirOwnWay:
@@ -291,6 +299,44 @@ class TestTheEnginesSpellItTheirOwnWay:
     def test_deepl_still_refuses_a_language_it_does_not_have(self):
         with pytest.raises(Exception, match="DeepL do not support"):
             DeepL("k", "Klingon")
+
+    def test_caiyun_asks_for_the_three_targets_it_has(self):
+        assert caiyun_trans_type("simplified chinese") == "auto2zh"
+        assert caiyun_trans_type("chinese") == "auto2zh"
+        assert caiyun_trans_type("english") == "auto2en"
+        assert caiyun_trans_type("american english") == "auto2en"
+        assert caiyun_trans_type("japanese") == "auto2ja"
+        assert caiyun_trans_type("ja") == "auto2ja"
+
+    def test_caiyun_matches_a_name_whatever_its_case(self):
+        """`--language English` used to miss the lowercase match and fall
+        through to Chinese."""
+        assert caiyun_trans_type("English") == "auto2en"
+        assert Caiyun("k", "Japanese").translate_type == "auto2ja"
+
+    @pytest.mark.parametrize("language", ["french", "vietnamese", "Klingon"])
+    def test_caiyun_refuses_a_language_it_does_not_have(self, language):
+        """It used to translate these into Chinese without a word."""
+        with pytest.raises(ValueError, match="Caiyun does not support"):
+            Caiyun("k", language)
+
+    def test_caiyun_refuses_traditional_chinese(self):
+        """Its one Chinese is Simplified; a Traditional book is not it."""
+        with pytest.raises(ValueError, match="Caiyun does not support"):
+            caiyun_trans_type("traditional chinese")
+
+    def test_transmart_asks_for_the_two_targets_it_has(self):
+        assert transmart_target("simplified chinese") == "zh"
+        assert transmart_target("Chinese") == "zh"
+        assert transmart_target("English") == "en"
+        assert transmart_target("british english") == "en"
+        assert TencentTranSmart("", "english").translate_type == "en"
+
+    @pytest.mark.parametrize("language", ["japanese", "french", "Klingon"])
+    def test_transmart_refuses_a_language_it_does_not_have(self, language):
+        """It used to translate these into Chinese without a word."""
+        with pytest.raises(ValueError, match="Tencent TranSmart does not support"):
+            TencentTranSmart("", language)
 
 
 # ---------------------------------------------------------- the stamp

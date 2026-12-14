@@ -2,12 +2,38 @@ import json
 
 import requests
 
+from book_maker.utils import TO_LANGUAGE_CODE
+
 from ..request_retry import patient_retry, raise_if_refused
 from .base_translator import Base, NO_PROMPT_SECTIONS
 
 # (connect, read), in seconds. `requests` waits for ever by default, and a
 # connection that stops answering must end its attempt so the next can start.
 TIMEOUT = (10, 60)
+
+# The tags Caiyun's one Chinese (`zh`, Simplified) serves.
+SIMPLIFIED_CHINESE = ("zh", "zh-hans", "zh-cn", "zh-sg")
+
+
+def caiyun_trans_type(language):
+    """The `trans_type` Caiyun is asked for, from a `--language` name or tag.
+
+    Caiyun translates into Simplified Chinese, English and Japanese only.
+    Anything else used to fall through to `auto2zh`, so a French book came
+    back in Chinese, as did `--language English`, whose title-cased name
+    missed the old match; it is refused by name instead.
+    """
+    code = TO_LANGUAGE_CODE.get(language.lower(), language).lower()
+    if code in SIMPLIFIED_CHINESE:
+        return "auto2zh"
+    if code.split("-")[0] == "en":
+        return "auto2en"
+    if code.split("-")[0] == "ja":
+        return "auto2ja"
+    raise ValueError(
+        f"Caiyun does not support {language}: it translates into "
+        "Simplified Chinese, English and Japanese"
+    )
 
 
 class Caiyun(Base):
@@ -31,12 +57,7 @@ class Caiyun(Base):
             # comma-separated list, which is not a credential.
             "x-authorization": f"token {next(self.keys)}",
         }
-        # caiyun api only supports: zh2en, zh2ja, en2zh, ja2zh
-        self.translate_type = "auto2zh"
-        if self.language == "english":
-            self.translate_type = "auto2en"
-        elif self.language == "japanese":
-            self.translate_type = "auto2ja"
+        self.translate_type = caiyun_trans_type(language)
 
     def rotate_key(self):
         self.headers["x-authorization"] = f"token {next(self.keys)}"
