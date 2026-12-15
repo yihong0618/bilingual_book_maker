@@ -399,6 +399,16 @@ class TestShippedExample:
         for name, entry in config["providers"].items():
             validate_provider(name, entry)
 
+    def test_the_shipped_opendesign_go_entry_resolves(self, configs, monkeypatch):
+        shipped = Path(__file__).resolve().parent.parent / "bbm_providers.example.json"
+        monkeypatch.setattr(provider_loader, "EXAMPLE_CONFIG_PATH", shipped)
+        route = resolve_provider("opendesign-go")
+
+        assert route.api_format == "openai"
+        assert route.api_base == "https://amr-link.open-design.ai/v1"
+        assert route.models == ["deepseek-v4.1-flash"]
+        assert route.env_key == "OPENDESIGN_API_KEY"
+
 
 class TestEndpointFields:
     """`img_*` / `classify_*` (packet F, 260923): an entry may name the

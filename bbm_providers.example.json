@@ -69,6 +69,12 @@
       "default_models": ["anthropic/claude-haiku-4.5"],
       "env_key": "OPENROUTER_API_KEY"
     },
+    "opendesign-go": {
+      "api_style": "openai",
+      "base_url": "https://amr-link.open-design.ai/v1",
+      "default_models": ["deepseek-v4.1-flash"],
+      "env_key": "OPENDESIGN_API_KEY"
+    },
     "ollama": {
       "api_style": "openai",
       "base_url": "http://localhost:11434/v1",
