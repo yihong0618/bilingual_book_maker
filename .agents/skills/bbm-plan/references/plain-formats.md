@@ -25,8 +25,8 @@ What does not apply, so do not pass it:
 - **TXT and SRT carry no context**: `--use_context` (either mode),
   `--context-compact-at`, `--glossary` are ignored with a warning. Only
   Markdown and the PDF text route take the `CONTEXT` array and `--glossary`.
-- `--quiet` works on Markdown (and EPUB); on TXT and SRT the run warns.
-  Keep the log redirect either way.
+- `--quiet` works on Markdown, TXT and SRT (and EPUB); on the PDF text route
+  the run warns. Keep the log redirect either way.
 - `--batch-api` (anthropic route, Markdown here; EPUB too): Anthropic's Message
   Batches at half the price, without `CONTEXT` (refused with
   `--use_context`). The run waits for the batch (status every 30 s) and a

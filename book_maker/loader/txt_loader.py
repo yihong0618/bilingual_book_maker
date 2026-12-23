@@ -1,6 +1,8 @@
 import sys
 from pathlib import Path
 
+from tqdm import tqdm
+
 from book_maker.session_context import after_checkpoint
 from book_maker.files import sha256_bytes
 from book_maker.utils import prompt_config_to_kwargs
@@ -19,6 +21,9 @@ from .plain_progress import (
 
 
 class TXTBookLoader(BaseBookLoader):
+    # Set by the CLI from --quiet: no progress bar.
+    quiet = False
+
     def __init__(
         self,
         txt_name,
@@ -97,9 +102,16 @@ class TXTBookLoader(BaseBookLoader):
                     raise ValueError
                 self.p_to_save = saved
         try:
-            self.bilingual_result = self._render_bilingual_result(
-                translate_missing=True
-            )
+            with tqdm(
+                total=sum(not special for special, _ in self._source_groups()),
+                initial=len(self.p_to_save),
+                unit="batch",
+                leave=not self.is_test,
+                disable=self.quiet,
+            ) as pbar:
+                self.bilingual_result = self._render_bilingual_result(
+                    translate_missing=True, pbar=pbar
+                )
 
             out_path = (
                 f"{Path(self.txt_name).parent}/"
@@ -128,7 +140,7 @@ class TXTBookLoader(BaseBookLoader):
             group = lines[start : start + self.batch_size]
             yield all(self._is_special_text(line) for line in group), "\n".join(group)
 
-    def _render_bilingual_result(self, translate_missing):
+    def _render_bilingual_result(self, translate_missing, pbar=None):
         result = []
         batch_index = 0
         for special, batch_text in self._source_groups():
@@ -147,6 +159,8 @@ class TXTBookLoader(BaseBookLoader):
                     raise Exception("Something is wrong when translate") from e
                 self.p_to_save.append(translated_text)
                 self._save_progress()
+                if pbar is not None:
+                    pbar.update(1)
                 after_checkpoint()
             else:
                 translated_text = None

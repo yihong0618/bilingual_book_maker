@@ -59,6 +59,7 @@ These work the same on every format.
 | `--test_num N` | How many, with `--test` (default 10). |
 | `--resume` | Continue an interrupted run from its checkpoint. |
 | `--single_translate` | Write the translation only, without the original. |
+| `--quiet` | No progress bar; reports and errors still print. |
 
 ### TXT flags
 
@@ -81,6 +82,5 @@ These work the same on every format.
 - `--translation_style`, `--translation_color`: plain text carries no style; the run warns.
 - `--no_disclosure`, `--translation-metadata`: the output carries no credit line and no metadata file; the run warns.
 - `--retranslate`: EPUB only; refused.
-- `--quiet`: EPUB only; the run warns.
 - `--batch`, `--batch-use`: the TXT loader does not implement the Batch API; refused.
 - `--to-epub`, `--pdf-ocr`, `--ocr-replace-layer`, `--device`, `--ocr-lang`, `--pages`, `--no-formula-images`, `--pdf_layout`, `--img-model`, `--img-base-url`, `--img-key`: PDF only. `--to-epub` on this format stops the run; the others warn or do nothing (the three image flags: the run warns that only the PDF route has an image step).

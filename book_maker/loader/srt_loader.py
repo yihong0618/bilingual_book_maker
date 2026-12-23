@@ -7,6 +7,8 @@ import re
 import sys
 from pathlib import Path
 
+from tqdm import tqdm
+
 from book_maker.session_context import after_checkpoint
 from book_maker.files import sha256_bytes
 from book_maker.request_retry import request_attempts
@@ -46,6 +48,8 @@ RETRY_CUES_SEPARATELY = "retry it one by one:  {first} - {last}"
 class SRTBookLoader(BaseBookLoader):
     # An srt block is separated from the next by a blank line.
     SAVE_FILE_SEPARATOR = "\n\n"
+    # Set by the CLI from --quiet: no progress bar.
+    quiet = False
 
     def __init__(
         self,
@@ -253,15 +257,29 @@ class SRTBookLoader(BaseBookLoader):
                 self.p_to_save = [cue["text"] for cue in cues]
 
         try:
-            for begin, end in self._cue_groups():
-                missing = max(begin, len(self.p_to_save))
-                for text in self._translate_cues(self.blocks[missing:end]):
-                    self.p_to_save.append(text)
-                    self._save_progress()
-                for index in range(begin, end):
-                    self._emit_block(index, self.p_to_save[index])
-                if self.is_test and end > self.test_num:
-                    break
+            total = len(self.blocks)
+            if self.is_test:
+                # `--test` stops after the group that passes `--test_num`.
+                ends = (end for _, end in self._cue_groups())
+                total = next((end for end in ends if end > self.test_num), total)
+            with tqdm(
+                total=total,
+                # A checkpoint may hold more cues than a `--test` run covers.
+                initial=min(len(self.p_to_save), total),
+                unit="cue",
+                leave=not self.is_test,
+                disable=self.quiet,
+            ) as pbar:
+                for begin, end in self._cue_groups():
+                    missing = max(begin, len(self.p_to_save))
+                    for text in self._translate_cues(self.blocks[missing:end]):
+                        self.p_to_save.append(text)
+                        self._save_progress()
+                        pbar.update(1)
+                    for index in range(begin, end):
+                        self._emit_block(index, self.p_to_save[index])
+                    if self.is_test and end > self.test_num:
+                        break
 
             out_path = (
                 f"{Path(self.srt_name).parent}/"

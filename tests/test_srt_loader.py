@@ -11,6 +11,8 @@ of its own — a general translation prompt rewrites the block number and the
 timestamps along with the line, and the file then does not parse as srt.
 """
 
+import re
+
 import pytest
 
 from book_maker.loader.srt_loader import DEFAULT_PROMPT_CONFIG, SRTBookLoader
@@ -237,3 +239,44 @@ def test_an_empty_cue_splits_two_groups_without_buying_singles(srt_file, monkeyp
     assert srt_file.with_name("subs_bilingual.srt").read_text() == source.replace(
         "Line.", "Translated."
     )
+
+
+def test_progress_bar_counts_the_cues_a_run_covers(srt_file, monkeypatch, capsys):
+    from make_book import main
+    from pipeline_helpers import FakeTranslator, register_fake_format
+
+    timeline = "00:00:01,000 --> 00:00:02,000"
+    # The empty cue is counted too: it is saved like any other.
+    srt_file.write_text(
+        "\n\n".join(
+            f"{n}\n{timeline}" + ("\nLine." if n != 2 else "") for n in range(1, 7)
+        )
+    )
+
+    class Answers(FakeTranslator):
+        stop_at = "4"
+
+        def translate(self, text):
+            if text.startswith(self.stop_at):
+                raise KeyboardInterrupt
+            return text
+
+    fmt = register_fake_format(monkeypatch, cls=Answers)
+    argv = ["--book_name", str(srt_file), "--api_format", fmt]
+
+    def progress(*flags):
+        try:
+            main([*argv, "--accumulated_num", "1", *flags])
+        except SystemExit:
+            pass
+        return re.findall(r"\d/\d", capsys.readouterr().err)
+
+    stopped = progress()
+    assert (stopped[0], stopped[-1]) == ("0/6", "3/6")
+    Answers.stop_at = "never"
+    resumed = progress("--resume")
+    assert (resumed[0], resumed[-1]) == ("3/6", "6/6")
+    # A sample stops early, also over a checkpoint that already goes further.
+    assert progress("--test", "--test_num", "2", "--resume")[0] == "3/3"
+    assert progress("--test", "--test_num", "2")[0] == "0/3"
+    assert progress("--quiet") == []
