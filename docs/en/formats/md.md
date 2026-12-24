@@ -85,6 +85,5 @@ These work the same on every format.
 - `--translation_style`, `--translation_color`: Markdown carries no style; the run warns.
 - `--no_disclosure`, `--translation-metadata`: the output carries no credit line and no metadata file; the run warns.
 - `--retranslate`: EPUB only; refused.
-- `--quiet`: EPUB only; the run warns.
 - `--batch`, `--batch-use`: the Markdown loader does not implement the Batch API; refused.
 - `--to-epub`, `--pdf-ocr`, `--ocr-replace-layer`, `--device`, `--ocr-lang`, `--pages`, `--no-formula-images`, `--pdf_layout`, `--img-model`, `--img-base-url`, `--img-key`: PDF only. `--to-epub` on this format stops the run; the others warn or do nothing (the three image flags: the run warns that only the PDF route has an image step).

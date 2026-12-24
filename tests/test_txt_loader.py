@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -145,3 +146,25 @@ def test_line_groups_keep_the_sample_books_request_count(
     fmt = register_fake_format(monkeypatch)
     main(["--book_name", str(book), "--api_format", fmt, "--batch_size", str(size)])
     assert len(FakeTranslator.instances[-1].translated) == count
+
+
+def test_progress_bar_counts_batches_across_an_interrupted_run(tmp_path, capsys):
+    book = tmp_path / "book.txt"
+    # The number-only line is copied, so it is no part of the total.
+    book.write_text("one\n7\ntwo\nthree\n", encoding="utf-8")
+
+    def progress(model, resume=False, quiet=False):
+        loader = make_loader(book, model, resume=resume)
+        loader.batch_size = 1
+        loader.quiet = quiet
+        try:
+            loader.make_bilingual_book()
+        except SystemExit:
+            pass
+        return re.findall(r"\d/\d", capsys.readouterr().err)
+
+    stopped = progress(InterruptingModel)
+    assert (stopped[0], stopped[-1]) == ("0/3", "1/3")
+    resumed = progress(EchoModel, resume=True)
+    assert (resumed[0], resumed[-1]) == ("1/3", "3/3")
+    assert progress(EchoModel, quiet=True) == []

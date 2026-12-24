@@ -492,7 +492,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--quiet`:
 
-  关闭 EPUB 与 Markdown 进度条和逐段原文/译文输出，但保留报告与错误。适合日志文件和 Agent
+  关闭 EPUB、Markdown、TXT 与 SRT 进度条和逐段原文/译文输出，但保留报告与错误。适合日志文件和 Agent
   非交互运行。
 
 - `--retranslate "$translated_filepath" "file_name_in_epub" "start_str" "end_str"`:

@@ -789,11 +789,12 @@ COMPAT_RULES = (
         "C11",
         "warn",
         lambda f: f.options.quiet
-        and f.book_type not in ("epub", "md")
+        and f.book_type not in ("epub", "md", "txt", "srt")
         and not f.options.to_epub,
         lambda f: (
-            f"--quiet is implemented by the epub and Markdown loaders and "
-            f"--to-epub only; a {f.book_type} run prints its progress as usual."
+            f"--quiet is implemented by the epub, Markdown, txt and srt "
+            f"loaders and --to-epub only; a {f.book_type} run prints its "
+            f"progress as usual."
         ),
     ),
     CompatRule(

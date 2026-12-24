@@ -1315,7 +1315,7 @@ off. Minimum 1.
         action="store_true",
         help="suppress progress bars and per-paragraph translation echoes "
         "(for log files and non-interactive runs; reports and errors still "
-        "print). EPUB and Markdown books, and --to-epub.",
+        "print). EPUB, Markdown, TXT and SRT books, and --to-epub.",
     )
     # Which spelling of the glossary flag was typed, so a warning can name it.
     # Set by `GlossaryPath`; this is the value when neither was.

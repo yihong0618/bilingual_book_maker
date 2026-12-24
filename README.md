@@ -571,8 +571,8 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 - `--quiet`:
 
-  Suppress EPUB and Markdown progress bars and per-paragraph source/translation echoes while retaining
-  reports and errors. Recommended for log files and non-interactive agent runs.
+  Suppress EPUB, Markdown, TXT and SRT progress bars and per-paragraph source/translation echoes while
+  retaining reports and errors. Recommended for log files and non-interactive agent runs.
 
 - `--retranslate "$translated_filepath" "file_name_in_epub" "start_str" "end_str"`:
 

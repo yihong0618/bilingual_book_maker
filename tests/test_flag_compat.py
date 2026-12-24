@@ -751,8 +751,8 @@ WARN_FIXTURES = [
     (
         "C11",
         ["--quiet"],
-        {"book_type": "txt"},
-        "--quiet is implemented by the epub and Markdown loaders",
+        {"book_type": "pdf"},
+        "--quiet is implemented by the epub, Markdown, txt and srt loaders",
     ),
     (
         "C12",
