@@ -92,6 +92,7 @@ bbook_maker --book_name book.epub --model orcarouter --language ja
 | OpenRouter | `https://openrouter.ai/api/v1` |
 | Azure OpenAI | 部署的 OpenAI 兼容 URL；`--model` 写部署名 |
 | Ollama | `http://localhost:11434/v1` |
+| Rapid-MLX（Apple Silicon） | `http://localhost:8000/v1` |
 | vLLM / LM Studio / llama.cpp | 它们提供服务的任何主机 |
 
 ```sh
