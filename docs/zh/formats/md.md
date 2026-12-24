@@ -85,6 +85,5 @@ bbook_maker \
 - `--translation_style`、`--translation_color`：Markdown 没有样式；运行时会给出警告。
 - `--no_disclosure`、`--translation-metadata`：输出不带署名行，也不带元数据文件；运行时会给出警告。
 - `--retranslate`：仅用于 EPUB；会被拒绝。
-- `--quiet`：仅用于 EPUB；运行时会给出警告。
 - `--batch`、`--batch-use`：Markdown 加载器没有实现 Batch API；会被拒绝。
 - `--to-epub`、`--pdf-ocr`、`--ocr-replace-layer`、`--device`、`--ocr-lang`、`--pages`、`--no-formula-images`、`--pdf_layout`、`--img-model`、`--img-base-url`、`--img-key`：仅用于 PDF。在这种格式上，`--to-epub` 会让运行停止；其余的会给出警告或不起作用（三个图像参数：运行时会警告只有 PDF 路线有图像这一步）。

@@ -181,7 +181,8 @@ class SRTBookLoader(BaseBookLoader):
                 yield from aligned
                 after_checkpoint()
                 return
-            print(
+            # Not `print`: that would land on the progress bar's line.
+            tqdm.write(
                 RETRY_CUES_SEPARATELY.format(
                     first=cues[0]["number"], last=cues[-1]["number"]
                 )
