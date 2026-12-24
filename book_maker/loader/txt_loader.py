@@ -155,7 +155,8 @@ class TXTBookLoader(BaseBookLoader):
                 except Exception as e:
                     if refused_by_provider(e):
                         raise
-                    print(redact(e))
+                    # Not `print`: that would land on the progress bar's line.
+                    tqdm.write(redact(e))
                     raise Exception("Something is wrong when translate") from e
                 self.p_to_save.append(translated_text)
                 self._save_progress()
