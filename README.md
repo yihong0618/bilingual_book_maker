@@ -99,7 +99,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   OpenAI's own API, and `--model` for `gpt-6-luna`.
 - Or translate through `--provider`: `bbm_providers.example.json` has an
   entry for each vendor below (Gemini, Qwen, xAI, Groq, OrcaRouter, Ollama,
-  LiteLLM, SiliconFlow, OpenRouter). Copy it to
+  LiteLLM, SiliconFlow, OpenRouter, TrustedRouter). Copy it to
   `bbm_providers.json`, set the key in it, and `--provider gemini` uses the
   Gemini API from it.
 - `--use_context session` translates in session mode; the history compacts
@@ -192,6 +192,16 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   ```
 
   To name one model instead: `--provider orcarouter --model <id>`.
+
+* [TrustedRouter](https://trustedrouter.com/docs?utm_source=bilingual-book-maker)
+
+  The key is `--key` or `TRUSTEDROUTER_API_KEY`. `--model` takes any id from
+  the [model list](https://api.trustedrouter.com/v1/models), such as
+  `google/gemini-3.8-flash` or `deepseek/deepseek-v4-flash`.
+
+  ```shell
+  python3 make_book.py --book_name test_books/animal_farm.epub --provider trustedrouter --key ${trustedrouter_key} --extra_headers '{"X-Title": "bilingual_book_maker"}' --use_context session
+  ```
 
 * [Ollama](https://github.com/ollama/ollama)
 
