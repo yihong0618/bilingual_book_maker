@@ -93,7 +93,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   `--key`即 API key，以及模型标识符 `--model`。省略 `--api_base`即使用openai官方API，
   省略`--model`即使用 gpt-6-luna。
 - 或使用`--provider`进行翻译: `bbm_providers.example.json` 里预设了以下厂家（Gemini、Qwen、xAI、Groq、OrcaRouter、Ollama、LiteLLM、
-  SiliconFlow、OpenRouter）：复制为 `bbm_providers.json`，并修改其中的key，
+  SiliconFlow、OpenRouter、TrustedRouter）：复制为 `bbm_providers.json`，并修改其中的key，
   例如`--provider gemini` 就是使用其中 Gemini 的api。
 - `--use_context session` 使用会话模式翻译；历史默认在 8k 时压缩（`--context-compact-at` 可改）。它维护一份缓存的历史以保持前后一致，使人名、术语全书统一，也可以从交接报告中积累术语表（`--glossary-auto on`，默认关闭）——是 OpenAI 兼容接口的推荐用法，下方示例均已带上。
 - 旧的预设名和 key 参数仍然可用，见 [从旧参数迁移](https://github.com/yihong0618/bilingual_book_maker/wiki/从旧参数迁移)。
@@ -176,6 +176,16 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   ```
 
   若要指定具体模型：`--provider orcarouter --model <模型 id>`。
+
+* [TrustedRouter](https://trustedrouter.com/docs?utm_source=bilingual-book-maker)
+
+  key 用 `--key` 或 `TRUSTEDROUTER_API_KEY`。`--model` 可以是
+  [模型列表](https://api.trustedrouter.com/v1/models)中的任何 id，例如
+  `google/gemini-3.8-flash` 或 `deepseek/deepseek-v4-flash`。
+
+  ```shell
+  python3 make_book.py --book_name test_books/animal_farm.epub --provider trustedrouter --key ${trustedrouter_key} --extra_headers '{"X-Title": "bilingual_book_maker"}' --use_context session
+  ```
 
 * [Ollama](https://github.com/ollama/ollama)
 

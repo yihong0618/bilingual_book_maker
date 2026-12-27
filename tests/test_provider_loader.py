@@ -399,6 +399,15 @@ class TestShippedExample:
         for name, entry in config["providers"].items():
             validate_provider(name, entry)
 
+    def test_the_shipped_trustedrouter_entry_resolves(self, configs, monkeypatch):
+        shipped = Path(__file__).resolve().parent.parent / "bbm_providers.example.json"
+        monkeypatch.setattr(provider_loader, "EXAMPLE_CONFIG_PATH", shipped)
+        route = resolve_provider("trustedrouter")
+        assert route.api_format == "openai"
+        assert route.api_base == "https://api.trustedrouter.com/v1"
+        assert route.models == ["anthropic/claude-haiku-4.5"]
+        assert route.env_key == "TRUSTEDROUTER_API_KEY"
+
 
 class TestEndpointFields:
     """`img_*` / `classify_*` (packet F, 260923): an entry may name the
