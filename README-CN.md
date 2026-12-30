@@ -92,7 +92,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 - **其他 OpenAI 兼容 API**: `--api_base`（以 `/v1` 结尾）、
   `--key`即 API key，以及模型标识符 `--model`。省略 `--api_base`即使用openai官方API，
   省略`--model`即使用 gpt-6-luna。
-- 或使用`--provider`进行翻译: `bbm_providers.example.json` 里预设了以下厂家（Gemini、Qwen、xAI、Groq、OrcaRouter、Ollama、LiteLLM、
+- 或使用`--provider`进行翻译: `bbm_providers.example.json` 里预设了以下厂家（Gemini、Qwen、xAI、Groq、OrcaRouter、Xindu、Ollama、LiteLLM、
   SiliconFlow、OpenRouter）：复制为 `bbm_providers.json`，并修改其中的key，
   例如`--provider gemini` 就是使用其中 Gemini 的api。
 - `--use_context session` 使用会话模式翻译；历史默认在 8k 时压缩（`--context-compact-at` 可改）。它维护一份缓存的历史以保持前后一致，使人名、术语全书统一，也可以从交接报告中积累术语表（`--glossary-auto on`，默认关闭）——是 OpenAI 兼容接口的推荐用法，下方示例均已带上。
@@ -176,6 +176,16 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   ```
 
   若要指定具体模型：`--provider orcarouter --model <模型 id>`。
+
+* Xindu
+
+  [获取 API Key](https://xindu.xyz) 后设置环境变量 `XINDU_API_KEY`。源码目录中的
+  `--provider xindu` 使用 `https://xindu.xyz/v1` 和 `gpt-6.3-astra`。通过 pip 安装时，
+  请先把[提供方条目](docs/zh/providers.md#xindu)添加到 `bbm_providers.json`。
+
+  ```shell
+  bbook_maker --book_name my_book.epub --provider xindu --use_context session
+  ```
 
 * [Ollama](https://github.com/ollama/ollama)
 

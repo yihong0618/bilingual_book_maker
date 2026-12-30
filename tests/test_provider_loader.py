@@ -500,3 +500,111 @@ def test_env_key_only_preserves_legacy_defaults_unless_requested(configs, monkey
     with pytest.raises(SystemExit, match="BBM_DEEPSEEK_API_KEY"):
         run.bind_run_key(None, ("BBM_API_KEY",))
     assert run.bind_run_key("explicit").key == "explicit"
+
+
+def test_xindu_credentials_follow_the_destination_not_the_provider_name(
+    configs, monkeypatch
+):
+    from book_maker.endpoints import resolve_run_endpoint
+
+    for name in ("BBM_API_KEY", "OPENAI_API_KEY", "BBM_OPENAI_API_KEY"):
+        monkeypatch.setenv(name, "unrelated")
+    monkeypatch.setenv("XINDU_API_KEY", "  ")
+    base = "https://xindu.xyz/v1"
+    _write(configs.local_file, {"xindu": {**DEEPSEEK, "base_url": base}})
+    for options in (_options(provider="xindu"), _options(api_base=base)):
+        run = resolve_run_endpoint(options)
+        assert run.identity_fields(False)["key_variables"] == ["XINDU_API_KEY"]
+        with pytest.raises(SystemExit, match="XINDU_API_KEY"):
+            run.bind_run_key(None)
+
+    monkeypatch.setenv("XINDU_API_KEY", "dedicated")
+    assert run.bind_run_key(None).key == "dedicated"
+    for other in ("https://xindu.xyz.example.org/v1", "https://proxy.example/v1"):
+        moved = resolve_run_endpoint(_options(provider="xindu", api_base=other))
+        assert moved.bind_run_key(None).key == "unrelated"
+    _write(configs.local_file, {"xindu": {**DEEPSEEK, "env_key": "XINDU_API_KEY"}})
+    replaced = resolve_run_endpoint(_options(provider="xindu"))
+    assert replaced.bind_run_key(None).key == "unrelated"
+
+
+@pytest.mark.parametrize("api_format", ["caiyun", "deepl"])
+def test_fixed_address_translator_ignores_gateway_key(api_format, monkeypatch):
+    from book_maker.endpoints import resolve_run_endpoint
+
+    variable = f"BBM_{api_format.upper()}_API_KEY"
+    monkeypatch.setenv("XINDU_API_KEY", "dedicated")
+    monkeypatch.delenv("BBM_API_KEY", raising=False)
+    monkeypatch.delenv(variable, raising=False)
+    run = resolve_run_endpoint(
+        _options(api_format=api_format, api_base="https://xindu.xyz/v1")
+    )
+    with pytest.raises(SystemExit, match=variable):
+        run.bind_run_key(None)
+    monkeypatch.setenv(variable, "translator")
+    assert run.bind_run_key(None).key == "translator"
+
+
+def test_openai_sdk_base_override_uses_the_key_for_its_destination(monkeypatch):
+    from book_maker.endpoints import resolve_run_endpoint
+
+    monkeypatch.setenv("BBM_API_KEY", "unrelated")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://xindu.xyz/v1")
+    monkeypatch.setenv("XINDU_API_KEY", "dedicated")
+    run = resolve_run_endpoint(_options(api_format="openai", model="gpt-6.3-astra"))
+    assert run.bind_run_key(None).key == "dedicated"
+    other = resolve_run_endpoint(_options(api_base="https://proxy.example/v1"))
+    assert other.bind_run_key(None).key == "unrelated"
+
+
+def test_xindu_cli_translates_through_the_openai_sdk_offline(configs, monkeypatch):
+    import httpx
+
+    from book_maker.cli import main
+
+    root = Path(__file__).resolve().parent.parent
+    monkeypatch.setattr(
+        provider_loader, "EXAMPLE_CONFIG_PATH", root / "bbm_providers.example.json"
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated")
+    monkeypatch.setenv("BBM_API_KEY", "unrelated")
+    monkeypatch.delenv("XINDU_API_KEY", raising=False)
+    sent = []
+
+    def send(self, request, **kwargs):
+        sent.append(request)
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "id": "offline",
+                "object": "chat.completion",
+                "model": "gpt-6.3-astra",
+                "created": 1,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "月光明亮。"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    source = configs.local_file.parent / "book.txt"
+    source.write_text("The moon was bright.\n", encoding="utf-8")
+    argv = ["--book_name", str(source), "--provider", "xindu"]
+    with pytest.raises(SystemExit, match="XINDU_API_KEY"):
+        main(argv)
+    assert not sent
+
+    monkeypatch.setenv("XINDU_API_KEY", "dedicated")
+    main(argv)
+    assert sent
+    for request in sent:
+        assert request.method == "POST"
+        assert str(request.url) == "https://xindu.xyz/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer dedicated"
+        assert json.loads(request.content)["model"] == "gpt-6.3-astra"
+    assert "月光明亮。" in source.with_name("book_bilingual.txt").read_text("utf-8")

@@ -404,11 +404,23 @@ def _format_env_keys(api_format):
 
 
 def _key_variables(api_format, api_base, extra_env_keys, env_key_only):
-    """Return only the configured variable for a strict named endpoint."""
+    """Bind the dedicated gateway credential to its origin, even for a pasted URL."""
+    # Fixed-address translators and the Codex sidecar ignore --api_base.
+    target = api_base if api_format in LLM_FORMATS and api_format != "codex" else None
+    if api_format == "openai" and not target:
+        target = env.get("OPENAI_BASE_URL")
+    address = urlparse(target or "")
+    if (address.hostname or "").rstrip(".") == "xindu.xyz":
+        if address.scheme == "https" and address.netloc.lower() in (
+            "xindu.xyz",
+            "xindu.xyz:443",
+        ):
+            return ("XINDU_API_KEY",)
+        return ()
     names = tuple(extra_env_keys)
     if not env_key_only:
         names += _format_env_keys(api_format)
-    return names
+    return tuple(name for name in names if name != "XINDU_API_KEY")
 
 
 def resolve_api_key(

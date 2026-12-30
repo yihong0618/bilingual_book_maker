@@ -37,6 +37,28 @@ bbook_maker \
 
 Flags you pass yourself win over the entry.
 
+### Xindu
+
+[Get an API key](https://xindu.xyz) and set `XINDU_API_KEY`. A checkout includes this entry. For a pip install, save the following as `bbm_providers.json` in the working directory or merge `xindu` into the existing `providers` object. Use `--model` to override the default.
+
+```json
+{
+  "providers": {
+    "xindu": {
+      "api_style": "openai",
+      "base_url": "https://xindu.xyz/v1",
+      "default_models": ["gpt-6.3-astra"],
+      "env_key": "XINDU_API_KEY",
+      "env_key_only": true
+    }
+  }
+}
+```
+
+```bash
+bbook_maker --book_name my_book.epub --provider xindu --use_context session
+```
+
 ### Fields
 
 | field | required | meaning |
@@ -45,6 +67,7 @@ Flags you pass yourself win over the entry.
 | `base_url` | no | the address; defaults to the style's own |
 | `default_models` | no | models to use; required if you do not pass `--model` |
 | `env_key` | no | the environment variable holding the key; required if you do not pass `--key` |
+| `env_key_only` | no | set to `true` to read only the named `env_key` for the main endpoint. Explicit `--key` still wins. Defaults to `false` |
 | `prices` | no | per million tokens, per model: `{"<model>": {"input": …, "output": …, "cached_input": …}}`. With a price for every model in the run, the progress bar shows money spent (`spent=$0.012`) instead of token counts |
 | `currency` | no | default `USD`; `EUR`, `GBP`, `CNY`, `JPY` print with their symbol |
 | `img_model` | no | the vision model for page-image steps. Stands in for `--img-model` |

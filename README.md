@@ -98,7 +98,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   `--key` the API key, and the model id in `--model`. Omit `--api_base` for
   OpenAI's own API, and `--model` for `gpt-6-luna`.
 - Or translate through `--provider`: `bbm_providers.example.json` has an
-  entry for each vendor below (Gemini, Qwen, xAI, Groq, OrcaRouter, Ollama,
+  entry for each vendor below (Gemini, Qwen, xAI, Groq, OrcaRouter, Xindu, Ollama,
   LiteLLM, SiliconFlow, OpenRouter). Copy it to
   `bbm_providers.json`, set the key in it, and `--provider gemini` uses the
   Gemini API from it.
@@ -192,6 +192,17 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   ```
 
   To name one model instead: `--provider orcarouter --model <id>`.
+
+* Xindu
+
+  [Get an API key](https://xindu.xyz) and set `XINDU_API_KEY`. In a source
+  checkout, `--provider xindu` uses `https://xindu.xyz/v1` and `gpt-6.3-astra`.
+  For a pip install, first add the [provider entry](docs/en/providers.md#xindu)
+  to `bbm_providers.json`.
+
+  ```shell
+  bbook_maker --book_name my_book.epub --provider xindu --use_context session
+  ```
 
 * [Ollama](https://github.com/ollama/ollama)
 
