@@ -725,6 +725,7 @@ def build_parser():
         help="named endpoint from bbm_providers.json (this directory) or "
         "~/.bbm/providers.json: its base_url, api_style, default_models and "
         "env_key stand in for --api_base, --api_format, --model and the key. "
+        "Set env_key_only to true to skip format key fallbacks. "
         "Anything you pass explicitly wins",
     )
     parser.add_argument(

@@ -425,11 +425,17 @@ class TestEndpointFields:
         route = resolve_provider("p")
         assert all(getattr(route, field) == "" for field in self.FIELDS)
 
-    @pytest.mark.parametrize("field", FIELDS)
+    @pytest.mark.parametrize("field", (*FIELDS, "base_url", "env_key"))
     @pytest.mark.parametrize("value", ["", "   ", 7, None, ["x"]])
     def test_a_blank_or_non_string_value_is_refused(self, field, value):
         with pytest.raises(ValueError, match=f"{field} must be a non-blank string"):
             validate_provider("p", {**DEEPSEEK, field: value})
+
+    def test_env_key_only_requires_a_variable_and_a_boolean(self):
+        with pytest.raises(ValueError, match="env_key_only requires env_key"):
+            validate_provider("p", {"api_style": "openai", "env_key_only": True})
+        with pytest.raises(ValueError, match="env_key_only must be a boolean"):
+            validate_provider("p", {**DEEPSEEK, "env_key_only": "false"})
 
     def test_an_unknown_field_is_still_refused(self):
         with pytest.raises(ValueError, match="unknown fields"):
@@ -462,3 +468,35 @@ def test_the_skill_s_example_is_the_shipped_one_byte_for_byte():
         / "bbm_providers.example.json"
     ).read_bytes()
     assert skill == shipped
+
+
+def test_pasted_completion_url_keeps_the_entry_key(configs, monkeypatch):
+    """The SDK will call the same address, so it must use the same key."""
+    from book_maker.endpoints import resolve_run_endpoint
+
+    _write(configs.local_file, {"custom": DEEPSEEK})
+    monkeypatch.setenv("BBM_DEEPSEEK_API_KEY", "entry-key")
+    monkeypatch.setenv("BBM_API_KEY", "generic-key")
+    options = _options(
+        provider="custom", api_base=DEEPSEEK["base_url"] + "/chat/completions/"
+    )
+    run = resolve_run_endpoint(options).bind_run_key(None)
+    assert run.api_base == DEEPSEEK["base_url"]
+    assert run.key == "entry-key"
+
+
+def test_env_key_only_preserves_legacy_defaults_unless_requested(configs, monkeypatch):
+    from book_maker.endpoints import resolve_run_endpoint
+
+    monkeypatch.delenv("BBM_DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setenv("BBM_API_KEY", "generic-key")
+    _write(configs.local_file, {"custom": DEEPSEEK})
+    run = resolve_run_endpoint(_options(provider="custom"))
+    assert run.bind_run_key(None).key == "generic-key"
+
+    _write(configs.local_file, {"custom": {**DEEPSEEK, "env_key_only": True}})
+    run = resolve_run_endpoint(_options(provider="custom"))
+    assert run.identity_fields(False)["key_variables"] == ["BBM_DEEPSEEK_API_KEY"]
+    with pytest.raises(SystemExit, match="BBM_DEEPSEEK_API_KEY"):
+        run.bind_run_key(None, ("BBM_API_KEY",))
+    assert run.bind_run_key("explicit").key == "explicit"

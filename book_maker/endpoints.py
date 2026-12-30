@@ -157,6 +157,7 @@ class EndpointChoice:
     models: tuple = ()
     provider_keys: tuple = ()
     implicit_gateway: bool = False
+    env_key_only: bool = False
 
     @property
     def named_route(self):
@@ -168,7 +169,15 @@ class EndpointChoice:
 
     def bind_run_key(self, explicit, legacy_keys=()):
         key = resolve_api_key(
-            self.api_format, explicit, self.api_base, self.provider_keys + legacy_keys
+            self.api_format,
+            explicit,
+            self.api_base,
+            (
+                self.provider_keys
+                if self.env_key_only
+                else self.provider_keys + legacy_keys
+            ),
+            env_key_only=self.env_key_only,
         )
         return replace(self, key=key)
 
@@ -181,7 +190,12 @@ class EndpointChoice:
             endpoint["api_base"] = "" if self.implicit_gateway else self.api_base
         if self.api_format in FORMAT_ENV_KEYS and not explicit_key:
             endpoint["key_variables"] = list(
-                self.provider_keys + _format_env_keys(self.api_format)
+                _key_variables(
+                    self.api_format,
+                    self.api_base,
+                    self.provider_keys,
+                    self.env_key_only,
+                )
             )
         return endpoint
 
@@ -389,7 +403,17 @@ def _format_env_keys(api_format):
     return FORMAT_ENV_KEYS.get(api_format, ("BBM_API_KEY",))
 
 
-def resolve_api_key(api_format, explicit_key, api_base, extra_env_keys=()):
+def _key_variables(api_format, api_base, extra_env_keys, env_key_only):
+    """Return only the configured variable for a strict named endpoint."""
+    names = tuple(extra_env_keys)
+    if not env_key_only:
+        names += _format_env_keys(api_format)
+    return names
+
+
+def resolve_api_key(
+    api_format, explicit_key, api_base, extra_env_keys=(), *, env_key_only=False
+):
     """The key to use, or a loud failure naming where one was looked for.
 
     `extra_env_keys` carries the variables an old command line implies — a
@@ -398,8 +422,10 @@ def resolve_api_key(api_format, explicit_key, api_base, extra_env_keys=()):
     OPENAI_API_KEY and BBM_GROQ_API_KEY exported, a groq command must not
     hand the OpenAI key to Groq.
     """
-    env_names = tuple(extra_env_keys) + _format_env_keys(api_format)
-    key = explicit_key or next((env[n] for n in env_names if env.get(n)), "")
+    env_names = _key_variables(api_format, api_base, extra_env_keys, env_key_only)
+    key = (explicit_key or "").strip() or next(
+        (env[n].strip() for n in env_names if env.get(n, "").strip()), ""
+    )
     if key:
         return key
 
@@ -409,6 +435,8 @@ def resolve_api_key(api_format, explicit_key, api_base, extra_env_keys=()):
         return "local"
 
     if api_format in FORMATS_REQUIRING_KEY:
+        if not env_names:
+            raise SystemExit(f"No API key for the {api_format} endpoint. Pass --key.")
         raise SystemExit(
             f"No API key for the {api_format} endpoint. Pass --key, or set "
             f"one of: {', '.join(env_names)}."
@@ -426,7 +454,9 @@ def _entry_address(api_base, api_format):
     and an openai entry asked for the anthropic format is calling Anthropic.
     Trailing slashes are noise here: `.../v1` and `.../v1/` are one host.
     """
-    base = (api_base or FORMAT_DEFAULT_BASES.get(api_format, "")).rstrip("/")
+    base = normalize_api_base(
+        api_base or FORMAT_DEFAULT_BASES.get(api_format, ""), api_format
+    ).rstrip("/")
     return base or f"the {api_format} endpoint's own host"
 
 
@@ -580,6 +610,7 @@ def resolve_run_endpoint(options):
 
 def _run_endpoint(options, models, api_format, provider_keys):
     gateway = _named_base(models)
+    entry = getattr(options, "provider_route", None)
     implicit = bool(gateway and not options.api_base)
     options.api_base = normalize_api_base(
         options.api_base or gateway or FORMAT_DEFAULT_BASES.get(api_format, ""),
@@ -594,6 +625,7 @@ def _run_endpoint(options, models, api_format, provider_keys):
         source=SOURCE_RUN,
         models=tuple(models),
         provider_keys=provider_keys,
+        env_key_only=bool(provider_keys and entry and entry.env_key_only),
     )
 
 
