@@ -250,7 +250,7 @@ class Bundle:
         if self.stage_status("translate") in ("running", "failed"):
             raise PipelineError(
                 "The unfinished translation may not match book_bilingual.md. "
-                "Keep a copy of that file and rerun translate with the same "
+                "Move that file aside and rerun translate with the same "
                 "options to resume before exporting or changing punctuation."
             )
 

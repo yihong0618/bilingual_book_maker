@@ -284,9 +284,10 @@ def pdf_to_epub(
     # on a rerun that reused one, so another policy redraws them (and only
     # them) before the book is built. The export below always rebuilds the
     # EPUB, so the new pixels reach it and the copy beside the PDF.
-    figure_stage(bundle, pdf, figure_policy)
     destination = epub_path(pdf, pages)
     try:
+        guard_bilingual(bundle)
+        figure_stage(bundle, pdf, figure_policy)
         translate_stage(
             bundle,
             options,

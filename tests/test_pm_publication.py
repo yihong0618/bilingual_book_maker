@@ -85,3 +85,20 @@ def test_no_live_dispatch_over_receipts(tmp_path, pandoc, formats):
             bundle, FIRST, pandoc=pandoc, main=lambda *a, **k: pytest.fail("live")
         )
     assert before == bundle.manifest_path.read_bytes()
+
+
+def test_edit_during_prepare_stops_before_figure_redraw(tmp_path, pandoc, formats):
+    from book_maker.pipeline import to_epub
+
+    def prepare(bundle, *args, **kwargs):
+        bundle.create()
+        bundle.bilingual_markdown.write_text("edited during extraction")
+
+    with pytest.raises(PipelineError, match="Bilingual Markdown was edited"):
+        to_epub.pdf_to_epub(
+            tmp_path / "book.pdf",
+            FIRST,
+            pandoc=pandoc,
+            prepare_stage=prepare,
+            figure_stage=lambda *args: pytest.fail("redrew figures for an edited book"),
+        )

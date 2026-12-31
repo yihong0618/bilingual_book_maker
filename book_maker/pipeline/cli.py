@@ -409,6 +409,7 @@ def main(argv=None):
                 parser=options.pdf_parser,
                 **structure,
             )
+            guard_bilingual(bundle)
             render_figures(bundle, options.input, options.figure_policy)
         elif command == "translate":
             bundle = Bundle(options.bundle)
@@ -464,6 +465,7 @@ def main(argv=None):
                     ),
                     **structure,
                 )
+            guard_bilingual(bundle)
             render_figures(bundle, options.input, options.figure_policy)
             translate_bundle(
                 bundle,
