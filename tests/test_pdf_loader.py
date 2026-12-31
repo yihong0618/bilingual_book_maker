@@ -190,3 +190,23 @@ def test_pdf_resume_binds_terms_and_handoff(tmp_path, change):
         resumed = loader(True, "A")
         resumed.make_bilingual_book()
         assert resumed.translate_model.restored == (change == "none")
+
+
+def test_notice_for_a_textless_page(tmp_path, capsys):
+    from pipeline_helpers import write_pdf
+
+    path = tmp_path / "mixed.pdf"
+    write_pdf(path, pages=["One", None, "Three"])
+    PDFBookLoader(str(path), DummyModel, "", False, "en")
+    assert "no text extracted on pages [2]" in capsys.readouterr().out
+
+
+def test_exactly_ten_lines_make_one_sample_batch(tmp_path):
+    from pipeline_helpers import write_pdf
+
+    path = tmp_path / "sample.pdf"
+    write_pdf(path, pages=[f"Line {n}" for n in range(20)])
+    loader = PDFBookLoader(
+        str(path), DummyModel, "", False, "en", is_test=True, test_num=10
+    )
+    assert len(list(loader._source_batches())) == 1

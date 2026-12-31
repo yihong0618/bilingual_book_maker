@@ -128,3 +128,23 @@ def test_extra_body_and_proxy_are_not_public(monkeypatch, tmp_path, capsys):
         ]
     )
     assert "secret-sentinel" not in capsys.readouterr().out
+
+
+def test_missing_epub_checkpoint_is_a_command_error(tmp_path, monkeypatch):
+    from pathlib import Path
+    from pipeline_helpers import register_fake_format
+
+    book = tmp_path / "progress.epub"
+    book.write_bytes(
+        (Path(__file__).parents[1] / "test_books" / "animal_farm.epub").read_bytes()
+    )
+    with pytest.raises(SystemExit, match="No saved EPUB progress"):
+        cli.main(
+            [
+                "--api_format",
+                register_fake_format(monkeypatch),
+                "--book_name",
+                str(book),
+                "--resume",
+            ]
+        )

@@ -159,14 +159,26 @@ class SRTBookLoader(BaseBookLoader):
         return f"{block['number']}\n{block['text']}"
 
     @staticmethod
+    def _dialogue(text, cue):
+        """Reject bare cue headers, including those in older checkpoints."""
+        if not usable_text(text):
+            return None
+        text = text.strip()
+        if text == cue["number"] and not cue["text"].isdigit():
+            return None
+        if any(
+            TIMELINE.fullmatch(line.strip()) for line in text.splitlines()
+        ) or re.search(r"\n\s*\n\s*\d+\s*\n", text):
+            return None
+        return re.sub(r"\n\s*\n", "\n", text)
+
+    @staticmethod
     def _aligned_reply(reply, cues):
         if len(cues) == 1:
             cue = cues[0]
             lines = (reply or "").strip().lstrip("\ufeff").splitlines()
             # Some adapters restore an already echoed number. Do not
             # mistake number-only dialogue for an empty header.
-            if lines == [cue["number"]] and not cue["text"].isdigit():
-                return None
             if len(lines) > 1 and lines[0].strip().isdigit():
                 if lines[0].strip() != cue["number"]:
                     return None
@@ -179,12 +191,7 @@ class SRTBookLoader(BaseBookLoader):
                     lines.pop(0)
             if lines and lines[0].strip() == cue["time"]:
                 lines.pop(0)
-            text = "\n".join(lines).strip()
-            if any(TIMELINE.fullmatch(line.strip()) for line in lines) or re.search(
-                r"\n\s*\n\s*\d+\s*\n", text
-            ):
-                return None
-            text = re.sub(r"\n\s*\n", "\n", text)
+            text = SRTBookLoader._dialogue("\n".join(lines), cue)
             return [text] if text else None
 
         parts = re.split(r"\n\s*\n", (reply or "").strip())
@@ -278,14 +285,18 @@ class SRTBookLoader(BaseBookLoader):
                     or len(cues) > len(self.blocks)
                 ):
                     raise ValueError
+                saved = []
                 for cue, source in zip(cues, self.blocks):
-                    if cue["number"] != source["number"] or (
-                        not usable_text(cue["text"])
-                        if source["text"]
-                        else cue["text"] != ""
-                    ):
+                    if cue["number"] != source["number"]:
                         raise ValueError
-                self.p_to_save = [re.sub(r"\n\s*\n", "\n", cue["text"]) for cue in cues]
+                    if not source["text"] and cue["text"] == "":
+                        saved.append("")
+                        continue
+                    text = self._dialogue(cue["text"], source)
+                    if not source["text"] or text is None:
+                        raise ValueError
+                    saved.append(text)
+                self.p_to_save = saved
 
         try:
             total = len(self.blocks)

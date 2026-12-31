@@ -321,3 +321,34 @@ def test_incomplete_cue_is_a_command_error(srt_file):
     srt_file.write_text("1")
     with pytest.raises(SystemExit, match="cue 1"):
         loader.make_bilingual_book()
+
+
+@pytest.mark.parametrize("invalid", ["", "   ", "1", "00:00:01,000 --> 00:00:02,000"])
+def test_saved_empty_or_header_only_dialogue_is_not_replayed(srt_file, invalid):
+    import json
+    from book_maker.loader.plain_progress import PlainCheckpointRefused
+
+    original = _loader(srt_file)
+    original.make_bilingual_book()
+    state = json.loads(original.bin_path.read_text())
+    state["cues"][0]["text"] = invalid
+    original.bin_path.write_text(json.dumps(state))
+    resumed = _loader(srt_file)
+    resumed.resume = True
+    resumed.translate_model.translate = lambda text: pytest.fail("paid again")
+    with pytest.raises(PlainCheckpointRefused):
+        resumed.make_bilingual_book()
+
+
+def test_adapter_echo_without_dialogue_is_retried(srt_file, monkeypatch):
+    from book_maker import request_retry
+
+    waits = []
+    monkeypatch.setattr(request_retry, "_sleep", waits.append)
+    loader = _loader(srt_file)
+    replies = iter(["1\n1", "1\nFirst.", "2\nSecond."])
+    loader.translate_model.translate = lambda text: next(replies)
+    loader.make_bilingual_book()
+    assert len(waits) == 1
+    blocks = loader._parse_srt(srt_file.with_name("subs_bilingual.srt").read_text())
+    assert [b["text"].splitlines()[-1] for b in blocks] == ["First.", "Second."]
