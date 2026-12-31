@@ -339,13 +339,20 @@ def _echoed_id(value):
 _FILTERED = "The endpoint stopped the translation at its content filter."
 
 
-def _translation_message(completion):
+def _translation_message(completion, source=None):
     choice = completion.choices[0]
     if getattr(choice, "finish_reason", None) == "content_filter":
         raise RequestRefused(_FILTERED)
     message = choice.message
     if getattr(message, "refusal", None):
         raise StructuredRefusal(message.refusal)
+    if source is not None and getattr(choice, "finish_reason", None) == "length":
+        # Still use the fragment if it passes the normal format checks.
+        shown = " ".join(redact(source).split())[:40]
+        print(
+            f"[yellow]ℹ the translation of {escape(repr(shown))} hit the "
+            f"output token limit and may be cut off[/yellow]"
+        )
     return message
 
 
@@ -1270,7 +1277,7 @@ class ChatGPTAPI(Base):
                     raise
 
         self._note_usage(completion, model)
-        translated = _nonempty(_translation_message(completion).content)
+        translated = _nonempty(_translation_message(completion, text).content)
         if self.context_flag:
             current_context = current_context.append(
                 text, translated, self.context_paragraph_limit
@@ -1369,6 +1376,7 @@ class ChatGPTAPI(Base):
 
         message = _translation_message(completion)
         if message.parsed is None:
+            _nonempty(getattr(message, "content", None))
             raise StructuredOutputUnsupported("no parsed content in response")
 
         self._note_structured_success()
@@ -1383,15 +1391,7 @@ class ChatGPTAPI(Base):
             else self._plain_completion(messages)
         )
         self._note_usage(completion)
-        if getattr(completion.choices[0], "finish_reason", None) == "length":
-            # No JSON to break here, so the text is still used; but it may
-            # end mid-sentence, and the operator should know which paragraph.
-            shown = " ".join(text.split())[:40]
-            print(
-                f"[yellow]ℹ the translation of {escape(repr(shown))} hit the "
-                f"output token limit and may be cut off[/yellow]"
-            )
-        result = _nonempty(_translation_message(completion).content)
+        result = _nonempty(_translation_message(completion, text).content)
         accept_wire_model()
         return result
 
@@ -1852,7 +1852,7 @@ class ChatGPTAPI(Base):
 
         messages = self._create_structured_batch_messages(text_list, degree=degree)
         if degree not in SCHEMA_BATCH_DEGREES:
-            return self._execute_json_object_batch(messages)
+            return self._execute_json_object_batch(messages, text_list[0])
 
         try:
             completion = self._request(
@@ -1890,6 +1890,7 @@ class ChatGPTAPI(Base):
 
         message = _translation_message(completion)
         if message.parsed is None:
+            _nonempty(getattr(message, "content", None))
             raise StructuredOutputUnsupported("no parsed content in response")
 
         items = getattr(message.parsed, batch_field_name(self.field_language))
@@ -1904,7 +1905,7 @@ class ChatGPTAPI(Base):
             )
         return items, messages[-1]["content"], raw_reply
 
-    def _execute_json_object_batch(self, messages):
+    def _execute_json_object_batch(self, messages, first_source=None):
         """One id-echo batch at the json_object degree.
 
         The endpoint guarantees only that *some* JSON comes back, so
@@ -1931,8 +1932,8 @@ class ChatGPTAPI(Base):
 
         self._note_usage(completion)
 
-        message = _translation_message(completion)
-        raw_reply = getattr(message, "content", None) or ""
+        message = _translation_message(completion, first_source)
+        raw_reply = _nonempty(getattr(message, "content", None))
         return (
             self._parse_json_object_batch(raw_reply),
             messages[-1]["content"],

@@ -64,3 +64,34 @@ def test_invalid_ids_are_alignment_failures(monkeypatch, bad):
     )
     with pytest.raises(BatchMismatch):
         t.translate_list(["one", "two"])
+
+
+def test_empty_schema_answer_retries_without_changing_format(monkeypatch):
+    waits = []
+    monkeypatch.setattr("time.sleep", waits.append)
+    formats = []
+
+    def send(request):
+        formats.append(
+            json.loads(request.content).get("response_format", {}).get("type")
+        )
+        if len(formats) > 2:
+            pytest.fail("duplicate request")
+        return reply(None if len(formats) == 1 else '{"chinese_translation":"done"}')
+
+    model = endpoint(send, verdict="strict")
+    assert model.translate("Hello") == "done"
+    assert waits == [1] and formats == ["json_schema", "json_schema"]
+
+
+def test_async_length_still_warns_and_uses_answer(monkeypatch, capsys):
+    import asyncio
+    from test_async_translator import _chatgpt_for_async_test, FakeAsyncClient
+
+    model = _chatgpt_for_async_test()
+    client = FakeAsyncClient("fragment")
+    client.chat.completions.create.return_value.choices[0].finish_reason = "length"
+    monkeypatch.setattr(model, "_get_async_client", lambda key: client)
+    result = asyncio.run(model.translate_async("the source"))
+    assert result.text == "fragment"
+    assert "token limit" in capsys.readouterr().out
