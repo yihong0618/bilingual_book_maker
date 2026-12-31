@@ -636,7 +636,7 @@ class Claude(Base):
         self._show_handoff(report)
         if self.handoff_path:
             try:
-                report.write_snapshot(self.handoff_path)
+                self._write_session_handoff(report)
             except OSError as e:
                 # The paragraph is already translated and billed. Failing here
                 # would lose it over a file that is not what was asked for.

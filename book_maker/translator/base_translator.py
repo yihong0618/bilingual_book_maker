@@ -631,7 +631,13 @@ class Base(ABC):
                 force_give_up=status in HANDOFF_WINDOW_REJECTED,
             )
 
-    def restore_session_handoff(self, path=None):
+    handoff_sha256 = None
+
+    def _write_session_handoff(self, report):
+        if report.write_snapshot(self.handoff_path):
+            self.handoff_sha256 = report.snapshot_sha256
+
+    def restore_session_handoff(self, path=None, *, expected_sha256=...):
         """Open this run's first window on what the interrupted one handed off.
 
         `--resume` picks the book up where a stopped run left it, and until
@@ -657,9 +663,15 @@ class Base(ABC):
         path = path or getattr(self, "handoff_path", None)
         if session is None or not path:
             return False
-        snapshot = parse_snapshot(path)
+        # Omit the argument only when the loader already checked the file.
+        # An explicit None means a legacy checkpoint has no proof.
+        snapshot = parse_snapshot(path, expected_sha256=expected_sha256)
         if snapshot is None:
+            if expected_sha256 is not ...:
+                print("No matching handoff; the resumed session starts fresh.")
             return False
+        if expected_sha256 is not ...:
+            self.handoff_sha256 = expected_sha256
         report = HandoffReport(
             window=snapshot.window,
             summary=snapshot.summary,

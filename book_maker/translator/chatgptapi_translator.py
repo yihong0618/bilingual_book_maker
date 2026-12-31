@@ -1528,7 +1528,7 @@ class ChatGPTAPI(Base):
         self._show_handoff(report)
         if self.handoff_path:
             try:
-                report.write_snapshot(self.handoff_path)
+                self._write_session_handoff(report)
             except OSError as e:
                 # The paragraph is already translated and billed. Failure to
                 # write its handoff must not discard it.

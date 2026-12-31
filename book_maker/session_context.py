@@ -32,13 +32,14 @@ import os
 import re
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
 from rich import print
 
+from book_maker.files import sha256_bytes
 from book_maker.glossary import Glossary
 
 # A handoff that is due runs when the loader reports a checkpoint or before
@@ -1094,6 +1095,8 @@ class HandoffReport:
     # would inherit a report with no style at all.
     style_note: str = ""
 
+    snapshot_sha256: str | None = field(default=None, init=False, compare=False)
+
     def has_summary(self) -> bool:
         """Whether anything at all was left after the renderings came out.
 
@@ -1200,8 +1203,10 @@ class HandoffReport:
             return False
         tmp = path.with_name(f"{path.name}.tmp")
         try:
-            tmp.write_text(self.snapshot_text(), encoding="utf-8")
+            data = self.snapshot_text().encode("utf-8")
+            tmp.write_bytes(data)
             os.replace(tmp, path)
+            self.snapshot_sha256 = sha256_bytes(data)
         except OSError:
             # Best effort: a leftover .tmp beside the book is litter, and the
             # next successful write overwrites it anyway.
@@ -1233,7 +1238,7 @@ def _section(body: str, name: str) -> str:
     return "\n".join(lines).strip()
 
 
-def parse_snapshot(path) -> HandoffSnapshot | None:
+def parse_snapshot(path, *, expected_sha256=...) -> HandoffSnapshot | None:
     """Read `<book>_handoff.md` back, or None when there is nothing to read.
 
     Never raises: this file is on the operator's disk, may have been
@@ -1243,7 +1248,10 @@ def parse_snapshot(path) -> HandoffSnapshot | None:
     """
     path = Path(path)
     try:
-        body = path.read_text(encoding="utf-8")
+        data = path.read_bytes()
+        if expected_sha256 is not ... and sha256_bytes(data) != expected_sha256:
+            return None
+        body = data.decode("utf-8").replace("\r\n", "\n")
     except OSError:
         # Not there, or not readable. Silent: a run with no handoff beside
         # the book is the ordinary case, not a degraded one.
