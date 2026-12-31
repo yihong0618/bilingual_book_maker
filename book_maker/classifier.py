@@ -38,6 +38,7 @@ from the backend.
 """
 
 import time
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 
 from .endpoints import JEV_PATH  # noqa: F401  (re-exported for callers)
@@ -722,9 +723,17 @@ class JevBackend:
         if not body["questions"]:
             return reply
         data = self._send(body)
-        usage = data.get("usage") or {}
-        prompt = int(usage.get("input_tokens") or 0)
-        completion = int(usage.get("output_tokens") or 0)
+        usage = data.get("usage")
+        try:
+            prompt = (
+                int(usage.get("input_tokens") or 0) if isinstance(usage, dict) else 0
+            )
+            completion = (
+                int(usage.get("output_tokens") or 0) if isinstance(usage, dict) else 0
+            )
+        except (TypeError, ValueError, OverflowError):
+            # Optional metering cannot invalidate paid decisions.
+            prompt = completion = 0
         self.usage.note(prompt=prompt, completion=completion, model="jev")
         reply.usage = {"prompt_tokens": prompt, "completion_tokens": completion}
         by_key = {str(cid): cid for cid in question.candidates}
@@ -783,7 +792,19 @@ class JevBackend:
 
         from .endpoints import jev_request_url
 
-        url = jev_request_url(self.base)
+        try:
+            url = jev_request_url(self.base)
+            address = urlsplit(url)
+            if (
+                address.scheme not in ("http", "https")
+                or not address.hostname
+                or address.port == 0
+            ):
+                raise ValueError
+        except ValueError:
+            raise JevFatal(
+                "Invalid --classify-base-url: expected an HTTP or HTTPS address."
+            ) from None
         headers = {"Content-Type": "application/json"}
         if self.key:
             headers["Authorization"] = f"Bearer {self.key}"
@@ -801,7 +822,12 @@ class JevBackend:
             else:
                 status = response.status_code
                 if status == 200:
-                    return response.json()
+                    try:
+                        data = response.json()
+                    except ValueError:
+                        data = None
+                    if isinstance(data, dict) and isinstance(data.get("answers"), dict):
+                        return data
                 detail = redact(getattr(response, "text", "") or "")[:300]
                 if 300 <= status < 400:
                     where = (getattr(response, "headers", None) or {}).get(
@@ -814,7 +840,11 @@ class JevBackend:
                     )
                 if is_refusal(status):
                     raise JevFatal(f"jev answered {status}: {detail}")
-                why = f"HTTP {status}: {detail}"
+                why = (
+                    "unreadable Jev reply"
+                    if status == 200
+                    else f"HTTP {status}: {detail}"
+                )
                 retry_after = _retry_after(getattr(response, "headers", None))
             attempt += 1
             wait = min(self.wait_cap, 2**attempt)

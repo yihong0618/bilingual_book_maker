@@ -374,6 +374,8 @@ def _named(answer):
     reply gave an out-of-enum verdict is still recorded as evidence.
     """
     entries = {**answer.values, **answer.invalid}
+    if answer.backend != "jev":
+        return entries
     fell_back = getattr(answer.raw, "fell_back", None) or {}
 
     def name(key, value):
