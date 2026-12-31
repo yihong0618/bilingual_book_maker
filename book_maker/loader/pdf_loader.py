@@ -490,4 +490,7 @@ class PDFBookLoader(BaseBookLoader):
                 "handoff_sha256": self._snapshot_digest,
                 "translated_batches": dict(enumerate(self.p_to_save)),
             },
+            sample_fields=(
+                ("extraction", "translated_batches") if self.is_test else None
+            ),
         )

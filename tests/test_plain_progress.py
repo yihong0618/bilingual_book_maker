@@ -210,3 +210,35 @@ def test_empty_reply_retried_and_bad_cache_refused(tmp_path, monkeypatch, suffix
     path.write_text(json.dumps(state))
     with pytest.raises(SystemExit):
         main([*args, "--resume"])
+
+
+@pytest.mark.parametrize("suffix", ["txt", "srt", "pdf"])
+def test_an_interrupted_repeat_of_the_same_sample_keeps_longer_progress(
+    tmp_path, monkeypatch, suffix
+):
+    source = tmp_path / f"book.{suffix}"
+    if suffix == "srt":
+        source.write_text(
+            "1\n00:00:01,000 --> 00:00:02,000\nFirst.\n\n2\n00:00:02,000 --> 00:00:03,000\nSecond."
+        )
+    else:
+        write_source(source, "First\nSecond")
+    args = [
+        "--book_name",
+        str(source),
+        "--api_format",
+        register_fake_format(monkeypatch),
+        "--test",
+        "--test_num",
+        "2",
+    ]
+    if suffix != "srt":
+        args += ["--batch_size", "1"]
+    main(args)
+    FakeTranslator.instances.clear()
+    monkeypatch.setattr(FakeTranslator, "fail_after", 1)
+    with pytest.raises(SystemExit):
+        main(args)
+    monkeypatch.setattr(FakeTranslator, "fail_after", None)
+    main([*args, "--resume"])
+    assert not FakeTranslator.instances[-1].translated

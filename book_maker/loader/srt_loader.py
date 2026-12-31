@@ -350,5 +350,7 @@ class SRTBookLoader(BaseBookLoader):
             for source, text in zip(self.blocks, self.p_to_save)
         ]
         write_progress(
-            self.bin_path, {"subtitle_settings": self._binding, "cues": cues}
+            self.bin_path,
+            {"subtitle_settings": self._binding, "cues": cues},
+            sample_fields=("subtitle_settings", "cues") if self.is_test else None,
         )

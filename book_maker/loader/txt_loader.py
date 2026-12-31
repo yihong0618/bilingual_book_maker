@@ -193,4 +193,7 @@ class TXTBookLoader(BaseBookLoader):
         write_progress(
             self.bin_path,
             {"text_settings": self._binding, "paragraph_batches": self.p_to_save},
+            sample_fields=(
+                ("text_settings", "paragraph_batches") if self.is_test else None
+            ),
         )

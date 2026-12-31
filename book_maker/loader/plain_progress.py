@@ -12,7 +12,7 @@ SHARED_PROGRESS = (
     "book of the same name. It is not used and not changed. Run without --resume to start from the beginning."
 )
 UNVERIFIED_PROGRESS = (
-    "The saved progress in {path} was made for another source, batch size, language or prompt, or by an older "
+    "The saved progress in {path} was made for another source, batch size, language, prompt or set of pinned terms, or by an older "
     "version, so it is not used. Move the file aside and run without --resume to start over."
 )
 
@@ -81,7 +81,20 @@ def read_progress(path):
         raise PlainCheckpointRefused(UNVERIFIED_PROGRESS.format(path=path)) from None
 
 
-def write_progress(path, payload):
+def write_progress(path, payload, *, sample_fields=None):
+    # A fresh repeat of the very same sample can itself be interrupted.
+    # Do not replace a longer prefix with the first batch (or an empty
+    # exception save). Full runs pay no additional read.
+    if sample_fields and path.exists():
+        binding, units = sample_fields
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+            if previous[binding] == payload[binding] and len(previous[units]) > len(
+                payload[units]
+            ):
+                return
+        except (KeyError, ValueError, TypeError):
+            pass  # a malformed file is not a longer saved sample
     with replacement_for(path) as candidate:
         with candidate.open("w", encoding="utf-8") as stream:
             json.dump(payload, stream, ensure_ascii=False)
