@@ -1810,6 +1810,7 @@ def _run_command(argv, markdown_loader_class):
         )
     if book_type == "pdf":
         loader_kwargs["pdf_layout"] = options.pdf_layout
+        loader_kwargs["language_tag"] = target.tag
     # `--translation-metadata` has no warning of its own here: the two ways it can be
     # asked for and do nothing — a non-epub book, and `--no_disclosure`
     # beside it — are rows C22 and C23 of COMPAT_RULES, said before the

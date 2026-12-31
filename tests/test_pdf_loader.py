@@ -100,3 +100,93 @@ def test_pdf_resumes_nonblank_batches_in_source_order(tmp_path, monkeypatch, int
         first
         + "\nThird\nFourth\nTranslated: Third\nFourth\nEnd.\nLast\nTranslated: Last\nEnd."
     )
+
+
+def test_blank_pdf_cannot_replace_book(tmp_path):
+    path = tmp_path / "empty.pdf"
+    with fitz.open() as doc:
+        doc.new_page()
+        doc.save(path)
+    with pytest.raises(SystemExit, match="no text"):
+        PDFBookLoader(str(path), DummyModel, "", False, "en").make_bilingual_book()
+    assert not (tmp_path / "empty_bilingual.txt").exists()
+
+
+def test_translation_only_chapters(tmp_path, monkeypatch):
+    from zipfile import ZipFile
+    from make_book import main
+    from pipeline_helpers import FakeTranslator, register_fake_format, write_pdf
+
+    class Literal(FakeTranslator):
+        def _answer(self, text):
+            return "<br> &amp; " + text
+
+    path = tmp_path / "book.pdf"
+    write_pdf(path, pages=["One\nTwo"])
+    main(
+        [
+            "--book_name",
+            str(path),
+            "--api_format",
+            register_fake_format(monkeypatch, cls=Literal),
+            "--single_translate",
+            "--batch_size",
+            "1",
+            "--language",
+            "fr",
+        ]
+    )
+    with ZipFile(tmp_path / "book_bilingual.epub") as z:
+        chapters = [z.read(n) for n in z.namelist() if "index_split" in n]
+        assert len(chapters) == 2
+        for chapter in chapters:
+            assert b"original" not in chapter and b"&lt;br&gt; &amp;amp;" in chapter
+        assert b">fr</dc:language>" in z.read("EPUB/content.opf")
+
+
+@pytest.mark.parametrize("change", ["none", "snapshot", "pins"])
+def test_pdf_resume_binds_terms_and_handoff(tmp_path, change):
+    from types import SimpleNamespace
+    from book_maker.session_context import schedule_handoff, checkpoint_handoffs
+    from book_maker.loader.plain_progress import PlainCheckpointRefused
+    from pipeline_helpers import write_pdf
+
+    class Model(DummyModel):
+        restored = False
+
+        def __init__(self, *args, handoff_path, **kwargs):
+            self.path = handoff_path
+
+        def translate(self, text):
+            schedule_handoff(lambda: self.path.write_text("mine"))
+            return super().translate(text)
+
+        def restore_session_handoff(self):
+            self.restored = True
+            return True
+
+    path = tmp_path / "sample.pdf"
+    write_pdf(path, pages=["First"])
+
+    def loader(resume, term):
+        return PDFBookLoader(
+            str(path),
+            Model,
+            "",
+            resume,
+            "en",
+            context_mode="session",
+            glossary=SimpleNamespace(to_lines=lambda: term),
+        )
+
+    with checkpoint_handoffs():
+        loader(False, "A").make_bilingual_book()
+    if change == "snapshot":
+        (tmp_path / "sample_handoff.md").write_text("foreign")
+    if change == "pins":
+        with pytest.raises(PlainCheckpointRefused):
+            loader(True, "B").make_bilingual_book()
+    else:
+        resumed = loader(True, "A")
+        resumed.make_bilingual_book()
+        assert resumed.translate_model.restored == (change == "none")

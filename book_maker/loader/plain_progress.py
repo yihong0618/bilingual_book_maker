@@ -26,6 +26,30 @@ def progress_path(source):
     return source.with_name(f".{source.name}.temp.bin")
 
 
+def checkpoint_paths(source, sample):
+    """Separate sample writes; older releases kept samples at the full path."""
+    full = progress_path(source)
+    if sample is None:
+        return full, full
+    path = full.with_name(f"{full.name}.sample-{sample}")
+    return path, path if path.exists() else full
+
+
+def usable_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def translate_text(model, text):
+    from book_maker.request_retry import request_attempts
+
+    for attempt in request_attempts():
+        reply = model.translate(text)
+        with attempt:
+            if not usable_text(reply):
+                raise ValueError("The translation was empty")
+            return reply
+
+
 def settings(source_sha256, language, prompt, **grouping):
     return {
         "source_sha256": source_sha256,

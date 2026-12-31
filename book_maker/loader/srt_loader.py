@@ -19,7 +19,8 @@ from book_maker.redaction import redact
 from book_maker.request_retry import refused_by_provider
 
 from .plain_progress import (
-    progress_path,
+    checkpoint_paths,
+    usable_text,
     read_progress,
     resume_available,
     settings,
@@ -43,6 +44,10 @@ DEFAULT_PROMPT_CONFIG = {
 
 EMPTY_CUE = "The reply for subtitle {number} contained no text."
 RETRY_CUES_SEPARATELY = "retry it one by one:  {first} - {last}"
+
+
+STAMP = r"\d+:\d{2}:\d{2}[.,]\d{3}"
+TIMELINE = re.compile(rf"{STAMP}\s*-->\s*{STAMP}(?:\s+.*)?")
 
 
 class SRTBookLoader(BaseBookLoader):
@@ -96,7 +101,9 @@ class SRTBookLoader(BaseBookLoader):
         self.parallel_workers = max(1, parallel_workers)
 
         self.resume = resume
-        self.bin_path = progress_path(srt_name)
+        self.bin_path, self.resume_path = checkpoint_paths(
+            srt_name, test_num if is_test else None
+        )
 
     def _make_new_book(self, book):
         pass
@@ -111,6 +118,14 @@ class SRTBookLoader(BaseBookLoader):
                 continue
 
             lines = block.strip().splitlines()
+            if (
+                len(lines) < 2
+                or not lines[0].strip().isdigit()
+                or not TIMELINE.fullmatch(lines[1].strip())
+            ):
+                raise SystemExit(
+                    f"{self.srt_name}: invalid number or timeline in cue {len(final_blocks)+1}"
+                )
             new_block["number"] = lines[0].strip()
             timestamp = lines[1].strip()
             new_block["time"] = timestamp
@@ -148,10 +163,28 @@ class SRTBookLoader(BaseBookLoader):
         if len(cues) == 1:
             cue = cues[0]
             lines = (reply or "").strip().lstrip("\ufeff").splitlines()
-            for header in (cue["number"], cue["time"]):
-                if len(lines) > 1 and lines[0].strip() == header:
+            # Some adapters restore an already echoed number. Do not
+            # mistake number-only dialogue for an empty header.
+            if lines == [cue["number"]] and not cue["text"].isdigit():
+                return None
+            if len(lines) > 1 and lines[0].strip().isdigit():
+                if lines[0].strip() != cue["number"]:
+                    return None
+                lines.pop(0)
+                if (
+                    len(lines) > 1
+                    and lines[0].strip() == cue["number"]
+                    and not cue["text"].startswith(cue["number"] + "\n")
+                ):
                     lines.pop(0)
+            if lines and lines[0].strip() == cue["time"]:
+                lines.pop(0)
             text = "\n".join(lines).strip()
+            if any(TIMELINE.fullmatch(line.strip()) for line in lines) or re.search(
+                r"\n\s*\n\s*\d+\s*\n", text
+            ):
+                return None
+            text = re.sub(r"\n\s*\n", "\n", text)
             return [text] if text else None
 
         parts = re.split(r"\n\s*\n", (reply or "").strip())
@@ -160,17 +193,12 @@ class SRTBookLoader(BaseBookLoader):
         texts = []
         for part, cue in zip(parts, cues):
             lines = part.strip().splitlines()
-            if len(lines) >= 2 and lines[0].strip().isdigit():
-                if lines.pop(0).strip() != cue["number"]:
-                    return None
-                if lines and "-->" in lines[0]:
-                    lines.pop(0)
-            else:
+            if len(lines) < 2 or lines[0].strip() != cue["number"]:
                 return None
-            text = "\n".join(lines).strip()
-            if not text:
+            single = SRTBookLoader._aligned_reply(part, [cue])
+            if single is None:
                 return None
-            texts.append(text)
+            texts.extend(single)
         return texts
 
     def _translate_cues(self, cues):
@@ -178,7 +206,7 @@ class SRTBookLoader(BaseBookLoader):
             source = "\n\n".join(self._get_block_translate(cue) for cue in cues)
             aligned = self._aligned_reply(self.translate_model.translate(source), cues)
             if aligned is not None:
-                yield from aligned
+                yield aligned
                 after_checkpoint()
                 return
             # Not `print`: that would land on the progress bar's line.
@@ -189,7 +217,7 @@ class SRTBookLoader(BaseBookLoader):
             )
         for cue in cues:
             if not cue["text"]:
-                yield ""
+                yield [""]
                 continue
             for attempt in request_attempts():
                 reply = self.translate_model.translate(self._get_block_translate(cue))
@@ -198,7 +226,7 @@ class SRTBookLoader(BaseBookLoader):
                     if aligned is None:
                         raise ValueError(EMPTY_CUE.format(number=cue["number"]))
                 if aligned is not None:
-                    yield aligned[0]
+                    yield aligned
                     after_checkpoint()
                     break
 
@@ -212,7 +240,7 @@ class SRTBookLoader(BaseBookLoader):
                 begin, size = index + 1, 0
                 continue
             length = len(self._get_block_translate(cue))
-            if size and size + length >= self.accumulated_num:
+            if size and size + 2 + length > self.accumulated_num:
                 yield begin, index
                 begin, size = index, 0
             size += (2 if size else 0) + length
@@ -241,8 +269,8 @@ class SRTBookLoader(BaseBookLoader):
             self._resolved_prompt(),
             accumulated_num=self.accumulated_num,
         )
-        if self.resume and resume_available(self.bin_path, self.srt_name):
-            with read_progress(self.bin_path) as state:
+        if self.resume and resume_available(self.resume_path, self.srt_name):
+            with read_progress(self.resume_path) as state:
                 cues = state["cues"]
                 if (
                     state["subtitle_settings"] != self._binding
@@ -251,18 +279,18 @@ class SRTBookLoader(BaseBookLoader):
                 ):
                     raise ValueError
                 for cue, source in zip(cues, self.blocks):
-                    if cue["number"] != source["number"] or not isinstance(
-                        cue["text"], str
+                    if cue["number"] != source["number"] or (
+                        not usable_text(cue["text"])
+                        if source["text"]
+                        else cue["text"] != ""
                     ):
                         raise ValueError
-                self.p_to_save = [cue["text"] for cue in cues]
+                self.p_to_save = [re.sub(r"\n\s*\n", "\n", cue["text"]) for cue in cues]
 
         try:
             total = len(self.blocks)
             if self.is_test:
-                # `--test` stops after the group that passes `--test_num`.
-                ends = (end for _, end in self._cue_groups())
-                total = next((end for end in ends if end > self.test_num), total)
+                total = min(total, self.test_num)
             with tqdm(
                 total=total,
                 # A checkpoint may hold more cues than a `--test` run covers.
@@ -272,14 +300,15 @@ class SRTBookLoader(BaseBookLoader):
                 disable=self.quiet,
             ) as pbar:
                 for begin, end in self._cue_groups():
+                    end = min(end, total)
                     missing = max(begin, len(self.p_to_save))
-                    for text in self._translate_cues(self.blocks[missing:end]):
-                        self.p_to_save.append(text)
+                    for texts in self._translate_cues(self.blocks[missing:end]):
+                        self.p_to_save.extend(texts)
                         self._save_progress()
-                        pbar.update(1)
+                        pbar.update(len(texts))
                     for index in range(begin, end):
                         self._emit_block(index, self.p_to_save[index])
-                    if self.is_test and end > self.test_num:
+                    if end == total:
                         break
 
             out_path = (

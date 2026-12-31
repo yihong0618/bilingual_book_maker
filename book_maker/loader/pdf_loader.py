@@ -1,10 +1,11 @@
+from html import escape
 import json
 import sys
 from pathlib import Path
 
 from tqdm import tqdm
 
-from book_maker.session_context import after_checkpoint
+from book_maker.session_context import after_checkpoint, handoff_due
 from book_maker.files import sha256_file, sha256_text
 from book_maker.redaction import redact
 from book_maker.request_retry import refused_by_provider
@@ -13,7 +14,9 @@ from book_maker.utils import prompt_config_to_kwargs
 
 from .base_loader import BaseBookLoader
 from .plain_progress import (
-    progress_path,
+    checkpoint_paths,
+    usable_text,
+    translate_text,
     read_progress,
     resume_available,
     settings,
@@ -201,6 +204,7 @@ class PDFBookLoader(BaseBookLoader):
         source_lang="auto",
         parallel_workers=1,
         pdf_layout="none",
+        language_tag=None,
     ) -> None:
         if fitz is None:
             raise Exception("PyMuPDF (fitz) is required to use PDF loader")
@@ -208,6 +212,15 @@ class PDFBookLoader(BaseBookLoader):
         self.pdf_name = pdf_name
         self._prompt_config = prompt_config
         self.language = language
+        self.language_tag = language_tag
+        self._pins = glossary.to_lines() if glossary else ""
+        self._session = context_mode == "session"
+        self._snapshot = handoff_path(pdf_name)
+        if is_test:
+            self._snapshot = self._snapshot.with_name(
+                f"{self._snapshot.stem}.sample-{test_num}.md"
+            )
+        self._snapshot_digest = None
         self.translate_model = model(
             key,
             language,
@@ -221,7 +234,7 @@ class PDFBookLoader(BaseBookLoader):
             no_context_compact=no_context_compact,
             glossary=glossary,
             glossary_auto=glossary_auto,
-            handoff_path=handoff_path(pdf_name),
+            handoff_path=self._snapshot,
             **prompt_config_to_kwargs(prompt_config),
         )
         self.is_test = is_test
@@ -240,17 +253,29 @@ class PDFBookLoader(BaseBookLoader):
             lines = []
             total_pages = len(doc)
             with tqdm(total=total_pages, desc="Extracting text", unit="pg") as pbar:
-                for page in doc:
+                empty_pages = []
+                for number, page in enumerate(doc, 1):
                     text = page.get_text("text")
-                    if text:
-                        lines.extend(text.splitlines())
+                    if not text.strip():
+                        empty_pages.append(number)
+                    lines.extend(text.splitlines())
                     pbar.update(1)
+            if not lines or not any(line.strip() for line in lines):
+                raise SystemExit(
+                    f"{pdf_name}: no text extracted. For scans use --to-epub --pdf-ocr."
+                )
+            if empty_pages:
+                print(
+                    f"Warning: no text extracted on pages {empty_pages}. For scans use --to-epub --pdf-ocr."
+                )
             self.origin_book = lines
         except Exception as e:
             raise Exception("can not load file") from e
 
         self.resume = resume
-        self.bin_path = progress_path(pdf_name)
+        self.bin_path, self.resume_path = checkpoint_paths(
+            pdf_name, test_num if is_test else None
+        )
 
     def _make_new_book(self, book):
         pass
@@ -276,44 +301,34 @@ class PDFBookLoader(BaseBookLoader):
             try:
                 book.set_identifier(title)
                 book.set_title(title)
-                book.set_language(
-                    self.translate_model.language
-                    if hasattr(self.translate_model, "language")
-                    else "en"
-                )
+                if self.language_tag:
+                    book.set_language(self.language_tag)
             except Exception:
                 # be tolerant about metadata API differences
                 pass
 
             chapters = []
-            # build chapters from bilingual_result (pairs)
-            for i in range(0, len(self.bilingual_result), 2):
-                orig = self.bilingual_result[i]
-                trans = (
-                    self.bilingual_result[i + 1]
-                    if i + 1 < len(self.bilingual_result)
-                    else ""
-                )
+            for i, (orig, trans) in enumerate(self._pairs()):
                 # basic html content: original then translated
                 content = ""
                 if orig:
                     content += (
                         '<div class="original">'
                         + "<p>"
-                        + orig.replace("\n", "<br/>")
+                        + escape(orig).replace("\n", "<br/>")
                         + "</p></div>"
                     )
                 if trans:
                     content += (
                         '<div class="translation">'
                         + "<p>"
-                        + trans.replace("\n", "<br/>")
+                        + escape(trans).replace("\n", "<br/>")
                         + "</p></div>"
                     )
 
                 chap = epub.EpubHtml(
-                    title=f"part_{i//2}",
-                    file_name=f"index_split_{i//2:03d}.xhtml",
+                    title=f"part_{i}",
+                    file_name=f"index_split_{i:03d}.xhtml",
                     lang=(
                         book.get_metadata("DC", "language")[0][0]
                         if book.get_metadata("DC", "language")
@@ -344,18 +359,7 @@ class PDFBookLoader(BaseBookLoader):
             return
 
         layouts = PDF_LAYOUTS if self.pdf_layout == "all" else (self.pdf_layout,)
-        if self.single_translate:
-            pairs = [("", translated) for translated in self.bilingual_result]
-        else:
-            pairs = []
-            for i in range(0, len(self.bilingual_result), 2):
-                translated = (
-                    self.bilingual_result[i + 1]
-                    if i + 1 < len(self.bilingual_result)
-                    else ""
-                )
-                pairs.append((self.bilingual_result[i], translated))
-
+        pairs = list(self._pairs())
         for layout in layouts:
             out_path = (
                 Path(self.pdf_name).parent
@@ -364,15 +368,23 @@ class PDFBookLoader(BaseBookLoader):
             if create_bilingual_pdf(pairs, out_path, Path(self.pdf_name).stem, layout):
                 print(f"created pdf: {out_path.name}")
 
+    def _pairs(self):
+        rows = iter(self.bilingual_result)
+        for row in rows:
+            yield ("", row) if self.single_translate else (row, next(rows, ""))
+
     def _source_batches(self):
-        requested_lines = 0
-        for offset in range(0, len(self.origin_book), self.batch_size):
-            text = "\n".join(self.origin_book[offset : offset + self.batch_size])
+        lines = self.origin_book[: self.test_num] if self.is_test else self.origin_book
+        for offset in range(0, len(lines), self.batch_size):
+            text = "\n".join(lines[offset : offset + self.batch_size])
             if text.strip():
                 yield text
-                requested_lines += self.batch_size
-                if self.is_test and requested_lines > self.test_num:
-                    break
+
+    def _snapshot_hash(self):
+        try:
+            return sha256_file(self._snapshot)
+        except OSError:
+            return None
 
     def _render_batches(self, batches):
         result = []
@@ -392,8 +404,10 @@ class PDFBookLoader(BaseBookLoader):
             batch_size=self.batch_size,
             partition_sha256=sha256_text(json.dumps(batches, ensure_ascii=False)),
         )
-        if self.resume and resume_available(self.bin_path, self.pdf_name):
-            with read_progress(self.bin_path) as state:
+        if self._pins:
+            self._binding["pins_sha256"] = sha256_text(self._pins)
+        if self.resume and resume_available(self.resume_path, self.pdf_name):
+            with read_progress(self.resume_path) as state:
                 results = state["translated_batches"]
                 if (
                     state["extraction"] != self._binding
@@ -402,16 +416,30 @@ class PDFBookLoader(BaseBookLoader):
                 ):
                     raise ValueError
                 saved = [results[str(index)] for index in range(len(results))]
-                if not all(isinstance(text, str) for text in saved):
+                if not all(usable_text(text) for text in saved):
                     raise ValueError
                 self.p_to_save = saved
+                digest = state.get("handoff_sha256")
+            if saved and self._session and digest and digest == self._snapshot_hash():
+                restore = getattr(self.translate_model, "restore_session_handoff", None)
+                if restore and restore():
+                    self._snapshot_digest = digest
         try:
             for index, text in enumerate(tqdm(batches, desc="Translating", unit="b")):
                 if index < len(self.p_to_save):
                     continue
-                self.p_to_save.append(self.translate_model.translate(text))
+                self.p_to_save.append(translate_text(self.translate_model, text))
                 self._save_progress()
-                after_checkpoint()
+                # A pre-existing same-stem handoff does not prove ownership.
+                if self._session and handoff_due():
+                    before = self._snapshot_hash()
+                    after_checkpoint()
+                    current = self._snapshot_hash()
+                    if current != before:
+                        self._snapshot_digest = current
+                        self._save_progress()
+                else:
+                    after_checkpoint()
             self.bilingual_result = self._render_batches(batches)
 
             txt_out = (
@@ -459,6 +487,7 @@ class PDFBookLoader(BaseBookLoader):
             self.bin_path,
             {
                 "extraction": self._binding,
+                "handoff_sha256": self._snapshot_digest,
                 "translated_batches": dict(enumerate(self.p_to_save)),
             },
         )

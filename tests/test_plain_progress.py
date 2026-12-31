@@ -154,3 +154,59 @@ def test_resolved_prompt_change_refuses_the_saved_prefix(tmp_path, monkeypatch):
         main(argv + ["--source_lang", "fr", "--resume"])
     assert refused.value.code == 1 and not PromptAware.instances[-1].translated
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("suffix", ["srt", "pdf", "txt"])
+def test_sample_preserves_full_resume(tmp_path, monkeypatch, suffix):
+    source = tmp_path / f"book.{suffix}"
+    timeline = "00:00:01,000 --> 00:00:02,000"
+    if suffix == "srt":
+        source.write_text("\n\n".join(f"{i}\n{timeline}\nText." for i in range(1, 5)))
+    else:
+        write_source(source, "First\nSecond\nThird\nFourth")
+    fmt = register_fake_format(monkeypatch)
+    args = ["--book_name", str(source), "--api_format", fmt]
+    if suffix != "srt":
+        args += ["--batch_size", "1"]
+    main(args)
+    path = tmp_path / f".book.{suffix}.temp.bin"
+    saved = path.read_bytes()
+    sample = [*args, "--test", "--test_num", "1"]
+    main(sample)
+    assert len(FakeTranslator.instances[-1].translated) == 1
+    assert path.read_bytes() == saved
+    main([*sample, "--resume"])
+    main([*args, "--resume"])
+    assert all(not model.translated for model in FakeTranslator.instances[-2:])
+
+
+@pytest.mark.parametrize("suffix", ["txt", "pdf"])
+def test_empty_reply_retried_and_bad_cache_refused(tmp_path, monkeypatch, suffix):
+    import json
+    from book_maker import request_retry
+
+    monkeypatch.setattr(request_retry, "_sleep", lambda seconds: None)
+
+    class EmptyFirst(FakeTranslator):
+        def _answer(self, text):
+            return " " if len(self.translated) == 1 else "Valid"
+
+    source = tmp_path / f"book.{suffix}"
+    write_source(source, "Source")
+    args = [
+        "--book_name",
+        str(source),
+        "--api_format",
+        register_fake_format(monkeypatch, cls=EmptyFirst),
+    ]
+    main(args)
+    assert "Valid" in (tmp_path / "book_bilingual.txt").read_text()
+    path = tmp_path / f".book.{suffix}.temp.bin"
+    state = json.loads(path.read_text())
+    if suffix == "pdf":
+        state["translated_batches"]["0"] = ""
+    else:
+        state["paragraph_batches"] = [" "]
+    path.write_text(json.dumps(state))
+    with pytest.raises(SystemExit):
+        main([*args, "--resume"])
