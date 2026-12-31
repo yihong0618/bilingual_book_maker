@@ -13,8 +13,8 @@ book twice:
 2. replay -- after the batch has been submitted, has ended and its results
    are stored, the loader translates again. Each request that was in the
    batch gets its stored reply; anything new (the loader's repair of a
-   misaligned reply, one paragraph at a time) and anything the batch did
-   not answer usably is sent live.
+   misaligned reply, one paragraph at a time) and repairable failures go
+   live. A refusal stops the run with the receipt intact.
 
 The EPUB loader cannot skip a request and go on: it has several dispatch
 paths and rewrites the book as it goes. It collects with a throwaway copy
@@ -46,7 +46,7 @@ from pathlib import Path
 from rich import print
 
 from ..redaction import public_address, redact
-from ..request_retry import refused_by_provider, request_attempts
+from ..request_retry import RequestRefused, refused_by_provider, request_attempts
 
 # Anthropic's limits are 100,000 requests or 256 MB per batch; well under
 # both, so one book is a handful of batches at most and a request body
@@ -153,13 +153,30 @@ def usable_reply(stop_reason, text):
     ) and bool(text.strip())
 
 
-def usable(result):
-    """Whether a stored result can stand in for a live reply.
+def check_refusal(result):
+    """A stored provider refusal is as final as a live one."""
+    if not result:
+        return
+    reason = (result.get("message") or {}).get("stop_reason")
+    if result.get("type") == "errored":
+        detail = result.get("error") or {}
+        reason = (detail.get("error") or detail).get("type")
+    if reason in (
+        "refusal",
+        "authentication_error",
+        "permission_error",
+        "invalid_request_error",
+        "not_found_error",
+        "request_too_large",
+        "billing_error",
+    ):
+        raise RequestRefused(
+            f"Anthropic Message Batch: {reason}. The receipt was kept; no live repair was sent."
+        )
 
-    Succeeded and carrying text, without a truncation or refusal. A reply
-    cut off at max_tokens, a refusal, an errored, expired or cancelled
-    request is not a translation; the replay sends that request live.
-    """
+
+def usable(result):
+    """Whether a stored result can stand in for a live reply."""
     if not result or result.get("type") != "succeeded":
         return False
     message = result.get("message") or {}
@@ -204,6 +221,7 @@ class ClaudeBatchQueue:
         body = effective_body(params)
         key = request_key(body)
         result = self.state["results"].get(key)
+        check_refusal(result)
         if usable(result):
             from anthropic.types import Message
 
@@ -222,6 +240,7 @@ class ClaudeBatchQueue:
         """
         body = effective_body(params)
         key = request_key(body)
+        check_refusal(self.state["results"].get(key))
         if key not in self.state["results"] and not self._submitted(key):
             self.pending[key] = body
 
@@ -457,5 +476,9 @@ class ClaudeBatchQueue:
             counts[kind] = counts.get(kind, 0) + 1
         batch["collected"] = True
         self._save()
+        # Persist every sibling answer before stopping, but do not poll
+        # another batch or start live repairs after a definitive refusal.
+        for key in batch["keys"]:
+            check_refusal(self.state["results"][key])
         tally = ", ".join(f"{count} {kind}" for kind, count in sorted(counts.items()))
         print(f"Message Batch {batch['id']} ended: {tally or 'no results'}")

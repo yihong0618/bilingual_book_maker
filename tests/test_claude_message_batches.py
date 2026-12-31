@@ -409,8 +409,7 @@ def test_parallel_workers_do_not_replay_the_batch_concurrently(
 class RefusesThinkingDisabled(FakeAnthropic):
     """A model that turns thinking off only with `between_tools`.
 
-    It refuses `thinking: {"type": "disabled"}` in the batch (the item comes
-    back errored) and live (a 400), in the words api.anthropic.com uses.
+    The batch expires; live repair refuses disabled with a 400.
     """
 
     REFUSAL = (
@@ -447,11 +446,7 @@ class RefusesThinkingDisabled(FakeAnthropic):
         entries = []
         for request in self.batches_store[batch_id]:
             if self._refused(request["params"]):
-                error = self._error_body()
-                result = SimpleNamespace(
-                    type="errored",
-                    error=SimpleNamespace(model_dump=lambda mode, e=error: e),
-                )
+                result = SimpleNamespace(type="expired")
             else:
                 result = SimpleNamespace(
                     type="succeeded", message=self.answer(request["params"])
@@ -462,13 +457,13 @@ class RefusesThinkingDisabled(FakeAnthropic):
         return iter(entries)
 
 
-def test_no_thinking_refused_in_the_batch_is_negotiated_when_sent_live(
+def test_no_thinking_is_negotiated_when_repairing_expired_batch_items(
     tmp_path, monkeypatch
 ):
     """`--no-thinking` with `--batch-api` on a model that refuses `disabled`.
 
     The batch is built before anything is known, so it asks with the first
-    rung and every item comes back errored. The replay sends each live: the
+    rung and every item expires. The replay sends each live: the
     first refusal moves the ladder and that request goes again with
     `between_tools`; every later one is built with it.
     """
@@ -745,3 +740,42 @@ def test_first_refusal_is_preserved_when_the_fallback_cannot_hold_thinking(
     with pytest.raises(APIStatusError, match="initial cap rejected"):
         loader.make_bilingual_book()
     assert [p["max_tokens"] for p in fake.live] == [budget + 4096]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["refusal", "authentication_error", "invalid_request_error", "permission_error"],
+)
+def test_terminal_batch_result_stops_without_live_repair(tmp_path, reason):
+    from book_maker.request_retry import RequestRefused
+
+    class Rejected(FakeAnthropic):
+        def _results(self, batch_id):
+            rows = list(super()._results(batch_id))
+            result = rows[-1].result
+            if reason == "refusal":
+                result.message = message("Rejected", stop_reason="refusal")
+            else:
+                result.type = "errored"
+                result.error = SimpleNamespace(
+                    model_dump=lambda mode: {
+                        "type": "error",
+                        "error": {"type": reason, "message": "Rejected"},
+                    }
+                )
+            return rows
+
+    fake = Rejected()
+    loader = make_loader(tmp_path, fake)
+    with pytest.raises(RequestRefused, match=reason):
+        loader.make_bilingual_book()
+    path = message_batch_state_path(loader)
+    receipt = path.read_bytes()
+    assert reason in receipt.decode()
+    assert len(fake.created) == 1 and not fake.live
+
+    again = FakeAnthropic()
+    with pytest.raises(RequestRefused, match=reason):
+        make_loader(tmp_path, again).make_bilingual_book()
+    assert not again.created and not again.live and not again.retrieved
+    assert path.read_bytes() == receipt
