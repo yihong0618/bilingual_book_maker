@@ -47,6 +47,7 @@ from rich import print
 
 from ..redaction import public_address, redact
 from ..request_retry import RequestRefused, refused_by_provider, request_attempts
+from .reasoning import ANTHROPIC_NO_THINKING_CONTROLS, names_refused_thinking
 
 # Anthropic's limits are 100,000 requests or 256 MB per batch; well under
 # both, so one book is a handful of batches at most and a request body
@@ -154,13 +155,23 @@ def usable_reply(stop_reason, text):
 
 
 def check_refusal(result):
-    """A stored provider refusal is as final as a live one."""
+    """A stored provider refusal is as final as a live one.
+
+    Except a model that does not take the `thinking` value of --no-thinking:
+    that is negotiated, and the negotiation needs a live request.
+    """
     if not result:
         return
     reason = (result.get("message") or {}).get("stop_reason")
     if result.get("type") == "errored":
         detail = result.get("error") or {}
-        reason = (detail.get("error") or detail).get("type")
+        detail = detail.get("error") or detail
+        reason = detail.get("type")
+        if reason == "invalid_request_error" and any(
+            names_refused_thinking(detail.get("message"), control)
+            for control in ANTHROPIC_NO_THINKING_CONTROLS
+        ):
+            return
     if reason in (
         "refusal",
         "authentication_error",
