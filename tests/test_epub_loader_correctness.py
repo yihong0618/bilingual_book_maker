@@ -9,6 +9,7 @@ from ebooklib import ITEM_DOCUMENT, epub
 
 from book_maker.loader import epub_io
 from book_maker.loader.epub_loader import EPUBBookLoader
+from book_maker import request_retry
 from book_maker.request_retry import RequestRefused
 
 
@@ -668,10 +669,11 @@ def test_no_chapter_starts_after_one_has_failed(tmp_path, monkeypatch, capsys, r
                 assert chapter_three_sent.wait(timeout=2)
                 self.calls.append(text)  # sent, and refused
                 raise RequestRefused(REFUSAL)
+            answer = super().translate(text)
             if text == "three":
                 chapter_three_sent.set()
                 assert chapter_two_failed.wait(timeout=2)
-            return super().translate(text)
+            return answer
 
     monkeypatch.setenv("COLUMNS", "1000")  # one physical line per message
     chapters = [
@@ -686,19 +688,23 @@ def test_no_chapter_starts_after_one_has_failed(tmp_path, monkeypatch, capsys, r
         loader.plan_mode = True
         loader.plan_classify = "all"
         loader.translate_tags = "auto"
-    process_chapter = loader._process_chapter_parallel
+    # Release chapter three once the run has registered the failure. Released
+    # as the error is raised, its worker can take chapter four first.
+    stop = request_retry._RunSignal.stop
 
-    def noting_the_failure(chapter_data):
-        try:
-            return process_chapter(chapter_data)
-        except RequestRefused:
-            chapter_two_failed.set()
-            raise
+    def noting_the_failure(run_signal, cause):
+        stop(run_signal, cause)
+        chapter_two_failed.set()
 
-    monkeypatch.setattr(loader, "_process_chapter_parallel", noting_the_failure)
+    monkeypatch.setattr(request_retry._RunSignal, "stop", noting_the_failure)
 
+    others = set(threading.enumerate())
     with pytest.raises(RequestRefused, match="403"):
         loader.make_bilingual_book()
+    # the run does not wait for its workers; a chapter started late would
+    # show only after they have ended
+    for worker in set(threading.enumerate()) - others:
+        worker.join(timeout=5)
 
     assert sorted(loader.translate_model.calls) == ["one", "three", "two"]
     lines = capsys.readouterr().out.splitlines()
