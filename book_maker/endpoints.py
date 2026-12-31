@@ -454,8 +454,9 @@ def _sdk_key_allowed(name, api_format, api_base):
 
 
 def _vendor_keys(api_format, api_base):
-    if is_local_endpoint(api_base):
-        return ()
+    # A local address is matched like any other: a LiteLLM proxy at its
+    # default port and a gateway named by the SDK's base variable each have
+    # a key of their own. A local server that is neither gets none.
     names = []
     # A sidecar speaking the OpenAI wire may be at another vendor's
     # official base. The wire alone is never a credential binding.

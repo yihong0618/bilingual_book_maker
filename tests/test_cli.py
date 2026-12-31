@@ -183,9 +183,11 @@ def test_explicit_tag_list_loses_to_the_classify_flag(tmp_path):
 def test_translate_tags_auto_is_an_ordinary_tag(tmp_path):
     # review finding: the loader used to key plan mode off the literal tag
     # string, so `--translate-tags auto` was an undocumented backdoor into
-    # plan mode. It is now just a tag name that matches nothing.
+    # plan mode. It is now just a tag name that matches nothing, and a run
+    # that selects nothing stops instead of writing an untranslated book.
     proc, plan = _run(tmp_path, "--translate-tags", "auto", "--test", "--test_num", "1")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "No EPUB text selected for translation" in " ".join(proc.stderr.split())
     assert not plan.exists()
     assert "Translation plan" not in proc.stdout
 
@@ -941,6 +943,8 @@ def _options(**kwargs):
 @pytest.fixture
 def provider_entry(tmp_path, monkeypatch):
     """Write a `p` provider entry and run from a directory that sees it."""
+    # an exported address moves a base-less entry, and its key stays behind
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
 
     def write(**entry):
         (tmp_path / "bbm_providers.json").write_text(

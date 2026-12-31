@@ -74,8 +74,26 @@ def test_sdk_environment_is_the_actual_address(fmt, monkeypatch, capsys):
     assert resolve("--api_base", base).bind_run_key(None).key == "vendor"
     with pytest.raises(SystemExit):
         resolve("--api_base", "https://other.example").bind_run_key(None)
+    # the pair holds on this machine too, and only at the address it names
     monkeypatch.setenv(name, "http://localhost:8080")
-    assert resolve().bind_run_key(None).key == "local"
+    assert resolve().bind_run_key(None).key == "vendor"
+    moved = resolve("--api_base", "http://localhost:9090")
+    assert moved.bind_run_key(None).key == "local"
+
+
+def test_a_litellm_key_is_read_at_the_proxy_s_default_address(monkeypatch):
+    monkeypatch.delenv("BBM_API_KEY", raising=False)
+    monkeypatch.delenv("BBM_LITELLM_API_KEY", raising=False)
+    monkeypatch.setenv("LITELLM_MASTER_KEY", "proxy")
+
+    def key(*args):
+        options = cli.parse_args(["--api_format", "litellm", "--model", "m", *args])
+        return endpoints.resolve_run_endpoint(options).bind_run_key(None).key
+
+    assert key() == "proxy"
+    assert key("--api_base", "http://localhost:5000") == "local"
+    with pytest.raises(SystemExit):
+        key("--api_base", "https://proxy.example")
 
 
 @pytest.mark.parametrize("kind", ["img", "classify"])
@@ -142,12 +160,12 @@ def test_sidecar_vendor_is_determined_by_address(kind, monkeypatch):
     assert resolve(opts, run, None).key == "paired"
 
 
-def test_sdk_local_override_is_not_given_a_gemini_key(monkeypatch):
+def test_a_local_gemini_gateway_gets_the_key_paired_with_it(monkeypatch):
     monkeypatch.delenv("BBM_API_KEY", raising=False)
     monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "http://localhost:8201")
     monkeypatch.setenv("GEMINI_API_KEY", "vendor")
     choice = endpoints.resolve_run_endpoint(cli.parse_args(["--api_format", "gemini"]))
-    assert choice.bind_run_key(None).key == "local"
+    assert choice.bind_run_key(None).key == "vendor"
 
 
 @pytest.mark.parametrize(
