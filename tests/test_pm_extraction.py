@@ -91,3 +91,24 @@ def test_ambiguous_creation(bundle, pdf, pandoc, status):
         with pytest.raises(PipelineError, match="submission|submitted|Datalab"):
             extract(bundle, pdf, session, pandoc)
     assert len(session.post_calls) == 1
+
+
+def test_overlap_legacy_receipt(bundle, pdf, pandoc):
+    import json
+
+    write_pdf(pdf, pages=("A", "B"))
+    session = FakeSession(post=[accepted()], get=[completed()])
+    bundle.create()
+    path = bundle.work_file(datalab.EXTRACTION_JOB)
+    path.write_text(
+        json.dumps(
+            {
+                "pdf_sha256": datalab.sha256_file(pdf),
+                "check_url": accepted().json()["request_check_url"],
+                "request": dict(datalab.REQUEST, page_range="0-1,1"),
+                "status": "complete",
+            }
+        )
+    )
+    extract(bundle, pdf, session, pandoc, page_range="1-2,2")
+    assert not session.post_calls

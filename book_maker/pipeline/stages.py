@@ -226,9 +226,11 @@ def _verdict(bundle, input_path, parser, pages, settings, device):
         if (extraction.get("page_range") or None) != (pages or None):
             return False, SOURCE_REASON_PAGES, []
         if parser == DATALAB_PARSER:
-            from .datalab import request_for
+            from .datalab import matches_request, request_for
 
-            if extraction.get("request") != request_for(pages):
+            if not matches_request(
+                extraction.get("request"), request_for(pages), pages
+            ):
                 return False, SOURCE_REASON_SETTINGS, []
             return done[0], None, []
         if ExtractionSettings.from_manifest(extraction).identity() != (

@@ -89,6 +89,17 @@ def request_for(page_range=None):
     return data
 
 
+def matches_request(saved, data, page_range):
+    if saved == data:
+        return True
+    if not page_range:
+        return False
+    # Older receipts sent each range separately, even where they overlap.
+    # Reconstruct exactly that wire spelling, keeping every other field.
+    old = ",".join(zero_based_pages(part) for part in page_range.split(","))
+    return saved == dict(data, page_range=old)
+
+
 def extract_pdf(
     bundle,
     pdf_path,
@@ -124,7 +135,7 @@ def extract_pdf(
     remember(api_key)
     fingerprint = sha256_file(pdf)
     data = request_for(page_range)
-    job = _existing_job(bundle, fingerprint, data)
+    job = _existing_job(bundle, fingerprint, data, page_range)
     unknown = bundle.work_file(SUBMIT_UNKNOWN)
     if unknown.is_file():
         # A crash after the atomic handle write can leave both records.
@@ -201,7 +212,7 @@ def _requests_session():
     return requests.Session()
 
 
-def _existing_job(bundle, fingerprint, data):
+def _existing_job(bundle, fingerprint, data, page_range):
     """The job this bundle already paid for, if it is the one being asked for.
 
     A handle is only reusable when it was bought for the same parser, the
@@ -225,7 +236,7 @@ def _existing_job(bundle, fingerprint, data):
     same = (
         job.get("parser", PARSER) == PARSER
         and job.get("pdf_sha256") == fingerprint
-        and job.get("request") == data
+        and matches_request(job.get("request"), data, page_range)
     )
     if job.get("status") == "complete" and not same:
         # A finished conversion of something else (another PDF, another
@@ -238,7 +249,7 @@ def _existing_job(bundle, fingerprint, data):
             "use a new output directory",
             stage=STAGE,
         )
-    if job.get("request") != data:
+    if not matches_request(job.get("request"), data, page_range):
         raise PipelineError(
             "this bundle holds a Datalab job submitted with different "
             "extraction options; use a new output directory",
