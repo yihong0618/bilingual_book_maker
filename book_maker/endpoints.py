@@ -50,6 +50,8 @@ from dataclasses import dataclass, replace
 from os import environ as env
 from urllib.parse import urlparse
 
+from rich.markup import escape
+
 from book_maker.provider_loader import endpoint_notice, resolve_provider
 from book_maker.redaction import public_address
 from book_maker.translator import (
@@ -157,6 +159,7 @@ class EndpointChoice:
     models: tuple = ()
     provider_keys: tuple = ()
     implicit_gateway: bool = False
+    environment_base: bool = False
 
     @property
     def named_route(self):
@@ -166,11 +169,25 @@ class EndpointChoice:
     def translator_class(self):
         return self.named_route or FORMAT_DICT.get(self.api_format)
 
+    @property
+    def paired_keys(self):
+        # An entry with no address names the vendor, not an SDK override.
+        gateway = _named_base(self.models)
+        if gateway and not _same_address(
+            self.api_base, self.api_format, gateway, "openai"
+        ):
+            return ()
+        if self.environment_base and not _same_address(
+            self.api_base, self.api_format, "", self.api_format
+        ):
+            return ()
+        return self.provider_keys
+
     def bind_run_key(self, explicit, legacy_keys=()):
         # All old aliases already have their vendor variable in FORMAT_ENV_KEYS.
         # Do not promote it ahead of BBM_API_KEY or bypass address checks.
         key = resolve_api_key(
-            self.api_format, explicit, self.api_base, self.provider_keys
+            self.api_format, explicit, self.api_base, self.paired_keys
         )
         return replace(self, key=key)
 
@@ -180,7 +197,9 @@ class EndpointChoice:
         if (
             self.api_format in LLM_FORMATS and self.api_format != "codex"
         ) or self.api_format == "customapi":
-            endpoint["api_base"] = "" if self.implicit_gateway else self.api_base
+            endpoint["api_base"] = (
+                "" if self.implicit_gateway or self.environment_base else self.api_base
+            )
         if self.api_format in FORMAT_ENV_KEYS and not explicit_key:
             endpoint["key_variables"] = list(
                 self.provider_keys + _format_env_keys(self.api_format)
@@ -402,11 +421,40 @@ _VENDOR_BASES = {
 }
 
 
+def _sdk_address(api_format, *, announce=False):
+    if api_format not in ("openai", "anthropic"):
+        return ""
+    name = api_format.upper() + "_BASE_URL"
+    raw = env.get(name)
+    if not raw:
+        return ""
+    base = raw.strip().rstrip("/")
+    # The Anthropic SDK adds /v1 itself. Do not let the translator print
+    # an unmasked URL while trimming the redundant suffix.
+    if api_format == "anthropic":
+        base = normalize_api_base(base, api_format).removesuffix("/v1")
+    try:
+        parsed = urlparse(base)
+        if not parsed.hostname or parsed.scheme not in ("http", "https"):
+            raise ValueError
+        parsed.port
+    except ValueError:
+        if announce:
+            raise SystemExit(f"{name} must name an HTTP(S) endpoint.") from None
+        return ""
+    if announce:
+        endpoint_notice(f"Using {escape(public_address(base))} from {name}.")
+    return base
+
+
 def _vendor_keys(api_format, api_base):
     if is_local_endpoint(api_base):
         return ()
     default = _VENDOR_BASES.get(api_format)
     if api_base and not _same_address(api_base, api_format, default, api_format):
+        paired = _sdk_address(api_format)
+        if paired and _same_address(api_base, api_format, paired, api_format):
+            return (api_format.upper() + "_API_KEY",)
         return ()
     return tuple(name for name in _format_env_keys(api_format) if name != "BBM_API_KEY")
 
@@ -444,6 +492,8 @@ def _entry_address(api_base, api_format):
     Trailing slashes are noise here: `.../v1` and `.../v1/` are one host.
     """
     base = (api_base or _VENDOR_BASES.get(api_format, "")).rstrip("/")
+    if api_format == "anthropic":
+        base = base.removesuffix("/v1").rstrip("/")
     return base or f"the {api_format} endpoint's own host"
 
 
@@ -558,16 +608,7 @@ def resolve_run_endpoint(options):
             options,
             [model_names[0].lower()],
             "openai",
-            (
-                ("BBM_ORCAROUTER_API_KEY",)
-                if _same_address(
-                    options.api_base or ORCAROUTER_API_BASE,
-                    "openai",
-                    ORCAROUTER_API_BASE,
-                    "openai",
-                )
-                else ()
-            ),
+            ("BBM_ORCAROUTER_API_KEY",),
         )
     # `--model codex` is rewritten to `--api_format codex` by the legacy shim;
     # `--model_list` is not, so a bare `codex` here came from --model_list and
@@ -604,14 +645,16 @@ def resolve_run_endpoint(options):
 def _run_endpoint(options, models, api_format, provider_keys):
     gateway = _named_base(models)
     implicit = bool(gateway and not options.api_base)
-    options.api_base = normalize_api_base(
-        options.api_base or gateway or FORMAT_DEFAULT_BASES.get(api_format, ""),
-        api_format,
-    )
+    configured = options.api_base or gateway or FORMAT_DEFAULT_BASES.get(api_format, "")
+    sdk_base = "" if configured else _sdk_address(api_format, announce=True)
+    options.api_base = sdk_base or normalize_api_base(configured, api_format)
+    if configured and not options.api_base:
+        raise SystemExit("--api_base must name an endpoint.")
     return EndpointChoice(
         model=next(iter(models), ""),
         api_base=options.api_base or "",
         implicit_gateway=implicit,
+        environment_base=bool(sdk_base),
         key=None,
         api_format=api_format,
         source=SOURCE_RUN,
@@ -623,7 +666,7 @@ def _run_endpoint(options, models, api_format, provider_keys):
 def resolve_endpoint(options):
     """The legacy CLI tuple; resolution still fills in the options."""
     choice = resolve_run_endpoint(options)
-    return list(choice.models), choice.api_format, choice.provider_keys
+    return list(choice.models), choice.api_format, choice.paired_keys
 
 
 def _same_address(base_a, format_a, base_b, format_b):
@@ -754,7 +797,7 @@ def _choose(model, base, run, source, *, image):
         # classifies on OpenAI). Only the OpenAI shape carries the schema
         # channel.
         api_format = infer_api_format("", model)
-        base = FORMAT_DEFAULT_BASES.get(api_format, "")
+        base = _sdk_address(api_format, announce=True) if api_format == "openai" else ""
         if api_format != "openai":
             raise SystemExit(
                 unsupported.format(

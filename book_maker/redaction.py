@@ -23,7 +23,7 @@ _MIN_LENGTH = 8
 
 def public_address(address):
     """A display-only address: never expose URL userinfo or a query."""
-    if not address or not ("@" in address or "?" in address):
+    if not address or not ("@" in address or "?" in address or "#" in address):
         return address
     # Proxy addresses may omit the scheme.
     bare = "://" not in address and not address.startswith("//")
@@ -31,7 +31,9 @@ def public_address(address):
         url = urlsplit("//" + address if bare else address)
     except ValueError:
         return MASK
-    clean = urlunsplit(url._replace(netloc=url.netloc.rsplit("@", 1)[-1], query=""))
+    clean = urlunsplit(
+        url._replace(netloc=url.netloc.rsplit("@", 1)[-1], query="", fragment="")
+    )
     return clean.removeprefix("//") if bare else clean
 
 

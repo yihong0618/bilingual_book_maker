@@ -48,3 +48,59 @@ def test_neither_run_nor_vendor_environment_crosses_hosts(kind, monkeypatch):
     )
     with pytest.raises(SystemExit, match=f"--{kind}-key"):
         resolve(args, run, None)
+
+
+@pytest.mark.parametrize("fmt", ["openai", "anthropic"])
+def test_sdk_environment_is_the_actual_address(fmt, monkeypatch, capsys):
+    name = fmt.upper() + "_BASE_URL"
+    monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("BBM_API_KEY", raising=False)
+    monkeypatch.setenv(fmt.upper() + "_API_KEY", "vendor")
+
+    def resolve(*args):
+        return endpoints.resolve_run_endpoint(
+            cli.parse_args(["--api_format", fmt, *args])
+        )
+
+    original = resolve().identity_fields(False)
+    base = "https://user:password@gateway.example/v1"
+    monkeypatch.setenv(name, base)
+    choice = resolve()
+    assert choice.identity_fields(False) == original
+    assert "gateway.example" in choice.api_base
+    assert choice.bind_run_key(None).key == "vendor"
+    line = capsys.readouterr().out
+    assert name in line and "gateway.example" in line and "password" not in line
+    assert resolve("--api_base", base).bind_run_key(None).key == "vendor"
+    with pytest.raises(SystemExit):
+        resolve("--api_base", "https://other.example").bind_run_key(None)
+    monkeypatch.setenv(name, "http://localhost:8080")
+    assert resolve().bind_run_key(None).key == "local"
+
+
+@pytest.mark.parametrize("kind", ["img", "classify"])
+def test_environment_pair_for_a_sidecar(kind, monkeypatch):
+    base = "https://side.example/v1"
+    monkeypatch.setenv("OPENAI_BASE_URL", base)
+    monkeypatch.setenv("OPENAI_API_KEY", "paired")
+    opts = cli.parse_args([f"--{kind}-model", "side", f"--{kind}-base-url", base])
+    run = endpoints.run_choice("m", "https://other.example", "run", "openai")
+    resolve = (
+        endpoints.resolve_image_endpoint
+        if kind == "img"
+        else endpoints.resolve_classify_endpoint
+    )
+    assert resolve(opts, run, None).key == "paired"
+
+
+def test_environment_does_not_move_an_entry_key(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bbm_providers.json").write_text(
+        '{"providers":{"p":{"api_style":"openai","env_key":"ENTRY"}}}'
+    )
+    monkeypatch.setenv("ENTRY", "not-for-gateway")
+    monkeypatch.delenv("BBM_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://gateway.example")
+    monkeypatch.setenv("OPENAI_API_KEY", "gateway")
+    choice = endpoints.resolve_run_endpoint(cli.parse_args(["--provider", "p"]))
+    assert choice.bind_run_key(None).key == "gateway"
