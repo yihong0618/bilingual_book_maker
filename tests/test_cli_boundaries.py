@@ -148,3 +148,45 @@ def test_missing_epub_checkpoint_is_a_command_error(tmp_path, monkeypatch):
                 "--resume",
             ]
         )
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "--provider",
+        "--key",
+        "--img-model",
+        "--img-base-url",
+        "--img-key",
+        "--classify-model",
+        "--classify-base-url",
+        "--classify-key",
+        "--plan-classify-model",
+    ],
+)
+@pytest.mark.parametrize("value", ["", "  "])
+def test_blank_flags_never_revert_to_an_implicit_destination(flag, value):
+    with pytest.raises(SystemExit):
+        cli.parse_args([flag, value])
+
+
+@pytest.mark.parametrize("kind", ["img", "classify"])
+def test_a_sidecar_base_cannot_collapse_to_the_sdk_default(kind):
+    args = cli.parse_args(
+        [
+            f"--{kind}-model",
+            "judge",
+            f"--{kind}-base-url",
+            "/",
+            f"--{kind}-key",
+            "explicit",
+        ]
+    )
+    run = endpoints.run_choice("m", "https://book.example/v1", "run", "openai")
+    resolve = (
+        endpoints.resolve_image_endpoint
+        if kind == "img"
+        else endpoints.resolve_classify_endpoint
+    )
+    with pytest.raises(SystemExit, match=f"--{kind}-base-url"):
+        resolve(args, run, None)

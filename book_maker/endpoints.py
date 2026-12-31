@@ -793,6 +793,9 @@ def _choose(model, base, run, source, *, image):
         raise SystemExit(
             unsupported.format(base=public_address(base), api_format=api_format)
         )
+    if base and not normalize_api_base(base, api_format):
+        flag = "--img-base-url" if image else "--classify-base-url"
+        raise SystemExit(f"{flag} must name an endpoint.")
     if is_jev_wire(model, base):
         if image:
             raise SystemExit(

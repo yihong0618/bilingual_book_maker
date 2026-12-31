@@ -637,10 +637,13 @@ def _interval(value):
     return seconds
 
 
-def _nonblank(value):
-    if not value.strip():
-        raise argparse.ArgumentTypeError("a nonempty value is required")
-    return value
+class NonblankEndpointValue(argparse.Action):
+    """Reject a typed empty value without changing old parser defaults."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if not values.strip():
+            raise argparse.ArgumentError(self, "a nonempty value is required")
+        setattr(namespace, self.dest, values)
 
 
 def build_parser():
@@ -658,7 +661,7 @@ def build_parser():
         "--key",
         "--api_key",
         dest="key",
-        type=str,
+        action=NonblankEndpointValue,
         default="",
         help="API key for the endpoint (--api_key is the same flag). Several "
         "comma-separated keys are rotated to go beyond per-key rate limits. "
@@ -682,7 +685,7 @@ def build_parser():
         "-m",
         "--model",
         dest="model",
-        type=_nonblank,
+        action=NonblankEndpointValue,
         default=None,
         metavar="MODEL",
         help="model id, exactly as the endpoint names it (e.g. gpt-5-mini, "
@@ -737,7 +740,7 @@ def build_parser():
         "--api_base",
         metavar="API_BASE_URL",
         dest="api_base",
-        type=_nonblank,
+        action=NonblankEndpointValue,
         help="endpoint to translate against, e.g. https://api.openai.com/v1, "
         "https://api.anthropic.com, a gateway, or http://localhost:11434/v1 "
         "for ollama. Defaults to the format's official host",
@@ -745,7 +748,7 @@ def build_parser():
     parser.add_argument(
         "--provider",
         dest="provider",
-        type=str,
+        action=NonblankEndpointValue,
         default="",
         help="named endpoint from bbm_providers.json (this directory) or "
         "~/.bbm/providers.json: its base_url, api_style, default_models and "
@@ -837,7 +840,7 @@ def build_parser():
     parser.add_argument(
         "--classify-model",
         dest="classify_model",
-        type=str,
+        action=NonblankEndpointValue,
         default="",
         metavar="MODEL",
         help=HELP_CLASSIFY_MODEL,
@@ -845,7 +848,7 @@ def build_parser():
     parser.add_argument(
         "--classify-base-url",
         dest="classify_base_url",
-        type=str,
+        action=NonblankEndpointValue,
         default="",
         metavar="URL",
         help=HELP_CLASSIFY_BASE_URL,
@@ -853,7 +856,7 @@ def build_parser():
     parser.add_argument(
         "--classify-key",
         dest="classify_key",
-        type=str,
+        action=NonblankEndpointValue,
         default="",
         metavar="KEY",
         help=HELP_CLASSIFY_KEY,
@@ -872,7 +875,7 @@ def build_parser():
     parser.add_argument(
         "--plan-classify-model",
         dest="plan_classify_model",
-        type=str,
+        action=NonblankEndpointValue,
         default="",
         help=argparse.SUPPRESS,
     )
@@ -1097,6 +1100,7 @@ off. Minimum 1.
     parser.add_argument(
         "--img-model",
         dest="img_model",
+        action=NonblankEndpointValue,
         default=None,
         metavar="MODEL",
         help=HELP_IMG_MODEL,
@@ -1104,6 +1108,7 @@ off. Minimum 1.
     parser.add_argument(
         "--img-base-url",
         dest="img_base_url",
+        action=NonblankEndpointValue,
         default=None,
         metavar="URL",
         help=HELP_IMG_BASE_URL,
@@ -1111,6 +1116,7 @@ off. Minimum 1.
     parser.add_argument(
         "--img-key",
         dest="img_key",
+        action=NonblankEndpointValue,
         default=None,
         metavar="KEY",
         help=HELP_IMG_KEY,
@@ -1252,7 +1258,7 @@ off. Minimum 1.
     )
     parser.add_argument(
         "--model_list",
-        type=_nonblank,
+        action=NonblankEndpointValue,
         dest="model_list",
         help="several model IDs to rotate across, comma-separated, to spread "
         "rate limits. Kept for compatibility with older commands; a single "
