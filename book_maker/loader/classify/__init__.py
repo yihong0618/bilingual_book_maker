@@ -101,6 +101,36 @@ def mode_policy(name):
         ) from None
 
 
+class PendingClassifier:
+    """An endpoint factory, shared by the batch walk and the real run.
+
+    Only a ledger with unanswered rows reaches classify_plan. A saved plan
+    must work even if its former classifier has gone away.
+    """
+
+    separate = True
+    _classifier = None
+
+    def __init__(self, factory):
+        self._factory = factory
+
+    def resolve(self):
+        if self._classifier is None:
+            self._classifier = self._factory()
+        return self._classifier
+
+    @property
+    def usage(self):
+        return self._classifier.usage if self._classifier else None
+
+    @property
+    def model(self):
+        return self._classifier.model
+
+    def where(self):
+        return self._classifier.where()
+
+
 def classify_plan(ledger, translator, model=None):
     """Ask for verdicts, in whichever way the classify endpoint can answer.
 
@@ -112,6 +142,8 @@ def classify_plan(ledger, translator, model=None):
     one structured question per page (`model.py`), jev included. Both return
     ``({key: (verdict, content_type)}, candidates)``.
     """
+    if isinstance(translator, PendingClassifier):
+        translator = translator.resolve()
     if not isinstance(translator, Classifier):
         translator = Classifier(translator, model)
     if translator.text_backend() == "session":

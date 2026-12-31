@@ -14,10 +14,10 @@ from book_maker.compat import (
     CONTEXT_AWARE_BOOK_TYPES,
     DEFAULT_EXCLUDE_TRANSLATE_TAGS,
     DRY_RUN_RULES,
-    NEVER_CLASSIFIES,
     PARALLEL_SESSION_REFUSAL,
     PLAN_AUTO_FORMAT,
     SOURCE_LANG_FORMATS,
+    TAG_RESUME,
     TO_EPUB_BOOK_TYPES,
     _route_can_session_classify,
     check_compatibility,
@@ -35,7 +35,7 @@ from book_maker.compat import (
 )
 from book_maker.loader import BOOK_LOADER_DICT
 from book_maker.legacy_cli import translate_legacy_argv
-from book_maker.loader.classify import can_session_classify
+from book_maker.loader.classify import PendingClassifier, can_session_classify
 from book_maker.loader.ledger import PlanLedgerError
 from book_maker.loader.plan import (
     GENERAL_GROUP_MAX_UNITS,
@@ -97,7 +97,11 @@ from book_maker.translator import (
 from book_maker.redaction import redact
 from book_maker.translator.base_translator import Base, builtin_pair
 from book_maker.session_context import checkpoint_handoffs
-from book_maker.request_retry import refusal_message, refused_by_provider
+from book_maker.request_retry import (
+    RequestRefused,
+    refusal_message,
+    refused_by_provider,
+)
 from book_maker.translator.claude_batch import BatchFailed
 from book_maker.utils import LANGUAGES, TO_LANGUAGE_CODE, parse_language_spec
 
@@ -492,19 +496,17 @@ def resolve_plan_mode(
     return "model", reason
 
 
-def preview_classify_choice(options, run):
-    """The classify choice `main` will make, without a key (or SystemExit)."""
-    from book_maker.endpoints import resolve_classify_endpoint
+def _plans_with_model(mode, auto, tags_given):
+    return mode == "model" or (auto and not tags_given)
 
-    return resolve_classify_endpoint(
-        options,
-        run,
-        getattr(options, "provider_route", None),
-        with_key=False,
+
+def _named_classifier(options):
+    return options.classify_model or getattr(
+        getattr(options, "provider_route", None), "classify_model", None
     )
 
 
-def preview_endpoint(options):
+def preview_endpoint(options, *, include_provider=False):
     """`(api format, translator class)` the real run would resolve.
 
     `--plan-dry-run` returns before `resolve_endpoint` is reached, so the
@@ -518,23 +520,22 @@ def preview_endpoint(options):
     left the flag out an OpenAI one: `--model claude-sonnet-4-6` previewed
     the schema route, which is the one route that run never takes.
 
-    A command whose route cannot be resolved at all keeps the preview's
-    default. The refusal belongs to the run that resolves an endpoint, and a
-    dry run resolves none — it spends nothing and is not the place to learn
-    that two model flags were named.
+    Never report a default route for a command the run refuses.
     """
     try:
-        choice = resolve_run_endpoint(argparse.Namespace(**vars(options)))
+        copy = argparse.Namespace(**vars(options))
+        choice = resolve_run_endpoint(copy)
     except SystemExit:
-        return PLAN_AUTO_FORMAT, FORMAT_DICT.get(PLAN_AUTO_FORMAT)
-    return choice.api_format, choice.translator_class
+        return (None, None, None) if include_provider else (None, None)
+    result = (choice.api_format, choice.translator_class)
+    return (*result, _named_classifier(copy)) if include_provider else result
 
 
 class _AsksNothing(Exception):
     pass
 
 
-def endpoint_preview_lines(options):
+def endpoint_preview_lines(options, *, tags_given=None):
     """`Classifier: ...` and `Image model: ...`, as the run would resolve them.
 
     The same resolvers the run calls (`book_maker.endpoints`), on a copy of
@@ -546,20 +547,23 @@ def endpoint_preview_lines(options):
         is_jev_wire,
         resolve_classify_endpoint,
         resolve_image_endpoint,
-        run_choice,
     )
 
     copy = argparse.Namespace(**vars(options))
     try:
         run = resolve_run_endpoint(copy)
-    except SystemExit:
-        run = run_choice("", copy.api_base, None, PLAN_AUTO_FORMAT)
+    except SystemExit as err:
+        return [f"Endpoint: refused: {redact(str(err))}"]
     provider = getattr(copy, "provider_route", None)
     lines = []
-    mode = getattr(copy, "plan_classify", None)
+    mode, auto = resolve_classify_mode(copy, "epub")
+    if tags_given is None:
+        tags_given = copy.translate_tags is not None
     try:
-        if mode in NEVER_CLASSIFIES:
-            raise _AsksNothing(mode)
+        if not _plans_with_model(mode, auto, tags_given) or (
+            auto and not _named_classifier(copy) and run.api_format not in LLM_FORMATS
+        ):
+            raise _AsksNothing
         choice = resolve_classify_endpoint(copy, run, provider, with_key=False)
         model = choice.model or "the run's model"
         line = f"Classifier: {model} at {choice.where()} ({choice.source})"
@@ -571,7 +575,7 @@ def endpoint_preview_lines(options):
             line += f" gate {gate:g}"
         lines.append(line)
     except _AsksNothing:
-        lines.append(f"Classifier: none (--plan-classify {mode} asks nothing)")
+        lines.append("Classifier: none (no questions in this mode)")
     except SystemExit as err:
         lines.append(f"Classifier: refused: {err}")
     try:
@@ -1627,7 +1631,10 @@ def _run_command(argv, markdown_loader_class):
         # optimistic one — and the notice names both numbers.
         from book_maker.loader.plan import derived_token_budget, plan_budget_notice
 
-        dry_format, dry_model = preview_endpoint(options)
+        dry_format, dry_model, dry_classifier = preview_endpoint(
+            options, include_provider=True
+        )
+        dry_mode, dry_auto = resolve_classify_mode(options, "epub")
         dry_facts = run_facts(
             options,
             given,
@@ -1635,8 +1642,12 @@ def _run_command(argv, markdown_loader_class):
             api_format=dry_format,
             translate_model=dry_model,
             batch_units=batch_units,
-            # C32 asks it; the preview is an epub by construction
-            classify_mode=resolve_classify_mode(options, "epub")[0],
+            classify_mode=dry_mode,
+            plan_auto=dry_auto,
+            classifier_resolved=_plans_with_model(
+                dry_mode, dry_auto, translate_tags_given
+            )
+            and bool(dry_classifier),
         )
         dry_route = "session" if options.context_mode == "session" else None
         if accumulated_num_given:
@@ -1677,7 +1688,7 @@ def _run_command(argv, markdown_loader_class):
             print(compact_budget_notice(options.context_compact_at))
         # Which endpoints the run would ask, resolved as the run resolves
         # them, without a key (a dry run needs no credentials).
-        for line in endpoint_preview_lines(options):
+        for line in endpoint_preview_lines(options, tags_given=translate_tags_given):
             print(escape(line))
         # What this preview cannot know: whether the real run will be in plan
         # mode at all, and how far the endpoint will be trusted with one
@@ -1724,18 +1735,12 @@ def _run_command(argv, markdown_loader_class):
     # Which mode --plan-classify and --classify-model asked for. Resolved
     # here because the compatibility table asks about it.
     classify_mode, plan_auto = resolve_classify_mode(options, book_type)
-    # Who will classify (`--classify-model`, the provider's classify_model,
-    # else the run's own translator), resolved here without a key because
-    # rows depend on it (A10, A11, C35, and whether `auto` plans on a route
-    # that could not classify by itself). A choice that cannot be made is
-    # refused now, in its own words.
-    previewed_classify_choice = None
-    if book_type == "epub" and classify_mode not in NEVER_CLASSIFIES:
-        try:
-            previewed_classify_choice = preview_classify_choice(options, run)
-        except SystemExit as err:
-            print(f"[bold red]Error: {escape(redact(str(err)))}[/bold red]")
-            sys.exit(1)
+    # The compatibility rules need to know who could answer, not how
+    # to reach them. A checkpoint can still make the endpoint unnecessary.
+    asks_model = book_type == "epub" and _plans_with_model(
+        classify_mode, plan_auto, translate_tags_given
+    )
+    separate = asks_model and bool(_named_classifier(options))
 
     # The compatibility table: every combination that would be paid for and
     # then wasted, degraded or ignored. After the endpoint is resolved (the
@@ -1750,7 +1755,8 @@ def _run_command(argv, markdown_loader_class):
         classify_mode=classify_mode,
         plan_auto=plan_auto,
         batch_units=batch_units,
-        classify_choice=previewed_classify_choice,
+        classifier_resolved=separate,
+        classify_choice=run if asks_model and not separate else None,
     )
     check_compatibility(facts)
     if options.retranslate:
@@ -1767,27 +1773,6 @@ def _run_command(argv, markdown_loader_class):
         )
     run = run.bind_run_key(options.key, legacy.env_keys)
     API_KEY = run.key
-    # The classify endpoint (`--classify-model`, else the provider entry's
-    # classify_model, else the run's own), resolved with its key before the
-    # book is opened: an endpoint of another format, or one with no key, is
-    # refused while nothing has been spent. Plan mode is its only user.
-    # `--plan-classify all` and `agent` ask nothing, so nothing is resolved
-    # for them and no key is demanded (row C32 says the flags are ignored
-    # with `all`; agent mode never pre-fills, see NEVER_CLASSIFIES).
-    classify_choice = None
-    if book_type == "epub" and classify_mode not in NEVER_CLASSIFIES:
-        from book_maker.endpoints import resolve_classify_endpoint
-
-        try:
-            classify_choice = resolve_classify_endpoint(
-                options,
-                run,
-                getattr(options, "provider_route", None),
-            )
-        except SystemExit as err:
-            print(f"[bold red]Error: {escape(redact(str(err)))}[/bold red]")
-            sys.exit(1)
-
     # Read before the book is opened: a glossary that will not parse is the
     # operator's typo, and finding it after the first paid request would mean
     # translating with pins they did not get.
@@ -1802,6 +1787,8 @@ def _run_command(argv, markdown_loader_class):
             ("--context-compact-at", options.context_compact_at),
             ("--no-context-compact", options.no_context_compact),
         ):
+            if flag == "--context-compact-at" and asks_model and facts.plan_mode:
+                continue
             if value:
                 print(
                     f"[bold yellow]Warning:[/bold yellow] {flag} only applies "
@@ -2055,6 +2042,8 @@ def _run_command(argv, markdown_loader_class):
         try:
             if e.select_checkpoint_mode(plan_auto and not translate_tags_given):
                 plan_auto = False
+                facts.plan_mode, facts.plan_auto = e.plan_mode, False
+                check_compatibility(facts, rules=(TAG_RESUME,))
         except PlanLedgerError as err:
             print(f"[bold red]{escape(redact(err))}[/bold red]")
             raise SystemExit(1)
@@ -2089,27 +2078,30 @@ def _run_command(argv, markdown_loader_class):
     if options.batch_api:
         attach_message_batches(e)
 
-    # A fixed engine (google, deepl ...) has no model to ask; a run on one
-    # classifies only through a classifier at an address of its own, and
-    # row A10 has stopped the rest.
-    if (
-        classify_choice is not None
-        and hasattr(e, "classify_translator")
-        and (
-            classify_choice.api_format in LLM_FORMATS
-            or classify_choice.api_format == "jev"
-        )
-    ):
-        from book_maker.endpoints import build_classifier
+    if separate and hasattr(e, "classify_translator"):
+        run_translator = e.translate_model
 
-        e.classify_translator = build_classifier(
-            classify_choice, e.translate_model, options, language, prompt_config
-        )
-        if e.classify_translator.separate:
-            print(f"classifier: {escape(e.classify_translator.describe())}")
+        def resolve_classifier():
+            from book_maker.endpoints import build_classifier, resolve_classify_endpoint
 
-    classifier = getattr(e, "classify_translator", None)
-    separate = getattr(classifier, "separate", False)
+            try:
+                choice = resolve_classify_endpoint(
+                    options, run, getattr(options, "provider_route", None)
+                )
+                classifier = build_classifier(
+                    choice, run_translator, options, language, prompt_config
+                )
+            except SystemExit as err:
+                # The automatic plan can fall back on a capability failure,
+                # never on a missing credential or invalid endpoint.
+                raise RequestRefused(str(err)) from None
+            description = escape(classifier.describe())
+            print(f"classifier: {description}")
+            print(f"plan mode: on (classified by {description})")
+            return classifier
+
+        e.classify_translator = PendingClassifier(resolve_classifier)
+
     enter_plan = False
     if plan_auto and book_type == "epub" and not translate_tags_given and separate:
         # A classifier of its own plans the book whatever the run's route can
@@ -2144,19 +2136,6 @@ def _run_command(argv, markdown_loader_class):
             print(f"plan mode: off ({reason})")
     if enter_plan:
         e.enable_automatic_plan()
-    if (
-        separate
-        and book_type == "epub"
-        and getattr(e, "plan_mode", False)
-        and getattr(e, "plan_classify", None) == "model"
-    ):
-        # Model mode with a classifier of its own, whether `auto` chose it
-        # above or a flag asked for it (`--classify-model`, `--plan-classify
-        # model`), says who plans the book (lead 260925, skill field test;
-        # docs/en/features/plan-mode.md promises it). `auto` on a route that
-        # plans by itself has said its own line above, and never has a
-        # separate classifier there.
-        print(f"plan mode: on (classified by {escape(classifier.describe())})")
 
     try:
         with checkpoint_handoffs():

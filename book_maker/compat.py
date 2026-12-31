@@ -254,6 +254,16 @@ def _c35_ignoring_classifier(f):
     if f.classifier_owner is None:
         return "this run asks no classifier and"
     choice = f.classify_choice
+    if choice is None:
+        provider = getattr(f.options, "provider_route", None)
+        typed = f.options.classify_model
+        model = typed or getattr(provider, "classify_model", "")
+        base = (
+            f.options.classify_base_url
+            if typed
+            else getattr(provider, "classify_base_url", "")
+        )
+        return None if is_jev_wire(model, base) else model
     if is_jev_wire(choice.model, choice.api_base):
         return None
     model = choice.model or (f.model_names[0] if f.model_names else "")
@@ -358,6 +368,20 @@ def _fixed_route_error(f):
     return None
 
 
+# Auto can inherit a plan even on a fixed engine. Check it again when
+# the loader has settled the saved mode, before a probe or request.
+TAG_RESUME = CompatRule(
+    "A4",
+    "stop",
+    lambda f: f.book_type == "epub"
+    and f.options.resume
+    and (f.options.accumulated_num or 0) > 1
+    and not f.plan_mode
+    and not (f.plan_auto and not f.translate_tags_given),
+    lambda f: "In tag mode --accumulated_num above 1 cannot replay saved progress safely. Drop --accumulated_num to continue with --resume.",
+)
+
+
 COMPAT_RULES = (
     CompatRule(
         "fixed-route", "stop", lambda f: bool(_fixed_route_error(f)), _fixed_route_error
@@ -447,20 +471,7 @@ COMPAT_RULES = (
             "job — and --batch never writes the book at all. Drop the flag."
         ),
     ),
-    CompatRule(
-        "A4",
-        "stop",
-        lambda f: f.book_type == "epub"
-        and f.options.parallel_workers > 1
-        and (f.options.accumulated_num or 0) > 1
-        and f.options.resume,
-        lambda f: (
-            "--parallel-workers with --accumulated_num above 1 records no "
-            "progress at all, so --resume has nothing to continue and an "
-            "interrupted run pays for the whole book again. Drop one of the "
-            "three: --parallel-workers, --accumulated_num or --resume."
-        ),
-    ),
+    TAG_RESUME,
     CompatRule(
         "A7",
         "stop",
@@ -664,6 +675,7 @@ COMPAT_RULES = (
         and not f.translate_tags_given
         and f.api_format in LLM_FORMATS
         and f.api_format != PLAN_AUTO_FORMAT
+        and f.classifier_owner != "separate"
         and not can_session_classify(f.translate_model),
         lambda f: (
             f"the {f.api_format} route does not plan automatically: it "
@@ -1180,14 +1192,15 @@ def dry_run_plan_divergence(facts):
     `preview_endpoint`'s answer rather than the raw `--api_format`: the
     branch below is only as right as the format it is asked about.
     """
-    api_format = facts.api_format or PLAN_AUTO_FORMAT
-    translator = facts.translate_model or FORMAT_DICT.get(api_format)
-    can_talk = translator is not None and can_session_classify(translator)
+    api_format = facts.api_format
     if (
-        facts.translate_tags_given
-        or facts.options.plan_classify == "none"
-        or not (api_format == PLAN_AUTO_FORMAT or can_talk)
+        not api_format
+        or facts.classifier_owner == "separate"
+        or facts.classify_mode in NEVER_CLASSIFIES
     ):
+        return None
+    translator = facts.translate_model or FORMAT_DICT.get(api_format)
+    if not facts.plan_mode:
         return (
             "this preview describes a plan-mode run. --translate-tags, "
             "--plan-classify none and a route that can neither be asked for "

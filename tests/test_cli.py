@@ -846,7 +846,9 @@ def test_orcarouter_clients_bind_keys_after_resolving_the_address(
     models = []
 
     def capture(loader):
-        models.extend([loader.translate_model.model, loader.classify_translator.model])
+        models.extend(
+            [loader.translate_model.model, loader.classify_translator.resolve().model]
+        )
 
     monkeypatch.setattr(cli.BOOK_LOADER_DICT["epub"], "make_bilingual_book", capture)
     book = tmp_path / BOOK.name
@@ -2387,3 +2389,115 @@ def test_jev_missing_key_does_not_print_url_credentials(tmp_path, capsys, monkey
     assert "No API key for the jev classifier" in output and "other.example" in output
     assert "password-sentinel" not in output and "query-sentinel" not in output
     assert sidecar_calls == []
+
+
+@pytest.mark.parametrize(
+    "mode", [["--plan-classify", "none"], ["--translate-tags", "p"]]
+)
+def test_provider_classifier_is_unused_in_tag_mode(tmp_path, mode):
+    src = _provider_book(
+        tmp_path,
+        api_style="openai",
+        classify_model="jev",
+        classify_base_url="https://unused.example",
+    )
+    proc = _cli_in(
+        tmp_path,
+        "--book_name",
+        str(src),
+        "--provider",
+        "p",
+        "--key",
+        "run",
+        "--test",
+        "--test_num",
+        "1",
+        *mode,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "unused.example" not in proc.stdout
+
+
+def test_auto_resume_uses_the_saved_plan_without_another_classifier(tmp_path):
+    proc = _fixed_engine_with_a_provider_classifier(
+        tmp_path, "--accumulated_num", "100", "--parallel-workers", "2"
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for extras in [[], ["--parallel-workers", "2"]]:
+        proc = _cli_in(
+            tmp_path,
+            "--book_name",
+            str(tmp_path / BOOK.name),
+            "--provider",
+            "p",
+            "--api_format",
+            "google",
+            "--resume",
+            "--test",
+            "--test_num",
+            "1",
+            "--accumulated_num",
+            "100",
+            *extras,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "llm classification:" not in proc.stdout
+
+
+def test_sequential_tag_resume_refuses_accumulation(tmp_path):
+    src = tmp_path / BOOK.name
+    src.write_bytes(BOOK.read_bytes())
+    args = [
+        "--book_name",
+        str(src),
+        "--api_format",
+        "google",
+        "--test",
+        "--test_num",
+        "2",
+    ]
+    proc = _cli_in(tmp_path, *args)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    proc = _cli_in(tmp_path, *args, "--resume", "--accumulated_num", "100")
+    assert (
+        proc.returncode == 1
+        and "tag" in proc.stdout
+        and "--accumulated_num" in proc.stdout
+    ), (proc.stdout + proc.stderr)
+
+
+def test_preview_refuses_unresolved_and_skips_unused_endpoints(tmp_path, monkeypatch):
+    from book_maker import cli
+
+    monkeypatch.chdir(tmp_path)
+    args = cli.parse_args(["--provider", "missing"])
+    lines = cli.endpoint_preview_lines(args)
+    assert (
+        "missing" in str(lines)
+        and "openai" not in str(lines).split("Providers defined")[0]
+    )
+    args = cli.parse_args(["--provider", "openai-jev", "--plan-classify", "none"])
+    assert "Classifier: none" in str(cli.endpoint_preview_lines(args))
+
+
+def test_fixed_classifier_preview_and_compaction_follow_plan(tmp_path):
+    src = tmp_path / BOOK.name
+    src.write_bytes(BOOK.read_bytes())
+    args = [
+        "--book_name",
+        str(src),
+        "--api_format",
+        "google",
+        "--classify-model",
+        "judge",
+        "--classify-key",
+        "fake",
+        "--context-compact-at",
+        "4000",
+    ]
+    preview = _cli_in(tmp_path, *args, "--plan-dry-run")
+    assert preview.returncode == 0, preview.stderr
+    assert "each turn plan mode off" not in " ".join(preview.stdout.split())
+    actual = _cli_in(tmp_path, *args, "--test", "--test_num", "1")
+    assert actual.returncode == 0, actual.stdout + actual.stderr
+    assert "--context-compact-at only applies" not in " ".join(actual.stdout.split())

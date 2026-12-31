@@ -195,14 +195,15 @@ class TestStops:
         assert proc.returncode == 1
         assert "broken on epub" in _flat(proc)
 
-    def test_parallel_accumulated_resume_records_nothing(self, tmp_path):
-        # A4: the parallel accumulating path never records a translation
-        # result, so the checkpoint --resume wants is never written
+    def test_parallel_accumulated_tag_resume_is_unsafe(self, tmp_path):
+        # A4: pin tag mode. Automatic selection needs the checkpoint first.
         proc = _cli(
             "--book_name",
             str(_book(tmp_path)),
             "--api_format",
             "google",
+            "--plan-classify",
+            "none",
             "--parallel-workers",
             "2",
             "--accumulated_num",
@@ -210,7 +211,7 @@ class TestStops:
             "--resume",
         )
         assert proc.returncode == 1
-        assert "records no progress at all" in _flat(proc)
+        assert "cannot replay saved progress safely" in _flat(proc)
 
     def test_to_epub_on_a_book_that_is_not_a_pdf(self, tmp_path):
         # A13: --to-epub changes which route the run takes — it reads a PDF
@@ -1580,13 +1581,11 @@ class TestDryRunPreview:
         preview_endpoint(options)
         assert vars(options) == before
 
-    def test_an_unresolvable_route_leaves_the_preview_its_default(self):
-        # naming a model twice is the run's refusal to make; a dry run
-        # resolves no endpoint and must not start reporting one
+    def test_an_unresolvable_route_does_not_invent_an_endpoint(self):
         options = parse_args(
             ["--book_name", "b.epub", "--model", "a", "--model_list", "b,c"]
         )
-        assert preview_endpoint(options)[0] == "openai"
+        assert preview_endpoint(options) == (None, None)
 
     def test_the_dry_run_forecast_mirrors_resolve_plan_mode(self):
         # the parity rule: what the preview says and what the run derives are
