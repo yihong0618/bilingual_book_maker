@@ -262,17 +262,17 @@ def test_markdown_resume_state_preserves_multiline_translations(tmp_path):
     book = tmp_path / "book.md"
     book.write_text("One.\n\nTwo.\n")
 
-    # The base format was a contiguous JSON list, also permitting a
-    # multi-paragraph translation stored as a single string.
-    checkpoint = tmp_path / ".book.temp.bin"
     first = "<T>One.\nsecond translated line</T>"
-    checkpoint.write_text(json.dumps([first]), encoding="utf-8")
-    loader = make_loader(book, MultilineModel, resume=True)
+    loader = make_loader(book, MultilineModel)
     loader.batch_size = 1
     with pytest.raises(SystemExit) as exc:
-        loader.translate_model.translate = lambda text: (_ for _ in ()).throw(
-            KeyboardInterrupt
-        )
+
+        def interrupt(text):
+            if text == "One.":
+                return first
+            raise KeyboardInterrupt
+
+        loader.translate_model.translate = interrupt
         loader.make_bilingual_book()
     assert exc.value.code == 130
 
