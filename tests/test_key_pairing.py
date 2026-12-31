@@ -148,3 +148,18 @@ def test_sdk_local_override_is_not_given_a_gemini_key(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "vendor")
     choice = endpoints.resolve_run_endpoint(cli.parse_args(["--api_format", "gemini"]))
     assert choice.bind_run_key(None).key == "local"
+
+
+@pytest.mark.parametrize(
+    "fmt,host",
+    [
+        ("caiyun", "api.interpreter.caiyunai.com"),
+        ("deepl", "dpl-translator.p.rapidapi.com"),
+    ],
+)
+def test_missing_fixed_engine_credential_names_the_recipient(fmt, host, monkeypatch):
+    for name in endpoints.FORMAT_ENV_KEYS[fmt]:
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(SystemExit) as stopped:
+        endpoints.resolve_api_key(fmt, None, "")
+    assert host in str(stopped.value) and "--key" in str(stopped.value)

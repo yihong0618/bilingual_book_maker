@@ -489,8 +489,17 @@ def resolve_api_key(
     if is_local_endpoint(api_base):
         return "local"
     if api_format in FORMATS_REQUIRING_KEY:
+        # These two clients hard-code their recipients. Show them in a
+        # refusal, never use them as fallback keys for a different wire.
+        fixed = {
+            "caiyun": "https://api.interpreter.caiyunai.com/v1/translator",
+            "deepl": "https://dpl-translator.p.rapidapi.com/translate",
+        }
         address = public_address(
-            _entry_address(api_base or _VENDOR_BASES.get(api_format), api_format)
+            _entry_address(
+                api_base or _VENDOR_BASES.get(api_format) or fixed.get(api_format),
+                api_format,
+            )
         )
         hint = f" or set {', '.join(names)}" if names else ""
         raise SystemExit(
