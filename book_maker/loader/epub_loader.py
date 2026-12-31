@@ -1706,11 +1706,16 @@ class EPUBBookLoader(BaseBookLoader):
                 f"llm classification: {len(decisions)} verdict(s), "
                 f"{len(skips)} skip(s)"
             )
-            if skips:
-                overrides = {
-                    **(overrides or {}),
-                    **{k: ("skip", by) for k, by in skips.items()},
-                }
+            # Keep saved decisions for rows hidden by inline skips, but
+            # never let a reopened verdict survive its replacement.
+            effective = {
+                key: value
+                for key, value in (overrides or {}).items()
+                if key not in reopened
+            }
+            effective.update({key: ("skip", by) for key, by in skips.items()})
+            if effective != (overrides or {}):
+                overrides = effective
                 self._plan_overrides = overrides
                 self._plan_partitions.clear()
                 plan = self._build_partitioned_plan()
@@ -2344,7 +2349,11 @@ class EPUBBookLoader(BaseBookLoader):
         cloning it would hand the whole sentence a fragment's styling —
         the hazard `_write_single_translation` documents.
         """
-        tail = inline_subtree_root(unit.nodes[-1], unit.resolver)
+        tail = (
+            unit.nodes[-1]
+            if unit.shared_tail
+            else inline_subtree_root(unit.nodes[-1], unit.resolver)
+        )
         if tail.name != "ruby" and EPUBBookLoader._markup_covers_run(
             tail, {id(n) for n in unit.nodes}
         ):
