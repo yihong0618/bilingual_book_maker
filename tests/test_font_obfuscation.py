@@ -434,6 +434,9 @@ def test_failed_publication_preserves_the_finished_edition(
 
     before = output.read_bytes()
     files = set(tmp_path.iterdir())
+    if retranslate:
+        whole_book = Path(first.bin_path).read_bytes()
+        files.add(tmp_path / ".book.temp.bin.repair")
     capsys.readouterr()
     reason = f"injected {stage} failure"
     if stage == "broken-archive":
@@ -493,6 +496,9 @@ def test_failed_publication_preserves_the_finished_edition(
     assert stopped.value.code == 1
     assert output.read_bytes() == before
     assert set(tmp_path.iterdir()) == files  # no candidate or recovery book
+    if retranslate:
+        assert Path(first.bin_path).read_bytes() == whole_book
+        assert Path(loader.bin_path) == tmp_path / ".book.temp.bin.repair"
     loader.load_state()
     assert loader.p_to_save
     captured = capsys.readouterr()
