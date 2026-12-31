@@ -75,6 +75,7 @@ def export_epub(
             f"no bilingual Markdown at {source}; translate the bundle first",
             stage=STAGE,
         )
+    bundle.require_published_translation()
     try:
         executable = find_pandoc(pandoc)
         with export_figures(bundle, figure_policy):

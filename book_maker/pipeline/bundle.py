@@ -244,6 +244,16 @@ class Bundle:
         record.update(fields)
         return self._write_updates(data, sections or {})
 
+    def require_published_translation(self):
+        # A replacement attempt records its settings before it writes a
+        # book. The file may still be the previous sample or language.
+        if self.stage_status("translate") in ("running", "failed"):
+            raise PipelineError(
+                "The unfinished translation may not match book_bilingual.md. "
+                "Keep a copy of that file and rerun translate with the same "
+                "options to resume before exporting or changing punctuation."
+            )
+
     def stage_status(self, stage):
         return (self.read_manifest().get("stages", {}).get(stage) or {}).get("status")
 

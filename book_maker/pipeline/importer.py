@@ -66,6 +66,9 @@ def guard_source_replacement(bundle, stage, reason):
     refused too. `reason` is the phrase naming why this run replaces it, or
     a callable returning one, asked only when refusing.
     """
+    from .translate import guard_bilingual
+
+    guard_bilingual(bundle)
     if not bundle.source.is_file():
         return
     manifest = bundle.read_manifest() if bundle.manifest_path.is_file() else {}

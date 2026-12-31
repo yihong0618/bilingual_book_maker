@@ -50,7 +50,12 @@ from .stages import (
     prepare,
     source_kind,
 )
-from .translate import check_options, parse_bbm_options, translate_bundle
+from .translate import (
+    guard_bilingual,
+    check_options,
+    parse_bbm_options,
+    translate_bundle,
+)
 from ..zh_punctuation import COMMA, PARENTHESIS, chinese_target
 
 # Inside .work/: book_bilingual.md as it was before the first punctuation
@@ -274,6 +279,7 @@ def punctuate(bundle, *, dry_run=False):
     one it replaced is kept as .work/PUNCTUATION_BACKUP the first time.
     """
     stage = "punctuation"
+    bundle.require_published_translation()
     language = (bundle.read_manifest().get("translation") or {}).get("language_tag")
     if not chinese_target(language):
         raise PipelineError(
@@ -375,6 +381,7 @@ def main(argv=None):
             device = check_pdf_options("pdf", options)
             structure = structure_request(options, [])
             bundle = Bundle(options.output)
+            guard_bilingual(bundle)
             prepare(
                 bundle,
                 options.input,
@@ -420,6 +427,7 @@ def main(argv=None):
             device = check_pdf_options(source_kind(options.input), options)
             structure = structure_request(options, trailing)
             bundle = Bundle(options.output)
+            guard_bilingual(bundle)
             prepare(
                 bundle,
                 options.input,

@@ -30,8 +30,8 @@ from book_maker.provider_loader import provider_notices
 from dataclasses import dataclass
 from pathlib import Path
 
-from book_maker.loader.md_loader import MarkdownCheckpointRefused
-from book_maker.redaction import redact
+from book_maker.loader.md_loader import MarkdownCheckpointRefused, guard_live_requests
+from book_maker.redaction import public_address, redact
 from book_maker.request_retry import refusal_message, refused_by_provider
 from book_maker.translator.claude_batch import state_path_beside
 
@@ -270,8 +270,10 @@ def option_identity(options):
         # no longer, once. A field the parser does not know is kept.
         if name in defaults and value == defaults[name]:
             continue
-        if name in SECRET_FIELDS or (
-            isinstance(value, str) and CREDENTIALED_URL.match(value)
+        if (
+            name in SECRET_FIELDS
+            or (name == "api_base" and public_address(value) != value)
+            or (isinstance(value, str) and CREDENTIALED_URL.match(value))
         ):
             identity.append(
                 (name, f"secret:{sha256_text(str(value))}" if value else "unset")
@@ -461,7 +463,7 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
     if not bundle.source.is_file():
         raise PipelineError(f"no {bundle.source.name} in the bundle", stage=STAGE)
 
-    _refuse_to_clobber_edits(bundle, manifest)
+    guard_bilingual(bundle, manifest)
 
     identity = option_identity(options)
     assets = _translated_assets(bundle)
@@ -496,6 +498,11 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
                 )
         change = _matching_change(bundle, manifest["translation"], identity)
     resume = _resume_decision(bundle, manifest, stages, fingerprint, change)
+    if not finished and not options.batch_api:
+        try:
+            guard_live_requests(state_path_beside(bundle.work_file(TRANSLATE_STATE)))
+        except MarkdownCheckpointRefused as err:
+            raise PipelineError(str(err), stage=STAGE) from err
 
     report = inspect(
         bundle.source.read_text(encoding="utf-8"),
@@ -513,6 +520,18 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         and bundle.bilingual_markdown.is_file()
         and (fingerprint == recorded or change)
     ):
+        # Upgrade a verified legacy address in place without attributing
+        # the work to a different endpoint (or prompt) on reuse.
+        if change:
+            previous = manifest["translation"]["options"]
+            safe = _protected_options(previous)
+            if safe != previous:
+                bundle.update_manifest(
+                    translation={
+                        "options": safe,
+                        "fingerprint": _fingerprint(bundle, safe, assets),
+                    }
+                )
         # The edit guard verified the producer's output hash.
         try:
             completion = json.loads(bundle.work_file(TRANSLATE_RESULT).read_bytes())
@@ -545,6 +564,10 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
             )
         )
     if not resume:
+        if finished:
+            print(
+                "The finished book is missing or its inputs changed; starting a new translation."
+            )
         translation["endpoint_history"] = []
         # Retire a clean finish's terminal checkpoint *before* attributing
         # any state to the new attempt. A kill before its first request
@@ -665,10 +688,12 @@ class BilingualEdited(PipelineError):
         )
 
 
-def _refuse_to_clobber_edits(bundle, manifest):
+def guard_bilingual(bundle, manifest=None):
     """A hand-edited bilingual file is the deliverable, not scratch space."""
     if not bundle.bilingual_markdown.is_file():
         return
+    if manifest is None:
+        manifest = bundle.read_manifest()
     recorded = ((manifest.get("outputs") or {}).get("bilingual_markdown") or {}).get(
         "sha256"
     )
@@ -685,9 +710,7 @@ def _resume_decision(bundle, manifest, stages, fingerprint, change):
     recorded = translation.get("fingerprint")
     stage = stages.get(STAGE) or {}
     finished = stage.get("status") == "completed"
-    if finished and (
-        stage.get("resumed") is False or change or recorded == fingerprint
-    ):
+    if finished:
         # No interrupted run's progress: if this book was reusable the
         # caller already returned it, otherwise begin a fresh translation.
         return False
@@ -697,7 +720,7 @@ def _resume_decision(bundle, manifest, stages, fingerprint, change):
         return state.is_file()
 
     batches = state_path_beside(state)
-    if batches.is_file() and not finished:
+    if batches.is_file():
         raise PipelineError(
             MESSAGE_BATCHES_PENDING.format(path=shlex.quote(str(batches))),
             stage=STAGE,
@@ -708,7 +731,7 @@ def _resume_decision(bundle, manifest, stages, fingerprint, change):
         raise PipelineError(
             EARLIER_PROMPT_UNFINISHED.format(path=shlex.quote(str(state))), stage=STAGE
         )
-    if finished or not change:
+    if not change:
         raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
     return True
 
@@ -717,6 +740,20 @@ def _resume_decision(bundle, manifest, stages, fingerprint, change):
 class _TranslationChange:
     endpoint_changes: list
     earlier_prompt: bool
+
+
+def _protected_options(entries):
+    """Hash private addresses left in a verified pre-upgrade identity."""
+    protected = []
+    for key, value in entries:
+        if (
+            key == "api_base"
+            and isinstance(value, str)
+            and public_address(value) != value
+        ):
+            value = f"secret:{sha256_text(value)}"
+        protected.append([key, value])
+    return protected
 
 
 def _matching_change(bundle, translation, identity, assets=None):
@@ -738,9 +775,10 @@ def _matching_change(bundle, translation, identity, assets=None):
         return None
     if _fingerprint(bundle, options, assets) != translation.get("fingerprint"):
         return None
-    endpoint = _endpoint(options)
+    safe = _protected_options(options)
+    endpoint = _endpoint(safe)
     changes = _endpoint_changes(endpoint, _endpoint(identity))
-    if not (changes or earlier_prompt):
+    if not (changes or earlier_prompt or safe != options):
         return None
     return _TranslationChange(
         changes, earlier_prompt and _used_builtin_system(dict(options))

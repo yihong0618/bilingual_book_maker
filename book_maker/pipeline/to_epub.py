@@ -46,6 +46,7 @@ from .stages import (
 from .translate import (
     BilingualEdited,
     check_options,
+    guard_bilingual,
     parse_bbm_options,
     translate_bundle,
 )
@@ -249,6 +250,10 @@ def pdf_to_epub(
         structure = image_request(image, translation)
 
     bundle = Bundle(bundle_path(pdf, pages))
+    try:
+        guard_bilingual(bundle)
+    except BilingualEdited as edited:
+        raise edited.naming_copy(epub_path(pdf, pages)) from None
     print(TO_EPUB_BUNDLE.format(path=bundle.root))
     prepare_stage(
         bundle,
