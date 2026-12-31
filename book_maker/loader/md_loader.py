@@ -113,6 +113,13 @@ class MarkdownBookLoader(BaseBookLoader):
         parallel_workers=1,
     ) -> None:
         self.md_name = md_name
+        # Bundle reports already live in an isolated directory. On plain
+        # Markdown keep the suffix, just as for the paid checkpoint.
+        self._handoff = (
+            handoff_path(md_name)
+            if self._track_models
+            else Path(md_name).with_name(f"{Path(md_name).name}_handoff.md")
+        )
         # What --language asked for, as the translator is given it.
         self.target_language = language
         self.translate_model = model(
@@ -128,7 +135,7 @@ class MarkdownBookLoader(BaseBookLoader):
             no_context_compact=no_context_compact,
             glossary=glossary,
             glossary_auto=glossary_auto,
-            handoff_path=handoff_path(md_name),
+            handoff_path=self._handoff,
             **prompt_config_to_kwargs(prompt_config),
         )
         self._prompt_config = prompt_config
@@ -139,7 +146,6 @@ class MarkdownBookLoader(BaseBookLoader):
             glossary_auto,
         ]
         self._session_requested = context_flag and context_mode == "session"
-        self._handoff = handoff_path(md_name)
         self._handoff_digest = None
         self._initial_report = (
             self._report_version() if self._session_requested else None

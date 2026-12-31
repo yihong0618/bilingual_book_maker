@@ -144,3 +144,12 @@ def test_leading_image(tmp_path):
     obj.make_bilingual_book()
     assert len(obj.translate_model.calls) == 1
     assert "This is prose" in obj.translate_model.calls[0]
+
+
+def test_markdown_session_never_replaces_epub_report(tmp_path):
+    path = tmp_path / "novel_handoff.md"
+    path.write_text("EPUB handoff")
+    obj = loader(tmp_path, context_flag=True, context_mode="session")
+    obj.make_bilingual_book()
+    assert path.read_text() == "EPUB handoff"
+    assert (tmp_path / "novel.md_handoff.md").read_text() == "report"
