@@ -23,6 +23,7 @@ from openai import (
 )
 from rich import print
 from ..request_retry import (
+    RequestRefused,
     TRANSIENT_CLIENT_STATUSES,
     refused_by_provider,
     request_attempts,
@@ -49,17 +50,17 @@ class StructuredOutputUnsupported(Exception):
     """
 
 
-class StructuredRefusal(Exception):
+class StructuredRefusal(RequestRefused):
     """The model declined to answer this particular text.
 
     Deliberately not a `StructuredOutputUnsupported`: a refusal says nothing
     about whether the endpoint honors the schema, and counting it as a
     capability failure would demote structured outputs for the whole run after
-    two paragraphs. Callers retranslate the one paragraph without a schema.
+    two paragraphs. It ends the run without another paid attempt.
     """
 
     def __init__(self, refusal):
-        super().__init__(f"Model refused to translate: {refusal}")
+        super().__init__(f"Model refused to translate: {redact(refusal)}")
         self.refusal = refusal
 
 

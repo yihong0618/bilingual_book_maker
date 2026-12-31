@@ -18,7 +18,7 @@ from openai import (
     OpenAI,
     UnprocessableEntityError,
 )
-from pydantic import ConfigDict, Field, ValidationError, create_model
+from pydantic import StrictInt, ConfigDict, Field, ValidationError, create_model
 from rich import print
 from rich.markup import escape
 from .contributions import accept_wire_model, wire_model
@@ -161,7 +161,7 @@ def batch_item_model(language, field_language=None):
         f"{field}_item",
         __config__=ConfigDict(extra="forbid"),
         id=(
-            int,
+            StrictInt,
             Field(
                 description=(
                     "The id of the input paragraph this translates, copied "
@@ -325,11 +325,33 @@ def _echoed_id(value):
     integer space it would otherwise share (`True == 1`) so that a reply
     carrying one fails alignment instead of passing it.
     """
-    if isinstance(value, bool):
-        return str(value)
-    if isinstance(value, str) and value.strip().lstrip("+-").isdigit():
-        return int(value)
-    return value
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value.strip()):
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    raise BatchMismatch("invalid paragraph id in the reply")
+
+
+_FILTERED = "The endpoint stopped the translation at its content filter."
+
+
+def _translation_message(completion):
+    choice = completion.choices[0]
+    if getattr(choice, "finish_reason", None) == "content_filter":
+        raise RequestRefused(_FILTERED)
+    message = choice.message
+    if getattr(message, "refusal", None):
+        raise StructuredRefusal(message.refusal)
+    return message
+
+
+def _nonempty(text):
+    if not text or not text.strip():
+        raise ValueError("The endpoint returned an empty translation.")
+    return text
 
 
 # Per-request timeout and SDK retries. The SDK defaults (600 s, 3 tries) let
@@ -1210,7 +1232,7 @@ class ChatGPTAPI(Base):
                     raise
 
         self._note_usage(completion, model)
-        translated = completion.choices[0].message.content or ""
+        translated = _nonempty(_translation_message(completion).content)
         if self.context_flag:
             current_context = current_context.append(
                 text, translated, self.context_paragraph_limit
@@ -1308,14 +1330,12 @@ class ChatGPTAPI(Base):
         # the answer says.
         self._note_usage(completion)
 
-        message = completion.choices[0].message
-        if getattr(message, "refusal", None):
-            raise StructuredRefusal(message.refusal)
+        message = _translation_message(completion)
         if message.parsed is None:
             raise StructuredOutputUnsupported("no parsed content in response")
 
         self._note_structured_success()
-        result = getattr(message.parsed, field)
+        result = _nonempty(getattr(message.parsed, field))
         accept_wire_model()
         return result
 
@@ -1334,8 +1354,7 @@ class ChatGPTAPI(Base):
                 f"[yellow]ℹ the translation of {escape(repr(shown))} hit the "
                 f"output token limit and may be cut off[/yellow]"
             )
-        content = completion.choices[0].message.content
-        result = content.encode("utf8").decode() if content else ""
+        result = _nonempty(_translation_message(completion).content)
         accept_wire_model()
         return result
 
@@ -1515,15 +1534,8 @@ class ChatGPTAPI(Base):
                             "[yellow]ℹ structured answer was truncated; retranslating "
                             "this paragraph without a schema[/yellow]"
                         )
-                    except StructuredRefusal as e:
-                        # Seen live with the refusal field holding a complete, correct
-                        # translation. Whatever the reason, one paragraph the schema
-                        # path will not answer must not end the run.
-                        print(
-                            "[yellow]ℹ the model refused this paragraph under the "
-                            f"schema ({escape(str(e.refusal))}); retranslating it "
-                            "without one[/yellow]"
-                        )
+                    except ContentFilterFinishReasonError:
+                        raise RequestRefused(_FILTERED) from None
                     plain_only = True
                 return self._plain_translation(text, messages)
 
@@ -1707,12 +1719,6 @@ class ChatGPTAPI(Base):
             # Capability answer, not a transient failure: stop paying for it.
             self._demote_structured_outputs(e)
             return [self.translate(t, False) for t in text_list]
-        except StructuredRefusal as e:
-            print(
-                f"[yellow]Structured batch translation was refused: {redact(e)}. "
-                f"Falling back to one-by-one translation.[/yellow]"
-            )
-            return [self.translate(t, False) for t in text_list]
 
         # Outside the retry on purpose. tenacity re-sends transport failures;
         # a miscounted or misaligned answer is a model error, and asking the
@@ -1825,27 +1831,23 @@ class ChatGPTAPI(Base):
             if classify_bad_request(e) != "schema":
                 raise  # not a capability answer — do not blame the schema
             raise StructuredOutputUnsupported(str(e)) from e
-        except (ValidationError, json.JSONDecodeError) as e:
+        except ValidationError as e:
+            if any(err["loc"][-1:] == ("id",) for err in e.errors()):
+                raise BatchMismatch("invalid paragraph id in the reply") from e
             raise StructuredOutputUnsupported(str(e)) from e
-        except (LengthFinishReasonError, ContentFilterFinishReasonError) as e:
-            # The reply arrived and was cut off, by the token limit or the
-            # content filter. Re-sending the same group buys the same cut,
-            # each time at the full output price; a smaller group is what
-            # can fit, so this is the ladder's business, not tenacity's.
-            # The truncated request was still billed, so it still counts.
+        except json.JSONDecodeError as e:
+            raise StructuredOutputUnsupported(str(e)) from e
+        except ContentFilterFinishReasonError:
+            raise RequestRefused(_FILTERED) from None
+        except LengthFinishReasonError as e:
             self._note_usage(getattr(e, "completion", None))
-            cut_by = (
-                "the output token limit"
-                if isinstance(e, LengthFinishReasonError)
-                else "the content filter"
-            )
-            raise BatchMismatch(f"the reply was cut off by {cut_by}") from e
+            raise BatchMismatch(
+                "the reply was cut off by the output token limit"
+            ) from e
 
         self._note_usage(completion)
 
-        message = completion.choices[0].message
-        if getattr(message, "refusal", None):
-            raise StructuredRefusal(message.refusal)
+        message = _translation_message(completion)
         if message.parsed is None:
             raise StructuredOutputUnsupported("no parsed content in response")
 
@@ -1889,9 +1891,7 @@ class ChatGPTAPI(Base):
 
         self._note_usage(completion)
 
-        message = completion.choices[0].message
-        if getattr(message, "refusal", None):
-            raise StructuredRefusal(message.refusal)
+        message = _translation_message(completion)
         raw_reply = getattr(message, "content", None) or ""
         return (
             self._parse_json_object_batch(raw_reply),

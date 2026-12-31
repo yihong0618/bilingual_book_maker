@@ -177,7 +177,8 @@ def test_divided_group_retries_only_its_last_single(monkeypatch):
     assert len(set(sent[:3])) == 3
 
 
-def test_a_paid_schema_refusal_is_not_replayed_when_plain_waits(monkeypatch):
+@pytest.mark.parametrize("refused", [True, False])
+def test_a_paid_schema_answer_is_never_bought_again(monkeypatch, refused):
     sent = []
 
     def send(request):
@@ -185,7 +186,10 @@ def test_a_paid_schema_refusal_is_not_replayed_when_plain_waits(monkeypatch):
         sent.append(body)
         if "response_format" in body:
             data = reply("").json()
-            data["choices"][0]["message"]["refusal"] = "no"
+            if refused:
+                data["choices"][0]["message"]["refusal"] = "no"
+            else:
+                data["choices"][0]["finish_reason"] = "length"
             return httpx.Response(200, json=data)
         if len(sent) <= 5:
             return httpx.Response(503)
@@ -193,10 +197,17 @@ def test_a_paid_schema_refusal_is_not_replayed_when_plain_waits(monkeypatch):
 
     monkeypatch.setattr("time.sleep", lambda _: None)
     model = endpoint(send, verdict="strict", context_flag=True)
-    assert model.translate("source") == "Translated"
-    assert len(sent) == 6
-    assert sum("response_format" in body for body in sent) == 1
-    assert model.context_translated_list == ["Translated"]
+    from book_maker.request_retry import RequestRefused
+
+    if not refused:
+        assert model.translate("source") == "Translated"
+        assert len(sent) == 6 and sum("response_format" in b for b in sent) == 1
+        assert model.context_translated_list == ["Translated"]
+        return
+    with pytest.raises(RequestRefused):
+        model.translate("source")
+    assert len(sent) == 1 and "response_format" in sent[0]
+    assert not model.context_translated_list
 
 
 def test_unauthorized_txt_run_does_not_send_the_next_line(tmp_path, monkeypatch):
@@ -277,7 +288,7 @@ def test_handoff_weather_and_refusal_never_buy_the_next_unit(
         prompt = body["messages"][-1]["content"]
         if handoff_prompt()[:40] in prompt:
             handoffs.append(prompt)
-            assert json.loads((tmp_path / ".book.temp.bin").read_text())["results"][
+            assert json.loads((tmp_path / ".book.md.temp.bin").read_text())["results"][
                 0
             ] == ["Translated."]
             if len(handoffs) > 1 and status == 200:
@@ -332,7 +343,7 @@ def test_handoff_weather_and_refusal_never_buy_the_next_unit(
                 "1500",
             ]
         )
-    state = json.loads((tmp_path / ".book.temp.bin").read_text())
+    state = json.loads((tmp_path / ".book.md.temp.bin").read_text())
     assert state["results"] == [["Translated."], None if fatal else ["Translated."]]
     assert len(handoffs) >= 2 and handoffs[0] == handoffs[1]
     assert len(units) == (1 if fatal else 2) and "First paragraph." in units[0]
@@ -498,7 +509,7 @@ def test_parallel_run_wakes_a_waiting_sibling(
         state = (
             Bundle(bundle_path(book)).work_file(TRANSLATE_STATE)
             if route == "bundle"
-            else tmp_path / ".book.temp.bin"
+            else tmp_path / ".book.md.temp.bin"
         )
         assert json.loads(state.read_text())["results"] == [
             ["Accepted."],
