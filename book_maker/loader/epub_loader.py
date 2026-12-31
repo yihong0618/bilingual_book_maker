@@ -3240,15 +3240,7 @@ class EPUBBookLoader(BaseBookLoader):
         """
         plans = []
         global_index = 0
-        # asked once per run, not once per document: the answer is a
-        # property of the endpoint, and asking is what triggers its probe
-        request_cap = self._plan_request_cap() if self._plan_mode else None
-        request_budget = self._plan_request_budget() if self._plan_mode else None
-        if self._plan_mode:
-            # here rather than beside the plan build: this is the first
-            # moment the endpoint's verdict is in hand, and it is the number
-            # the requests below will actually be sized by
-            self._narrate_plan_budget(request_budget)
+        request_cap = request_budget = None
 
         for document_index, item in enumerate(document_items):
             should_translate = True
@@ -3285,6 +3277,13 @@ class EPUBBookLoader(BaseBookLoader):
                         nodes.append(unit.element)
                         source_texts.append(unit.text)
                         global_index += 1
+                # Request sizing can probe the endpoint. Cached chapters
+                # need only the partition: neither job IDs nor saved slots
+                # depend on the split into wire requests.
+                if request_cap is None and global_index > len(self.p_to_save):
+                    request_cap = self._plan_request_cap()
+                    request_budget = self._plan_request_budget()
+                    self._narrate_plan_budget(request_budget)
                 batch_indexes = self._plan_batch_indexes(
                     units, request_cap, request_budget
                 )

@@ -680,3 +680,40 @@ def test_sentence_refusal_stops_before_paragraph_fallback(
     assert caught.value.code == 1 and len(sent) == 1
     assert out.count("declined [red]") == 1 and "offline-secret" not in out
     assert "Sentence translation error:" not in out
+
+
+def test_complete_plan_resume_does_not_probe(tmp_path, monkeypatch):
+    from make_book import main
+
+    monkeypatch.chdir(tmp_path)
+    _write_epub("book.epub", [("chapter.xhtml", ["A paragraph."])])
+    args = [
+        "--book_name",
+        "book.epub",
+        "--api_format",
+        "openai",
+        "--key",
+        "test-key",
+        "--model",
+        "model",
+        "--plan-classify",
+        "all",
+    ]
+
+    def send(_client, request, **kwargs):
+        response = reply("Translated paragraph.")
+        response.request = request
+        return response
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    main(args)
+    output = tmp_path / "book_bilingual.epub"
+    output.unlink()
+
+    def unexpected(_client, request, **kwargs):
+        pytest.fail(f"Unexpected request on resume: {request.url.path}")
+
+    monkeypatch.setattr(httpx.Client, "send", unexpected)
+    main([*args, "--resume"])
+    with ZipFile(output) as book:
+        assert b"Translated paragraph." in book.read("EPUB/chapter.xhtml")
