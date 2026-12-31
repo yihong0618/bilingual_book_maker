@@ -36,6 +36,7 @@ def test_batch_credentials_and_results_origin(monkeypatch):
     [
         ("http://chosen.invalid/here", True),
         ("https://chosen.invalid/here", True),
+        ("https://chosen.invalid:8443/here", True),
         ("https://other.invalid/here", False),
         ("http://chosen.invalid:8888/here", False),
     ],
@@ -95,3 +96,50 @@ def test_an_echoed_image_probe_secret_is_masked_before_clipping(capsys):
     )
     probe_image(t.openai_client, "test")
     assert key[:12] not in capsys.readouterr().out
+
+
+def test_gemini_sdk_does_not_forward_its_key(monkeypatch):
+    from book_maker.translator.gemini_translator import Gemini
+    from book_maker.request_retry import RequestRefused
+
+    for name in ("GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT"):
+        monkeypatch.delenv(name, raising=False)
+    seen = []
+
+    def send(self, request):
+        seen.append(request)
+        if len(seen) > 1:
+            pytest.fail("sent a request to the redirect target")
+        return httpx.Response(
+            307, headers={"Location": "https://other.invalid/results"}
+        )
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", send)
+    model = Gemini("selected-key", "Chinese", api_base="https://chosen.invalid")
+    with pytest.raises(RequestRefused):
+        model.client.models.generate_content(model="gemini-test", contents="one")
+    assert seen[0].headers["x-goog-api-key"] == "selected-key"
+
+
+def test_requests_does_not_forward_vendor_key(monkeypatch):
+    import requests
+    from book_maker.translator.deepl_translator import DeepL
+    from book_maker.request_retry import RequestRefused
+
+    seen = []
+
+    def send(self, request, **kwargs):
+        seen.append(request)
+        if len(seen) > 1:
+            pytest.fail("sent a request to the redirect target")
+        response = requests.Response()
+        response.status_code = 307
+        response.url = request.url
+        response.headers["Location"] = "https://other.invalid/results"
+        response._content = b""
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    with pytest.raises(RequestRefused):
+        DeepL("selected-key", "Chinese").translate("hello")
+    assert seen[0].headers["X-RapidAPI-Key"] == "selected-key"

@@ -11,8 +11,7 @@ def check_destination(origin, destination):
     start, end = httpx.URL(origin), httpx.URL(destination)
     if start.host == end.host and (
         (start.scheme, start.port) == (end.scheme, end.port)
-        or (start.scheme, start.port, end.scheme, end.port)
-        == ("http", None, "https", None)
+        or (start.scheme == "http" and end.scheme == "https")
     ):
         return
     raise RequestRefused(
