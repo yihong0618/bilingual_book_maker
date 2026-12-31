@@ -200,7 +200,7 @@ def _empty_handoff_reason(message, cap):
 def _reply_text(message):
     """`_text_blocks`, but a reply with no text at all is an error, not ""."""
     text = _text_blocks(message)
-    if not text:
+    if not text.strip():
         kinds = ", ".join(getattr(b, "type", "?") for b in message.content) or "none"
         raise ValueError(f"the reply carried no text block (blocks: {kinds})")
     return text
@@ -710,12 +710,10 @@ class Claude(Base):
 
         def send(extra_body):
             if queue is not None:
+                # A previous live repair may have negotiated a new control.
+                # Look up the body frozen at collection, not the live one.
                 stored = queue.request(
-                    dict(
-                        params,
-                        max_tokens=batch_budget(extra_body),
-                        extra_body=extra_body,
-                    )
+                    dict(params, max_tokens=batch_budget(params["extra_body"]))
                 )
                 if stored is not None:
                     return stored, True
@@ -754,6 +752,10 @@ class Claude(Base):
                 text = _text_blocks(reply)
                 if usable_reply(reason, text):
                     return text
+                if reason in ("pause_turn", "tool_use"):
+                    raise RequestRefused(
+                        f"Claude stopped at {reason} without completing the translation."
+                    )
                 if reason == "refusal":
                     raise RequestRefused(REFUSED_REPLY)
                 if reason != "max_tokens":
@@ -801,16 +803,17 @@ class Claude(Base):
         # so the copy takes the same path through the book whatever the
         # store already holds. A grouped request's source is the joined
         # segments, which split back into exactly the segments sent.
+        if self.batch_queue is not None:
+            if self.batch_queue.mode == self.batch_queue.COLLECT:
+                self.batch_queue.collected_extra_body = params["extra_body"]
+            else:
+                params["extra_body"] = self.batch_queue.collected_extra_body
         if self.batch_queue is not None and self.batch_queue.stand_in:
             self.batch_queue.collect(
                 dict(params, max_tokens=batch_budget(params["extra_body"]))
             )
             return text
 
-        # `--no-thinking` is negotiated here, request by request, live or
-        # replayed: a body rebuilt with the next `thinking` value is a new
-        # request to the batch store too, so it goes live unless the store
-        # holds an answer for exactly that body.
         try:
             t_text = self._complete_text(
                 text, params, grouped=batch is not None, queue=self.batch_queue

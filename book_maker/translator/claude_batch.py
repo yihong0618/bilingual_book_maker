@@ -121,9 +121,14 @@ def request_key(body):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def usable_reply(stop_reason, has_text):
+def usable_reply(stop_reason, text):
     """Only a finished answer containing text can stand in the book."""
-    return stop_reason not in ("max_tokens", "refusal") and bool(has_text)
+    return stop_reason not in (
+        "max_tokens",
+        "refusal",
+        "pause_turn",
+        "tool_use",
+    ) and bool(text.strip())
 
 
 def usable(result):
@@ -136,11 +141,12 @@ def usable(result):
     if not result or result.get("type") != "succeeded":
         return False
     message = result.get("message") or {}
-    has_text = any(
-        block.get("type") == "text" and block.get("text")
+    text = "".join(
+        block.get("text") or ""
         for block in message.get("content") or []
+        if block.get("type") == "text"
     )
-    return usable_reply(message.get("stop_reason"), has_text)
+    return usable_reply(message.get("stop_reason"), text)
 
 
 class ClaudeBatchQueue:
@@ -157,6 +163,7 @@ class ClaudeBatchQueue:
         # Set while the EPUB loader's collection copy walks the book: the
         # translator records each request and answers it with its source.
         self.stand_in = False
+        self.collected_extra_body = None
         self.pending = {}
         self.sleep = sleep
         self.state = self._load()
@@ -365,7 +372,14 @@ class ClaudeBatchQueue:
 
     def _collect(self, client, batch, note_usage):
         def read():
-            return list(client.messages.batches.results(batch["id"]))
+            entries = list(client.messages.batches.results(batch["id"]))
+            if len(entries) != len(batch["keys"]) or {
+                e.custom_id for e in entries
+            } != set(batch["keys"]):
+                raise ValueError(
+                    f"Message Batch {batch['id']} results do not match the submitted IDs; reading again"
+                )
+            return entries
 
         entries = self._patiently(f"reading the results of {batch['id']}", read)
         counts = {}
