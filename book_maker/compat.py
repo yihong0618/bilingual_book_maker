@@ -701,8 +701,14 @@ COMPAT_RULES = (
             f"the {f.api_format} route does not plan automatically: it "
             f"offers no JSON-schema verdict and holds no classifier "
             f"conversation, so this run translates the --translate-tags "
-            f"selection. Pass --plan-classify model to plan the whole book "
-            f"here — the same book comes out quite differently with it."
+            f"selection. "
+            + (
+                "Name a model on another endpoint with --classify-model"
+                if f.api_format == "qwen"
+                else "Pass --plan-classify model"
+            )
+            + " to plan the whole book here — the same book comes out quite "
+            "differently with it."
         ),
     ),
     CompatRule(

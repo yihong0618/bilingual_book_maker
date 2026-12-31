@@ -191,7 +191,9 @@ def prompt_adoption_line(prompt_config, translate_model, api_format):
         # instruction after the template. An operator whose template says
         # "translate the sentence below" is writing about something else than
         # what arrives, and nothing said so.
-        notes.append("your `{text}` carries the batch JSON on a grouped request")
+        notes.append(
+            "on a grouped request, your `{text}` holds the whole group of paragraphs, not one"
+        )
     if ignored:
         notes.append(
             f"{' and '.join(ignored)} ignored — the {api_format} route "
@@ -665,21 +667,24 @@ def build_parser():
         default="",
         help="API key for the endpoint (--api_key is the same flag). Several "
         "comma-separated keys are rotated to go beyond per-key rate limits. "
-        "Falls back to $BBM_API_KEY, then to the format's conventional "
-        "variable ($OPENAI_API_KEY, $ANTHROPIC_API_KEY)",
+        "Falls back to $BBM_API_KEY, then to the variable of the vendor whose "
+        "own address is called ($OPENAI_API_KEY at OpenAI, $ANTHROPIC_API_KEY "
+        "at Anthropic); a vendor's variable is never sent to another address",
     ).credential_env = "BBM_API_KEY"
     parser.add_argument(
         "--test",
         dest="test",
         action="store_true",
-        help="only the first 10 paragraphs will be translated, for testing",
+        help="translate only the beginning of the book, for testing: 10 units, or --test_num",
     )
     parser.add_argument(
         "--test_num",
         dest="test_num",
         type=_test_count,
         default=10,
-        help="how many paragraphs will be translated for testing",
+        help="how many units --test translates: paragraphs of an EPUB or Markdown book, "
+        "lines of a TXT file or a PDF read as text, subtitles of an SRT file. "
+        "Default: 10",
     )
     parser.add_argument(
         "-m",
@@ -751,9 +756,10 @@ def build_parser():
         action=NonblankEndpointValue,
         default="",
         help="named endpoint from bbm_providers.json (this directory) or "
-        "~/.bbm/providers.json: its base_url, api_style, default_models and "
-        "env_key stand in for --api_base, --api_format, --model and the key. "
-        "Anything you pass explicitly wins",
+        "~/.bbm/providers.json, or, for a name in neither, from the example "
+        "file shipped with the tool: its base_url, api_style, default_models "
+        "and env_key stand in for --api_base, --api_format, --model and the "
+        "key. Anything you pass explicitly wins",
     )
     parser.add_argument(
         "--exclude_filelist",
@@ -803,11 +809,8 @@ def build_parser():
         dest="poetry_group_size",
         type=poetry_group,
         default=None,
-        help="deprecated: general grouping and the session handoff cover "
-        "poetry now, and the units cap is --max-batch-units. Still honoured "
-        "-- plan mode gives consecutive short lines one translation request, "
-        "at most this many per request (default 8; ~500 characters per "
-        "request either way) -- but it warns, and it is on its way out",
+        help="deprecated, has no effect: plan mode groups short lines like any "
+        "other text. The cap on a group is --max-batch-units",
     )
     parser.add_argument(
         "--plan-classify",
@@ -819,14 +822,13 @@ def build_parser():
         default="auto",
         help="coverage-complete plan mode (epub only): partition the whole "
         "book, then decide which tag signatures are worth translating. "
-        "'auto' (default): plan the book as 'model' when it is an epub — "
-        "over structured output where the endpoint is verified to apply a "
-        "strict JSON schema, and otherwise over a plain conversation "
-        "(exact skip/translate/unsure replies; unsure and anything "
-        "unparsable translate) on any route that can hold one, the codex "
-        "route included. Only a route with no conversation at all falls "
-        "back to the --translate-tags selection; a plan that cannot be "
-        "completed falls back to that selection too. "
+        "'auto' (default): plan an epub as 'model' on the openai, groq, xai, "
+        "litellm and codex formats — over structured output where the "
+        "endpoint is verified to apply a strict JSON schema, and otherwise "
+        "over a plain conversation (exact skip/translate/unsure replies; "
+        "unsure and anything unparsable translate). The other formats plan "
+        "in auto only with a --classify-model; without one, and when a plan "
+        "cannot be completed, the --translate-tags selection is translated. "
         "'none': no plan — translate the --translate-tags "
         "selection as usual. "
         "'all': translate the whole partition, no classification, no plan "
@@ -1074,9 +1076,8 @@ off. Minimum 1.
         "reads on pages with no text layer (every page with "
         "--ocr-replace-layer), comma-separated, in the engine's "
         "own codes (rapidocr: ch, en, latin; easyocr: ch_sim, ja, ko; ocrmac: "
-        "zh-Hans, ja-JP) or as iso: tags (iso:zh); rapidocr, the default "
-        "engine on macOS and CPU, reads only the first language and takes "
-        "iso:zh, not ch_sim; the run names the engine and languages it used. "
+        "zh-Hans, ja-JP) or as iso: tags (iso:zh); rapidocr "
+        "reads only the first language and takes iso:zh, not ch_sim; the run names the engine and languages it used. "
         "Without it the engine reads its own default languages and a scanned "
         "page in another script comes out wrong.",
     )
@@ -1152,7 +1153,7 @@ off. Minimum 1.
         "--translation-metadata",
         dest="translation_metadata",
         action="store_true",
-        help="write a small bbm_translation_metadata.json into the book: the model, the date, and the checksum of a --glossary file (whose text is embedded alongside). Nothing else — no command line, endpoint or paths, and no package metas. Plan-mode and session runs write it by themselves; this flag adds it to a plain tag-mode run. --no_disclosure turns it off too",
+        help="write a small bbm_translation_metadata.json into the book: the model, the date, and the checksum of a --glossary file (whose text is embedded alongside, on a route that reads it). Nothing else — no command line, endpoint or paths, and no package metas. Plan-mode and session runs write it by themselves; this flag adds it to a plain tag-mode run. --no_disclosure turns it off too",
     )
     parser.add_argument(
         "--use_context",
@@ -1268,13 +1269,14 @@ off. Minimum 1.
         "--batch",
         dest="batch_flag",
         action="store_true",
-        help="Enable batch translation using ChatGPT's batch API for improved efficiency",
+        help="OpenAI's Batch API. No book type supports it at present, and the "
+        "run stops and says so. For Anthropic's, see --batch-api",
     )
     parser.add_argument(
         "--batch-use",
         dest="batch_use_flag",
         action="store_true",
-        help="Use pre-generated batch translations to create files. Run with --batch first before using this option",
+        help="the second step of --batch; stops the run like it",
     )
     parser.add_argument(
         "--batch-api",
@@ -1284,9 +1286,10 @@ off. Minimum 1.
         "translation through Anthropic's Message Batches API at half the "
         "price. One run collects every request, submits them as a batch, "
         "waits for it (usually minutes, at most 24 hours) and writes the "
-        "book; an interrupted run resumes the same batch. Requests the "
-        "batch did not answer usably, and the repair of a misaligned reply, "
-        "are sent live. Not with --use_context; --parallel-workers is set "
+        "book; an interrupted run resumes the same batch, with --batch-api "
+        "again. Replies the batch did not give usably, and the repair of a "
+        "misaligned reply, are sent live; a refusal or an invalid request "
+        "stops the run and keeps the batch's record. Not with --use_context; --parallel-workers is set "
         "aside.",
     )
     parser.add_argument(
@@ -1305,9 +1308,8 @@ off. Minimum 1.
         help="translate several EPUB chapters (or Markdown batches and "
         "sections) at once; 2-4 is the useful range. Default: 1. Refused "
         "with --use_context session, whose one history cannot be shared, "
-        "and on the codex format, whose one thread cannot. Note that a "
-        "parallel run cannot be stopped promptly: every chapter is "
-        "dispatched before the first one finishes",
+        "and on the codex format, whose one thread cannot. On an "
+        "interrupt or a failure no further chapter is started",
     )
     parser.add_argument(
         "--extra_body",

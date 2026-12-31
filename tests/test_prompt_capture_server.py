@@ -701,7 +701,8 @@ class TestTheRunAnnouncesWhatItAdopted:
         assert (
             "prompt: user+system+style from --prompt "
             "(style appended to the system message on this route; "
-            "your `{text}` carries the batch JSON on a grouped request)" in out
+            "on a grouped request, your `{text}` holds the whole group of paragraphs, not one)"
+            in out
         ), proc.stdout
 
     def test_a_run_without_the_flag_says_nothing_about_prompts(self, shared_capture):
