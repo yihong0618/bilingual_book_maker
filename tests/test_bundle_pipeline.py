@@ -669,14 +669,9 @@ def test_a_hard_kill_repays_only_the_bounded_tail(
     options = [*OPTIONS, "--batch_size", "1", "--quiet"]
     if bundle_sample:
         options += ["--to-epub", "--test", "--test_num", "42"]
-    else:
-        options.append("--resume")
 
     def command(directory):
         book = write_fixture(directory, "\n\n".join(paragraphs))
-        if not bundle_sample:
-            # Same command on all invocations, starting with no paid batches.
-            (directory / ".book.temp.bin").write_text("[]", encoding="utf-8")
         return ["--book_name", str(book), *options]
 
     def output(directory):
@@ -705,7 +700,7 @@ def test_a_hard_kill_repays_only_the_bounded_tail(
         reader.close()
     assert child.exitcode not in (None, 0)
     assert paid == all_calls[:36]
-    cli.main(argv)
+    cli.main(argv if bundle_sample else [*argv,"--resume"])
 
     requested = FakeTranslator.instances[-1].translated
     start = len(all_calls) - len(requested)

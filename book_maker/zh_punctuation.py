@@ -187,30 +187,40 @@ def markdown_lines(text):
 
 def code_fence_opening(content):
     """The fence (its backticks or tildes) a line opens, or None."""
-    quote = QUOTE_PREFIX.match(content)
-    content = content[quote.end() :]
-    marker = LIST_PREFIX.match(content)
-    list_width = marker.end() if marker else 0
-    content = content[list_width:]
+    containers = []
+    while True:
+        quote = QUOTE_PREFIX.match(content)
+        if quote.end():
+            containers.append(("quote", quote.group().count(">")))
+            content = content[quote.end() :]
+        marker = LIST_PREFIX.match(content)
+        if not marker:
+            break
+        containers.append(("list", marker.end()))
+        content = content[marker.end() :]
     opening = FENCE.match(content)
     if not opening:
         return None
     fence = opening.group(1)
     if fence[0] == "`" and "`" in content[opening.end() :]:
         return None  # a backtick fence's info string holds no backtick
-    return fence, list_width, quote.group().count(">")
+    return fence, containers
 
 
 def closes_code_fence(fence, content):
     """Whether `content` closes the code block `fence` opened."""
-    fence, list_width, depth = fence
-    quote = QUOTE_PREFIX.match(content)
-    if quote.group().count(">") != depth:
-        return False
-    content = content[quote.end() :].expandtabs(4)
-    if _indent(content) < list_width:
-        return False
-    content = content[list_width:]
+    fence, containers = fence
+    content = content.expandtabs(4)
+    for kind, width in containers:
+        if kind == "quote":
+            quote = QUOTE_PREFIX.match(content)
+            if quote.group().count(">") != width:
+                return False
+            content = content[quote.end() :]
+        else:
+            if _indent(content) < width:
+                return False
+            content = content[width:]
     closing = re.match(r"^ {0,3}(`+|~+)[ \t]*$", content)
     return bool(
         closing
@@ -428,10 +438,15 @@ def _protect_links_and_urls(text, protected, paragraph):
             if span:
                 end = span.end()
                 for offset, char in enumerate(span.group()):
-                    if unicodedata.east_asian_width(char) in (
-                        "F",
-                        "W",
-                    ) and unicodedata.category(char).startswith("P"):
+                    if (
+                        char in "‘’“”…–—"
+                        or unicodedata.east_asian_width(char)
+                        in (
+                            "F",
+                            "W",
+                        )
+                        and unicodedata.category(char).startswith("P")
+                    ):
                         end = i + offset
                         break
                 _protect(protected, i, end)

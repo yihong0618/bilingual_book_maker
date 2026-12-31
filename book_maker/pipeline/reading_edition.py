@@ -478,21 +478,24 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
         HTML only when its tags still pair up; otherwise the tags go and
         their text stays.
         """
-        cleaned = TRANSLATION_ONLY_DROP.sub("", translated_text)
+        # Never clean inside a restored span, even when it contains note
+        # syntax, repeated spaces or a literal HTML example.
+        kept = [match.group() for match in KEPT_WHOLE.finditer(translated_text)]
+        prose = KEPT_WHOLE.split(translated_text)[:: KEPT_WHOLE.groups + 1]
+        prose = [TRANSLATION_ONLY_DROP.sub("", piece) for piece in prose]
         if not FENCE.search(source_text):
-            cleaned = FENCE.sub("", cleaned)
-        # The model's own tags are judged around what is kept whole.
-        kept = [match.group(0) for match in KEPT_WHOLE.finditer(cleaned)]
-        prose = KEPT_WHOLE.split(cleaned)[:: KEPT_WHOLE.groups + 1]
+            prose = [FENCE.sub("", piece) for piece in prose]
         if not _tags_pair_up("".join(prose)):
             prose = [INLINE_TAG.sub("", piece) for piece in prose]
-            cleaned = "".join(
-                piece + (kept[i] if i < len(kept) else "")
-                for i, piece in enumerate(prose)
+        cleaned = []
+        for i, piece in enumerate(prose):
+            piece = re.sub(r"[ \t]{2,}", " ", piece)
+            cleaned.append(
+                re.sub(r"[ \t]+([,.;:!?)\u3001\u3002\uff0c\uff0e])", r"\1", piece)
             )
-        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
-        cleaned = re.sub(r"[ \t]+([,.;:!?)\u3001\u3002\uff0c\uff0e])", r"\1", cleaned)
-        return cleaned.strip()
+            if i < len(kept):
+                cleaned.append(kept[i])
+        return "".join(cleaned).strip()
 
     @staticmethod
     def _shield_marker(source_text, translation):
