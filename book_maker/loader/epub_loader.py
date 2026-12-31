@@ -510,12 +510,26 @@ class EPUBBookLoader(BaseBookLoader):
         the source (--retranslate rebuilds a previous output)."""
         new_book = epub.EpubBook()
         remove_prior_credit(book)
-        # ebooklib always writes <spine toc="ncx">, so a book without an NCX
-        # item leaves that reference dangling (epubcheck OPF-049). Adding the
-        # item — uid "ncx", which is what the attribute names — both resolves
-        # it and restores the EPUB 2 fallback table of contents.
+        new_book.direction = book.direction
+        used_ids = taken_ids(book)
+        used_names = {
+            posixpath.normpath(name).casefold() for name in taken_file_names(book)
+        }
         if not any(isinstance(item, epub.EpubNcx) for item in book.get_items()):
-            new_book.add_item(epub.EpubNcx())
+            uid, name = allocate_names(
+                new_book, "toc", ".ncx", "ncx", ids=used_ids, files=used_names
+            )
+            new_book.add_item(epub.EpubNcx(uid=uid, file_name=name))
+        # A source identifier sharing our default ID is retained without
+        # its ID below. Other owners of that ID must keep it.
+        if new_book.IDENTIFIER_ID in used_ids and not any(
+            (attrs or {}).get("id") == new_book.IDENTIFIER_ID
+            for _, attrs in book.get_metadata("DC", "identifier")
+        ):
+            new_book.IDENTIFIER_ID, _ = allocate_names(
+                new_book, "", "", "id", ids=used_ids, files=set()
+            )
+            new_book.set_identifier(new_book.uid)
         # add_metadata() does not populate the scalar fields consumed by
         # ebooklib's generated navigation document.
         new_book.title = book.title
@@ -891,7 +905,11 @@ class EPUBBookLoader(BaseBookLoader):
         )
         return tmeta.TranslationMetadata(
             model=model_id(translator),
-            glossary_bytes=tmeta.read_glossary(glossary_path),
+            glossary_bytes=(
+                self.glossary_bytes
+                if hasattr(self, "glossary_bytes")
+                else tmeta.read_glossary(glossary_path)
+            ),
         )
 
     def _stamp_disclosure(self, new_book):
@@ -1836,7 +1854,7 @@ class EPUBBookLoader(BaseBookLoader):
         """
         from book_maker.cli import build_parser, credential_options
         from book_maker.legacy_cli import LEGACY_KEY_ENV
-        from book_maker.redaction import public_address
+        from book_maker.redaction import public_address, public_argv
 
         key_options = {**LEGACY_KEY_ENV, **credential_options(build_parser())}
         address_flags = (
@@ -1856,7 +1874,7 @@ class EPUBBookLoader(BaseBookLoader):
         pending_header_mask = False
         # And for a bare `--test_num`: the count in the next entry goes too.
         pending_drop = False
-        for arg in sys.argv:
+        for arg in public_argv(sys.argv):
             if pending_drop:
                 pending_drop = False
                 continue

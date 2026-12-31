@@ -605,9 +605,8 @@ def deprecation_notices(options, given):
         )
     if given.poetry_group_size:
         notices.append(
-            "--poetry-group-size: general grouping and the session handoff "
-            "cover poetry now, and the units cap is --max-batch-units. It "
-            "still shapes verse windows, but it is on its way out."
+            "--poetry-group-size: deprecated; it has no effect. "
+            "Use --max-batch-units to limit general grouping."
         )
     return notices
 
@@ -1782,7 +1781,16 @@ def _run_command(argv, markdown_loader_class):
     # Read before the book is opened: a glossary that will not parse is the
     # operator's typo, and finding it after the first paid request would mean
     # translating with pins they did not get.
-    glossary = read_glossary(options)
+    if book_type == "epub" and options.glossary_path:
+        from book_maker.glossary import Glossary
+
+        try:
+            glossary_bytes = Path(options.glossary_path).read_bytes()
+            glossary = Glossary.parse(glossary_bytes.decode("utf-8"))
+        except (OSError, ValueError) as err:
+            raise SystemExit(f"Could not read {options.glossary_flag}: {err}") from err
+    else:
+        glossary = read_glossary(options)
     if options.glossary_path:
         print(f"[green]Glossary: {len(glossary)} pinned terms loaded[/green]")
 
@@ -1897,11 +1905,16 @@ def _run_command(argv, markdown_loader_class):
             ) from None
         raise
     if options.glossary_path:
-        # The translation metadata record embeds the operator's file (never a derived
-        # glossary), and the loader only knows about it through this
-        # attribute — without it `--glossary … --translation-metadata` recorded a run
-        # with no glossary at all.
-        e.glossary_path = options.glossary_path
+        # EPUB metadata records only the actual pins, not a later revision
+        # of the operator's file or a glossary ignored by the selected route.
+        if book_type == "epub":
+            e.glossary_bytes = (
+                glossary_bytes
+                if getattr(translate_model, "SUPPORTS_GLOSSARY", False)
+                else None
+            )
+        else:
+            e.glossary_path = options.glossary_path
     if getattr(e, "translate_model", None) is not None:
         if source_language:
             # Reaches the prompt/system message and the schema field
