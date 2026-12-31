@@ -26,7 +26,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from book_maker.redaction import public_address
+from book_maker.redaction import public_address, redact
 from book_maker.request_retry import refusal_message, refused_by_provider
 
 from .bundle import (
@@ -300,6 +300,14 @@ def _convert(
     result = converter.convert(
         str(pdf), **({"page_range": span} if span is not None else {})
     )
+    status = getattr(result, "status", None)
+    if getattr(status, "value", status) not in (None, "success") or getattr(
+        result, "errors", None
+    ):
+        raise PipelineError(
+            f"Docling did not convert the complete document ({status}). Check the selected pages.",
+            stage=STAGE,
+        )
     # docling's document as it came back, before the formula markers and
     # the heading levels below change it.
     snapshot = Path(out_dir) / SNAPSHOT
@@ -344,6 +352,13 @@ def _document_markdown(
     # Markdown cannot say, because an empty table still exports its pipes
     # (Codex re-verify 260924).
     report["text_pages"] = _text_pages(document)
+    report["page_numbers"] = set(document.pages or {})
+    if span:
+        report["spanning"] = [
+            set(prov.page_no for prov in item.prov)
+            for item, _ in document.iterate_items()
+            if len(getattr(item, "prov", ()) or ()) > 1
+        ]
     # Before the export: each undecoded formula is given a marker as its
     # text, so the serializer writes the marker where the equation stands
     # and the picture can only land at its own item.
@@ -478,8 +493,10 @@ def _selected_pages(ranges, examined):
     """
     if not ranges:
         return list(range(1, examined + 1))
-    wanted = sorted({page for start, end in ranges for page in range(start, end + 1)})
-    return wanted[:examined]
+    wanted = []
+    for start, end in ranges:
+        wanted.extend(range(start, min(end + 1, start + examined - len(wanted))))
+    return wanted
 
 
 def _record_failed_extraction(bundle, settings, page_range, *, reason, empty):
@@ -669,7 +686,6 @@ def _structure_ask(choice, options=None, *, translator=None):
 
     def ask(prompt, schema, image_png, deadline=None):
         from book_maker.request_retry import _is_retryable
-        from book_maker.redaction import redact
 
         question = Question(
             prompt=prompt,
@@ -983,6 +999,7 @@ def extract_pdf(
         # OCR models -- and without them, refused rather than skipped.
         report = text_layer_report(pdf, page_range)
         missing, examined = report
+        selected = _selected_pages(ranges, examined)
         # Pages whose only text is an invisible layer under a scan: usable
         # text, so not refused, but the operator is told, because with
         # OCR on the models read the picture and replace that layer.
@@ -1018,16 +1035,14 @@ def extract_pdf(
                 raise PipelineError(refusal_message(err), stage=STAGE) from None
             raise PipelineError(
                 STRUCTURE_FAILED.format(
-                    model=structure.model, detail=f"{type(err).__name__}: {err}"
+                    model=structure.model, detail=f"{type(err).__name__}: {redact(err)}"
                 ),
                 stage=STAGE,
             )
         if verdict == "verified":
             active = structure
             if len(ranges or ()) > 1:
-                active.pages = {
-                    page for start, end in ranges for page in range(start, end + 1)
-                }
+                active.pages = set(selected)
         else:
             from book_maker.endpoints import IMG_ENDPOINT_UNVERIFIED
 
@@ -1082,7 +1097,7 @@ def extract_pdf(
 
     def note(text):
         for raw in (text or "").splitlines():
-            entry = raw.strip()
+            entry = redact(raw.strip())
             if entry:
                 transcript.append(entry)
                 line.note(entry)
@@ -1216,7 +1231,6 @@ def extract_pdf(
         # read anywhere stops the run here, before a translation is paid.
         replaced_empty = []
         if replace_layer:
-            selected = _selected_pages(ranges, examined)
             read = _pages_read(found.get("text_pages"), text)
             replaced_empty = [
                 page for page in selected if page not in missing and page not in read
@@ -1232,8 +1246,32 @@ def extract_pdf(
                     empty=replaced_empty,
                 )
                 raise PipelineError(OCR_REPLACE_ALL_EMPTY, stage=STAGE)
-        if not missing and not _prose(markdown):
+        selected_set = set(selected)
+        absent = selected_set - found.get("page_numbers", selected_set)
+        if absent:
+            raise PipelineError(
+                f"Docling omitted selected pages: {sorted(absent)}", stage=STAGE
+            )
+        coverage = []
+        if any(
+            pages & selected_set and pages - selected_set
+            for pages in found.get("spanning", ())
+        ):
+            coverage.append(
+                "Some text spans a page-selection boundary; check the first and last paragraphs of each range."
+            )
+        if not missing and not _prose(text):
             raise PipelineError(EXTRACTION_EMPTY, stage=STAGE)
+        if not replace_layer:
+            empty = (
+                selected_set - set(missing) - _pages_read(found.get("text_pages"), text)
+            )
+            if empty:
+                coverage.append(
+                    f"Docling returned no text on selected pages: {sorted(empty)}"
+                )
+        for warning in coverage:
+            print(warning)
         source = staging / "source.md"
         source.write_text(text, encoding="utf-8")
         silent = check_recognised_text(source, missing)
@@ -1301,7 +1339,7 @@ def extract_pdf(
         page_range,
         scanned=missing,
         examined=examined,
-        selected=_selected_pages(ranges, examined),
+        selected=selected,
         settings=settings,
         ocr_engine=ocr_engine,
         raw_document=(
@@ -1314,7 +1352,7 @@ def extract_pdf(
         structure=structure_summary,
         image=structure,
     )
-    limitations = [EXTRACTION_UNVERIFIED]
+    limitations = [EXTRACTION_UNVERIFIED, *coverage]
     if silent:
         from .messages import OCR_EMPTY_PAGES
 
@@ -1419,11 +1457,11 @@ class _Sink:
 
 def _failure_detail(err, transcript):
     """Why the conversion died: the exception, and what was logged before it."""
-    detail = f"{type(err).__name__}: {err}".strip()
+    detail = f"{type(err).__name__}: {redact(err)}".strip()
     tail = [line for line in transcript if line]
     if tail:
         detail = f"{detail} (last log line: {tail[-1]})"
-    return detail
+    return redact(detail)
 
 
 def _write_provenance(

@@ -30,6 +30,11 @@ import re
 import shutil
 import time
 from pathlib import Path
+from uuid import uuid4
+
+from book_maker.files import replacement_for
+from book_maker.request_retry import TRANSIENT_CLIENT_STATUSES, request_attempts
+from book_maker.redaction import redact, remember, public_address
 from urllib.parse import unquote, urljoin, urlparse
 
 from .bundle import (
@@ -95,7 +100,7 @@ def extract_pdf(
     page_range=None,
     reason=SOURCE_REASON_EXTRACT,
     poll_interval=5.0,
-    wait_timeout=3600.0,
+    wait_timeout=None,
     sleep=time.sleep,
     monotonic=time.monotonic,
 ):
@@ -116,20 +121,53 @@ def extract_pdf(
     session = session if session is not None else _requests_session()
 
     bundle.create()
-    unknown = bundle.work_file(SUBMIT_UNKNOWN)
-    if unknown.is_file():
-        raise PipelineError(SUBMISSION_UNKNOWN, stage=STAGE)
-
+    remember(api_key)
     fingerprint = sha256_file(pdf)
     data = request_for(page_range)
     job = _existing_job(bundle, fingerprint, data)
-    if job is None:
-        bundle.set_stage(STAGE, "running")
-        job = _submit(bundle, pdf, fingerprint, session, api_key, api_url, data)
-    else:
-        print(f"Resuming Datalab job {job.get('request_id') or job['check_url']}")
-
+    unknown = bundle.work_file(SUBMIT_UNKNOWN)
+    if unknown.is_file():
+        # A crash after the atomic handle write can leave both records.
+        try:
+            marker = json.loads(unknown.read_bytes())
+        except (ValueError, OSError):
+            marker = None
+        if not (
+            job
+            and job.get("submission")
+            and isinstance(marker, dict)
+            and marker.get("submission") == job["submission"]
+        ):
+            raise PipelineError(SUBMISSION_UNKNOWN, stage=STAGE)
+        _clear_unknown(bundle)
     try:
+        if job is None:
+            if data.get("page_range"):
+                from .pdf_common import check_page_end
+                import pymupdf
+
+                try:
+                    with pymupdf.open(pdf) as document:
+                        check_page_end(page_range, len(document))
+                except (RuntimeError, ValueError) as error:
+                    raise PipelineError(
+                        f"Cannot count PDF pages: {error}", stage=STAGE
+                    ) from None
+            bundle.set_stage(STAGE, "running")
+            for attempt in request_attempts():
+                try:
+                    job = _submit(
+                        bundle, pdf, fingerprint, session, api_key, api_url, data
+                    )
+                except _NotAccepted as error:
+                    with attempt:
+                        raise error
+                else:
+                    break
+        else:
+            print(
+                f"Resuming Datalab job {job.get('request_id') or public_address(job['check_url'])}"
+            )
         payload = _poll(
             session,
             api_key,
@@ -142,7 +180,7 @@ def extract_pdf(
         )
         payload = _with_result_body(session, payload)
         return _write_extraction(bundle, pdf, payload, job, pandoc, page_range, reason)
-    except PipelineError:
+    except (PipelineError, KeyboardInterrupt, OSError):
         # The job handle stays on disk -- a failure here is a reason to look
         # at the job, never a reason to buy another one.
         bundle.set_stage(STAGE, "failed")
@@ -215,7 +253,15 @@ def _submit(bundle, pdf, fingerprint, session, api_key, api_url, data):
     # disk. An interrupt, a crash or a killed process inside that window
     # leaves it behind, and the next run finds a submission it cannot
     # account for instead of buying the book again.
-    _mark_unknown(bundle, pdf, fingerprint, "submission was in flight", failed=False)
+    submission = uuid4().hex
+    _mark_unknown(
+        bundle,
+        pdf,
+        fingerprint,
+        "submission was in flight",
+        failed=False,
+        submission=submission,
+    )
     try:
         with pdf.open("rb") as handle:
             response = session.post(
@@ -236,6 +282,26 @@ def _submit(bundle, pdf, fingerprint, session, api_key, api_url, data):
     # 4xx is the provider saying it refused this request: the key is wrong,
     # the options are wrong. Nothing was queued and nothing was charged, so
     # the marker comes off and the failure is final.
+    if status in TRANSIENT_CLIENT_STATUSES:
+        # A rate rejection did not create a job. A timeout or conflict
+        # without explicit non-acceptance could hide a paid submission.
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if (
+            status == 429
+            and not (isinstance(body, dict) and body.get("request_check_url"))
+        ) or (
+            isinstance(body, dict)
+            and body.get("success") is False
+            and not body.get("request_check_url")
+        ):
+            _clear_unknown(bundle)
+            raise _NotAccepted(
+                f"Datalab rejected submission temporarily (HTTP {status})"
+            )
+        raise PipelineError(SUBMISSION_UNKNOWN, stage=STAGE)
     if status in (401, 403):
         _clear_unknown(bundle)
         raise PipelineError(
@@ -261,13 +327,15 @@ def _submit(bundle, pdf, fingerprint, session, api_key, api_url, data):
     except Exception as err:
         _mark_unknown(bundle, pdf, fingerprint, f"unparseable submission reply: {err}")
         raise PipelineError(SUBMISSION_UNKNOWN, stage=STAGE)
-    check_url = (accepted or {}).get("request_check_url")
+    if not isinstance(accepted, dict):
+        raise PipelineError(SUBMISSION_UNKNOWN, stage=STAGE)
+    check_url = accepted.get("request_check_url")
     if not check_url:
         if accepted and accepted.get("success") is False:
             # A refusal in so many words: nothing was queued.
             _clear_unknown(bundle)
             raise PipelineError(
-                f"Datalab refused the conversion: {accepted.get('error') or accepted}",
+                f"Datalab refused the conversion: {_safe(accepted.get('error') or accepted)}",
                 stage=STAGE,
             )
         _mark_unknown(
@@ -276,6 +344,7 @@ def _submit(bundle, pdf, fingerprint, session, api_key, api_url, data):
         raise PipelineError(SUBMISSION_UNKNOWN, stage=STAGE)
 
     job = {
+        "submission": submission,
         "parser": "datalab",
         "check_url": check_url,
         "request_id": _request_id(check_url),
@@ -289,26 +358,28 @@ def _submit(bundle, pdf, fingerprint, session, api_key, api_url, data):
     _write_job(bundle, job)
     _clear_unknown(bundle)
     bundle.set_stage(STAGE, "running", job=job["request_id"])
-    print(f"Datalab job {job['request_id'] or check_url}")
+    print(f"Datalab job {job['request_id'] or public_address(check_url)}")
     return job
 
 
-def _mark_unknown(bundle, pdf, fingerprint, detail, *, failed=True):
+def _mark_unknown(bundle, pdf, fingerprint, detail, *, failed=True, submission=None):
     bundle.work.mkdir(parents=True, exist_ok=True)
-    bundle.work_file(SUBMIT_UNKNOWN).write_text(
-        json.dumps(
-            {
-                "pdf": str(pdf),
-                "pdf_sha256": fingerprint,
-                "detail": detail,
-                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "message": SUBMISSION_UNKNOWN,
-            },
-            indent=2,
+    with replacement_for(bundle.work_file(SUBMIT_UNKNOWN)) as candidate:
+        candidate.write_text(
+            json.dumps(
+                {
+                    "pdf": str(pdf),
+                    "pdf_sha256": fingerprint,
+                    "detail": _safe(detail),
+                    "submission": submission,
+                    "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "message": SUBMISSION_UNKNOWN,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
         )
-        + "\n",
-        encoding="utf-8",
-    )
     if failed:
         bundle.set_stage(STAGE, "failed", reason="submission outcome unknown")
 
@@ -319,9 +390,8 @@ def _clear_unknown(bundle):
 
 def _write_job(bundle, job):
     bundle.work.mkdir(parents=True, exist_ok=True)
-    bundle.work_file(EXTRACTION_JOB).write_text(
-        json.dumps(job, indent=2) + "\n", encoding="utf-8"
-    )
+    with replacement_for(bundle.work_file(EXTRACTION_JOB)) as candidate:
+        candidate.write_text(json.dumps(job, indent=2) + "\n", encoding="utf-8")
 
 
 def _request_id(check_url):
@@ -332,9 +402,17 @@ def _request_id(check_url):
     return path.rsplit("/", 1)[-1] if path else None
 
 
+class _NotAccepted(Exception):
+    """Only a confirmed non-submission is safe to send again."""
+
+
+def _safe(detail):
+    return re.sub(r"https?://\S+", lambda m: public_address(m.group()), redact(detail))
+
+
 def _body(response):
     try:
-        return (response.text or "").strip()[:300]
+        return _safe(response.text or "").strip()[:300]
     except Exception:
         return "<no body>"
 
@@ -361,24 +439,17 @@ def _poll(
     session, api_key, job, api_url, *, poll_interval, wait_timeout, sleep, monotonic
 ):
     headers = {"X-API-Key": api_key}
-    deadline = monotonic() + wait_timeout
+    deadline = monotonic() + wait_timeout if wait_timeout is not None else None
     check_url = job["check_url"]
     origin = _origin(api_url)
     if _origin(check_url) != origin:
         raise PipelineError(DATALAB_POLL_ORIGIN, stage=STAGE)
     redirects = 0
-    while monotonic() < deadline:
-        try:
-            response = session.get(
-                check_url, headers=headers, timeout=90, allow_redirects=False
-            )
-        except Exception as err:
-            # Reaching the provider failed; the job is unaffected, so this
-            # waits rather than giving up or resubmitting.
-            print(f"Warning: polling Datalab failed ({err}); waiting to retry")
-            sleep(poll_interval)
-            continue
-        status_code = getattr(response, "status_code", 0)
+    while deadline is None or monotonic() < deadline:
+        response, last = _get(
+            session, check_url, headers=headers, timeout=90, allow_redirects=False
+        )
+        status_code = response.status_code
         if status_code in (301, 302, 303, 307, 308):
             location = response.headers.get("Location")
             if not location or redirects >= 30:
@@ -406,37 +477,58 @@ def _poll(
                 f"(HTTP {status_code}): {_body(response)}",
                 stage=STAGE,
             )
-        if status_code >= 500:
-            print(f"Warning: Datalab returned HTTP {status_code}; waiting to retry")
-            sleep(poll_interval)
-            continue
-        try:
-            last = response.json()
-        except Exception as err:
-            raise PipelineError(f"unreadable Datalab poll reply: {err}", stage=STAGE)
+        if last is None:
+            raise PipelineError(
+                f"Unexpected Datalab response (HTTP {status_code})", stage=STAGE
+            )
         status = last.get("status")
         if status == "complete":
             if last.get("success") is False:
                 raise PipelineError(
-                    f"Datalab conversion failed: {last.get('error') or last}",
+                    f"Datalab conversion failed: {_safe(last.get('error') or last)}",
                     stage=STAGE,
                 )
             return last
         if status in FAILED_STATUSES:
             raise PipelineError(
-                f"Datalab conversion failed: {last.get('error') or last}", stage=STAGE
+                f"Datalab conversion failed: {_safe(last.get('error') or last)}",
+                stage=STAGE,
             )
         if status not in RUNNING_STATUSES:
             raise PipelineError(
-                f"Datalab returned unknown status {status!r}", stage=STAGE
+                f"Datalab returned unknown status {_safe(status)!r}", stage=STAGE
             )
         sleep(poll_interval)
     raise PipelineError(
-        f"Datalab job {job.get('request_id') or job['check_url']} did not finish "
+        f"Datalab job {job.get('request_id') or public_address(job['check_url'])} did not finish "
         f"within {wait_timeout:g}s. The job handle is kept; run extract again to "
         f"resume polling it. Do not resubmit.",
         stage=STAGE,
     )
+
+
+def _get(session, url, **kwargs):
+    """Read-only requests can be repeated; never log signed URLs."""
+    for attempt in request_attempts(unless=(AssertionError, IndexError)):
+        with attempt:
+            try:
+                response = session.get(url, **kwargs)
+            except OSError as error:
+                raise RuntimeError(
+                    f"Datalab read failed: {type(error).__name__}"
+                ) from None
+            status = response.status_code
+            if status >= 500 or status in TRANSIENT_CLIENT_STATUSES:
+                raise RuntimeError(f"Datalab returned HTTP {status}")
+            body = None
+            if 200 <= status < 300:
+                try:
+                    body = response.json()
+                    if not isinstance(body, dict):
+                        raise ValueError
+                except ValueError:
+                    raise RuntimeError("Unreadable Datalab result") from None
+            return response, body
 
 
 def _with_result_body(session, payload):
@@ -446,13 +538,11 @@ def _with_result_body(session, payload):
     result_url = payload.get("result_url")
     if not result_url:
         raise PipelineError("Datalab completed without markdown content", stage=STAGE)
-    try:
-        response = session.get(result_url, timeout=180)
-        body = response.json()
-    except Exception as err:
-        raise PipelineError(f"could not read the Datalab result: {err}", stage=STAGE)
-    if not isinstance(body, dict):
-        raise PipelineError("Datalab result URL returned a non-object", stage=STAGE)
+    response, body = _get(session, result_url, timeout=180)
+    if not 200 <= response.status_code < 300:
+        raise PipelineError(
+            f"Cannot download Datalab result (HTTP {response.status_code})", stage=STAGE
+        )
     merged = dict(payload)
     merged.update(body)
     if not merged.get("markdown"):
