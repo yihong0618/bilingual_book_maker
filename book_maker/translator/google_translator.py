@@ -103,4 +103,4 @@ class Google(Base):
             raise ValueError(
                 f"Google's reply carries no translation: {redact(r.text)[:200]}"
             )
-        return t_text
+        return self._checked_translation(text, t_text)

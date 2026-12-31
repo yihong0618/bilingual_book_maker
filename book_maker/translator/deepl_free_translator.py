@@ -32,7 +32,7 @@ class DeepLFree(Base):
         t_text = self._request(text)
         # spider rule
         time.sleep(random.choice(self.time_random))
-        return t_text
+        return self._checked_translation(text, t_text)
 
     @patient_retry()
     def _request(self, text):

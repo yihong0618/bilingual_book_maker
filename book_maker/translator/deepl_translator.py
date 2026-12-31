@@ -133,4 +133,4 @@ class DeepL(Base):
             raise ValueError(
                 f"DeepL's reply carries no translation: {redact(response.text)[:200]}"
             )
-        return t_text
+        return self._checked_translation(text, t_text)

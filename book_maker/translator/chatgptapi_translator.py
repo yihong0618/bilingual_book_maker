@@ -1275,7 +1275,9 @@ class ChatGPTAPI(Base):
             current_context = current_context.append(
                 text, translated, self.context_paragraph_limit
             )
-        return TranslationResult(translated, current_context)
+        return TranslationResult(
+            self._checked_translation(text, translated), current_context
+        )
 
     async def close_async(self) -> None:
         clients = list(self._async_clients.values())
@@ -1582,7 +1584,7 @@ class ChatGPTAPI(Base):
         if self.context_flag:
             self.save_context(text, t_text)
 
-        return t_text
+        return self._checked_translation(text, t_text)
 
     def save_context(self, text, t_text):
         if self.session is not None:

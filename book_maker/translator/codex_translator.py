@@ -606,7 +606,11 @@ class Codex(Base):
         # `needprint` is accepted for signature compatibility only. The loaders
         # display the source and its translation themselves, so printing here
         # showed every paragraph's translation a second time.
-        return translated
+        return (
+            translated
+            if batch is not None
+            else self._checked_translation(text, translated)
+        )
 
     def translate_list(self, text_list):
         """Translate a group of paragraphs in one turn.

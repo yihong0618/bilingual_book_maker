@@ -104,4 +104,4 @@ class Caiyun(Base):
         # for issue #279
         if num and t_text.splitlines()[0].strip() != num:
             t_text = str(num) + "\n" + t_text
-        return t_text
+        return self._checked_translation(text, t_text)

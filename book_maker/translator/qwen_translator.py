@@ -237,7 +237,7 @@ class QwenTranslator(Base):
         # Only an answer joins the translation memory.
         self.save_context(text, t_text)
         print(f"[dim]Translation time: {time.time() - start_time:.2f}s[/dim]")
-        return t_text
+        return self._checked_translation(text, t_text)
 
     @patient_retry()
     def _request(self, text):

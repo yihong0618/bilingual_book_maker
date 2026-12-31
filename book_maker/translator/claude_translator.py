@@ -833,7 +833,7 @@ class Claude(Base):
         if batch is None and self.context_flag:
             self.save_context(text, t_text)
 
-        return t_text
+        return t_text if batch is not None else self._checked_translation(text, t_text)
 
     def translate_list(self, text_list):
         """Translate a group of paragraphs in one request.

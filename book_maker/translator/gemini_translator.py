@@ -512,7 +512,7 @@ class Gemini(Base):
         # Restore paragraph number if present
         if paragraph_num and t_text.splitlines()[0].strip() != paragraph_num:
             t_text = f"{paragraph_num}\n{t_text}"
-        return t_text
+        return self._checked_translation(text, t_text)
 
     # ------------------------------------------------- plan classification
 

@@ -353,6 +353,15 @@ def service_name(translator):
     return cls.__name__
 
 
+# Only unmistakable openings, not a general commentary or quality test.
+_REFUSAL_OPENING = re.compile(
+    r"^(?:(?:I['’]m |I am )?sorry[,!. ]+(?:but )?|As an AI(?: language model)?, )?"
+    r"I (?:cannot|can['’]t|won['’]t|am unable to) (?:provide|translate|assist with|comply with)\b"
+    r"|^(?:很?抱歉[，,。！ ]*)?我(?:不能|无法|無法)(?:为你|為你|为您|為您)?(?:提供|翻译|翻譯)",
+    re.IGNORECASE,
+)
+
+
 class Base(ABC):
     # Does this format implement `--use_context session` — one append-only
     # history, compacted into a handoff report at --context-compact-at? A
@@ -1315,6 +1324,23 @@ class Base(ABC):
         return [self.translate(t) for t in checked_requests(text_list)]
 
     @staticmethod
+    def _checked_translation(source, answer):
+        """Flag a suspect passage for review without rejecting or re-buying it."""
+        text = str(source).strip()
+        reply = str(answer).strip()
+        if not text or text == reply:
+            return answer
+        if len(reply) >= max(1000, 12 * len(text)):
+            reason = "unusually long reply"
+        elif len(text) <= 80 and _REFUSAL_OPENING.match(reply):
+            reason = "possible refusal"
+        else:
+            return answer
+        preview = " ".join(redact(text).split())[:36]
+        print(f"[yellow]Check {reason} for “{escape(preview)}”[/yellow]")
+        return answer
+
+    @staticmethod
     def _check_batch(texts, replies):
         """Raise `BatchMismatch` unless `replies` aligns with `texts`.
 
@@ -1345,7 +1371,8 @@ class Base(ABC):
                 f"empty translation for non-empty paragraph(s) {empty}: "
                 f"batch alignment lost"
             )
-        return None
+        for source, answer in zip(texts, replies):
+            Base._checked_translation(source, answer)
 
     async def translate_async(
         self, text: str, *, context: TranslationContext | None = None

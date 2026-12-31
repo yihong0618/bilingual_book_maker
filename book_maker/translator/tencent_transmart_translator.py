@@ -70,7 +70,9 @@ class TencentTranSmart(Base):
 
         The shared policy owns every retry, of either request.
         """
-        return self._translate_analyzed(*self.text_analysis(text))
+        return self._checked_translation(
+            text, self._translate_analyzed(*self.text_analysis(text))
+        )
 
     @patient_retry()
     def _translate_analyzed(self, source_language, text_list):
