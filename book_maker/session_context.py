@@ -766,7 +766,7 @@ def _line_entries(raw, strict):
     if not strict:
         # Outside the tags, only accept things shaped like an entry.
         head = re.split(r"→|->", line)[0].strip()
-        if len(head) > _MAX_TERM_LEN or line.endswith(_SENTENCE_END):
+        if len(head) > _MAX_TERM_LEN or line.endswith((*_SENTENCE_END, "…")):
             return None
     try:
         entries = Glossary.parse(line).entries

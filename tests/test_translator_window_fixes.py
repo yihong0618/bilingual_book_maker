@@ -118,6 +118,8 @@ def test_compact_prefix():
     assert seen[1][0] == seen[0][0]
 
 
-def test_arrow_in_sentence():
-    text = "The index maps key → byte offset."
+@pytest.mark.parametrize(
+    "text", ["The index maps key → byte offset.", "The index maps key → byte offset …"]
+)
+def test_arrow_in_sentence(text):
     assert trim_handoff_prose(text + "\nBoxer → 拳击手") == text
