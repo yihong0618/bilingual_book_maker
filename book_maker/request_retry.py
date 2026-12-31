@@ -171,6 +171,8 @@ class RequestRefused(RuntimeError):
 
 def refused_by_provider(error):
     """Prefer the wire status; use SDK class names only without one."""
+    if isinstance(getattr(error, "__cause__", None), RequestRefused):
+        return True  # SDK wrapped a rejected destination as a connection error.
     status = getattr(error, "status_code", None)
     if not isinstance(status, int):
         status = getattr(getattr(error, "response", None), "status_code", None)
@@ -185,6 +187,8 @@ ENDPOINT_REFUSED = "The endpoint refused the request: {detail}"
 
 
 def refusal_message(error):
+    if isinstance(error.__cause__, RequestRefused):
+        error = error.__cause__
     detail = " ".join(redact(error).splitlines())
     if getattr(error, "user_facing", False):
         return detail

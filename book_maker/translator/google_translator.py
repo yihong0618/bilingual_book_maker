@@ -2,6 +2,7 @@ import requests
 
 from book_maker.utils import TO_LANGUAGE_CODE
 from ..request_retry import patient_retry, raise_if_refused
+from ..redaction import redact
 from .base_translator import Base, NO_PROMPT_SECTIONS
 
 # (connect, read), in seconds. `requests` waits for ever by default, and a
@@ -99,5 +100,7 @@ class Google(Base):
             sentence.get("trans", "") for sentence in r.json().get("sentences") or []
         )
         if not t_text:
-            raise ValueError(f"Google's reply carries no translation: {r.text[:200]}")
+            raise ValueError(
+                f"Google's reply carries no translation: {redact(r.text)[:200]}"
+            )
         return t_text

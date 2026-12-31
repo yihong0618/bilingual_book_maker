@@ -314,9 +314,9 @@ class ClaudeBatchQueue:
                 raise BatchFailed(
                     f"Anthropic refused the Message Batch ({err.status_code}): {redact(err)}"
                 ) from None
-            raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from err
-        except Exception as err:
-            raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from err
+            raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from None
+        except Exception:
+            raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from None
         self.state["batches"].append(
             {
                 "id": batch.id,

@@ -7,12 +7,14 @@ import httpx
 from rich import print
 from anthropic import (
     Anthropic,
+    omit,
     APIStatusError,
     BadRequestError,
     UnprocessableEntityError,
 )
 
 from . import reasoning
+from .destination import guard_client
 from .base_translator import BUILTIN_PROMPT, HANDOFF_DECLINED, Base, BatchMismatch
 from .capabilities import REASONING_ALLOWANCE_TOKENS
 from .claude_batch import usable_reply
@@ -103,7 +105,9 @@ def _sdk_base_url(api_base):
         base = base[: -len("/v1")]
         trimmed = True
     if trimmed:
-        print(f"[dim]using anthropic base_url {base} (the SDK adds /v1)[/dim]")
+        print(
+            f"[dim]using anthropic base_url {public_address(base)} (the SDK adds /v1)[/dim]"
+        )
     return base
 
 
@@ -251,11 +255,14 @@ class Claude(Base):
         base_url = _sdk_base_url(api_base)
         self.api_url = base_url or "https://api.anthropic.com"
         # One key, not the whole comma-separated list; rotate_key advances it.
-        self.client = Anthropic(
-            base_url=base_url,
-            api_key=next(self.keys),
-            timeout=TRANSPORT_TIMEOUT_SECONDS,
-            max_retries=0,
+        self.client = guard_client(
+            Anthropic(
+                default_headers={"Authorization": omit},
+                base_url=base_url,
+                api_key=next(self.keys),
+                timeout=TRANSPORT_TIMEOUT_SECONDS,
+                max_retries=0,
+            )
         )
         self.model = "claude-haiku-4-5-20251001"  # default it for now
         self.language = language

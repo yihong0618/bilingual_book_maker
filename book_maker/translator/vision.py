@@ -199,7 +199,9 @@ def probe_image(client, model, extra_body=None, *, rng=None, on_usage=None):
         except PROBE_FATAL_ERRORS:
             raise
         except PROBE_TRANSIENT_ERRORS as e:
-            raise ProbeDeferred(str(e)) from e
+            if refused_by_provider(e):
+                raise
+            raise ProbeDeferred(redact(e)) from e
         except RUNG_REFUSAL_ERRORS as e:
             field = refused_optional_param(e, optional)
             if field is not None:

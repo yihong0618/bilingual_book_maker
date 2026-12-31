@@ -12,6 +12,7 @@ from rich import print
 # TypedDict before Python 3.12.
 from typing_extensions import TypedDict
 
+from .destination import check_destination
 from .contributions import record_model
 from .base_translator import BUILTIN_PROMPT, Base, BatchMismatch, resolve_prompt
 from ..request_retry import (
@@ -230,8 +231,19 @@ class Gemini(Base):
         # policy's, with its one line per wait.
         # The CLI passes "" for no --api_base; the SDK takes only None as
         # "use the default address".
+        origin = (
+            self.api_base
+            or environ.get("GOOGLE_GEMINI_BASE_URL")
+            or "https://generativelanguage.googleapis.com"
+        )
+
+        def check(request):
+            check_destination(origin, request.url)
+
         http_options = types.HttpOptions(
-            base_url=self.api_base or None, timeout=REQUEST_TIMEOUT_MS
+            client_args={"event_hooks": {"request": [check]}},
+            base_url=self.api_base or None,
+            timeout=REQUEST_TIMEOUT_MS,
         )
         return genai.Client(api_key=next(self.keys), http_options=http_options)
 

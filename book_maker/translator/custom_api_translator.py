@@ -1,3 +1,4 @@
+from ..redaction import redact
 from .base_translator import Base, NO_PROMPT_SECTIONS
 from ..request_retry import patient_retry, raise_if_refused
 import json
@@ -62,6 +63,6 @@ class CustomAPI(Base):
         t_text = json.loads(r.text).get("data")
         if not isinstance(t_text, str) or not t_text:
             raise ValueError(
-                f"the endpoint's reply carries no translation: {r.text[:200]}"
+                f"the endpoint's reply carries no translation: {redact(r.text)[:200]}"
             )
         return t_text

@@ -277,12 +277,14 @@ def probe_structured_output(client, model, extra_body=None):
     except PROBE_FATAL_ERRORS:
         raise
     except PROBE_TRANSIENT_ERRORS as e:
-        raise ProbeDeferred(str(e)) from e
+        if refused_by_provider(e):
+            raise
+        raise ProbeDeferred(redact(e)) from e
     except Exception as e:
         if refused_by_provider(e) and getattr(e, "status_code", None) not in (400, 422):
             raise
         if getattr(e, "status_code", None) in DEFERRED_PROBE_STATUSES:
-            raise ProbeDeferred(str(e)) from e
+            raise ProbeDeferred(redact(e)) from e
         # Ambiguous (400 for an unknown param, 500 from a local server, ...):
         # not a usable endpoint for schemas either way, so degrade loudly.
         # redact: this request carries the client's --extra_headers, and a
@@ -522,12 +524,12 @@ class CapabilityLedger:
             if not already_demoted:
                 print(
                     f"[yellow]ℹ '{model}' did not honor the JSON schema "
-                    f"({reason}); switching to the delimiter method[/yellow]"
+                    f"({redact(reason)}); switching to the delimiter method[/yellow]"
                 )
         else:
             print(
                 f"[yellow]ℹ '{model}' did not honor the JSON schema "
-                f"({reason}); falling back for this one and trying structured "
+                f"({redact(reason)}); falling back for this one and trying structured "
                 f"outputs once more[/yellow]"
             )
 

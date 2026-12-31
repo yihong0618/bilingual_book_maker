@@ -1,10 +1,12 @@
 import json
 
 import requests
+from .destination import check_redirect
 
 from book_maker.utils import TO_LANGUAGE_CODE
 
 from ..request_retry import patient_retry, raise_if_refused
+from ..redaction import redact
 from .base_translator import Base, NO_PROMPT_SECTIONS
 
 # (connect, read), in seconds. `requests` waits for ever by default, and a
@@ -88,6 +90,7 @@ class Caiyun(Base):
             self.api_url,
             data=json.dumps(payload),
             headers=self.headers,
+            hooks={"response": check_redirect},
             timeout=TIMEOUT,
         )
         raise_if_refused("Caiyun", response.status_code, response.text)
@@ -95,7 +98,7 @@ class Caiyun(Base):
         t_text = response.json().get("target")
         if not isinstance(t_text, str) or not t_text:
             raise ValueError(
-                f"Caiyun's reply carries no translation: {response.text[:200]}"
+                f"Caiyun's reply carries no translation: {redact(response.text)[:200]}"
             )
 
         # for issue #279

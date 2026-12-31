@@ -30,6 +30,7 @@ from ..request_retry import (
     request_attempts,
 )
 
+from .destination import guard_client
 from .base_translator import (
     BUILTIN_PROMPT,
     HANDOFF_DECLINED,
@@ -508,8 +509,8 @@ class ChatGPTAPI(Base):
     ) -> None:
         super().__init__(key, language)
         api_base = api_base or self.DEFAULT_API_BASE
-        self.openai_client = OpenAI(
-            api_key=next(self.keys), base_url=api_base, **REQUEST_LIMITS
+        self.openai_client = guard_client(
+            OpenAI(api_key=next(self.keys), base_url=api_base, **REQUEST_LIMITS)
         )
         self.api_base = api_base
 
@@ -1124,11 +1125,13 @@ class ChatGPTAPI(Base):
         return messages
 
     def _create_async_client(self, key):
-        return AsyncOpenAI(
-            api_key=key,
-            base_url=self.api_base,
-            default_headers=self.extra_headers or None,
-            **REQUEST_LIMITS,
+        return guard_client(
+            AsyncOpenAI(
+                api_key=key,
+                base_url=self.api_base,
+                default_headers=self.extra_headers or None,
+                **REQUEST_LIMITS,
+            )
         )
 
     def _get_async_client(self, key):
