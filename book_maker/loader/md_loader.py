@@ -470,8 +470,7 @@ class MarkdownBookLoader(BaseBookLoader):
             )
 
             out_path = self._output_path()
-            with replacement_for(out_path) as candidate:
-                self.save_file(candidate, self.bilingual_result)
+            self._publish_text(out_path)
             self.announce_saved_book(out_path)
 
         except KeyboardInterrupt:

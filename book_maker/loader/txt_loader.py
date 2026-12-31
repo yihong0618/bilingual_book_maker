@@ -121,7 +121,7 @@ class TXTBookLoader(BaseBookLoader):
                 f"{Path(self.txt_name).parent}/"
                 f"{Path(self.txt_name).stem}_bilingual.txt"
             )
-            self.save_file(out_path, self.bilingual_result)
+            self._publish_text(out_path)
             self.announce_saved_book(out_path)
 
         except KeyboardInterrupt:

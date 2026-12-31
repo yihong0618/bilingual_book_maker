@@ -326,7 +326,7 @@ class SRTBookLoader(BaseBookLoader):
                 f"{Path(self.srt_name).parent}/"
                 f"{Path(self.srt_name).stem}_bilingual.srt"
             )
-            self.save_file(out_path, self.bilingual_result)
+            self._publish_text(out_path)
             self.announce_saved_book(out_path)
 
         except (KeyboardInterrupt, Exception) as e:

@@ -37,3 +37,19 @@ def test_pdf_layouts(tmp_path):
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp_dir:
         _run_check(tmp_dir)
+
+
+def test_layout_write_failure_keeps_previous_pdf(tmp_path, monkeypatch):
+    from reportlab.pdfgen.canvas import Canvas
+
+    output = tmp_path / "book_bilingual_top-bottom.pdf"
+    output.write_bytes(b"earlier PDF")
+
+    def interrupted(canvas):
+        Path(canvas._filename).write_bytes(b"partial")
+        raise OSError("write failed")
+
+    monkeypatch.setattr(Canvas, "save", interrupted)
+    with pytest.raises(OSError, match="write failed"):
+        create_bilingual_pdf([("hello", "hola")], output, "Book")
+    assert output.read_bytes() == b"earlier PDF"

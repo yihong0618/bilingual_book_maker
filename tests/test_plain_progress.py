@@ -242,3 +242,62 @@ def test_an_interrupted_repeat_of_the_same_sample_keeps_longer_progress(
     monkeypatch.setattr(FakeTranslator, "fail_after", None)
     main([*args, "--resume"])
     assert not FakeTranslator.instances[-1].translated
+
+
+@pytest.mark.parametrize("suffix", ["txt", "srt", "pdf"])
+def test_failed_text_publication_keeps_earlier_output(
+    tmp_path, monkeypatch, capsys, suffix
+):
+    from pathlib import Path
+    from book_maker.loader.base_loader import BaseBookLoader
+
+    book = tmp_path / f"book.{suffix}"
+    write_source(book, "A source line.")
+    output = tmp_path / (
+        "book_bilingual.srt" if suffix == "srt" else "book_bilingual.txt"
+    )
+    output.write_bytes(b"earlier book")
+    save = BaseBookLoader.save_file
+
+    def broken(self, path, content):
+        monkeypatch.setattr(BaseBookLoader, "save_file", save)
+        Path(path).write_bytes(b"partial")
+        raise OSError("write failed")
+
+    monkeypatch.setattr(BaseBookLoader, "save_file", broken)
+    with pytest.raises((OSError, SystemExit)):
+        main(
+            [
+                "--book_name",
+                str(book),
+                "--api_format",
+                register_fake_format(monkeypatch),
+            ]
+        )
+    assert output.read_bytes() == b"earlier book"
+    assert "Bilingual book saved:" not in capsys.readouterr().out
+    assert (tmp_path / f".book.{suffix}.temp.bin").exists()
+
+
+def test_failed_pdf_epub_announces_only_the_written_fallback(
+    tmp_path, monkeypatch, capsys
+):
+    from pathlib import Path
+    from ebooklib import epub
+
+    book = tmp_path / "book.pdf"
+    write_source(book, "A source line.")
+    output = tmp_path / "book_bilingual.epub"
+    output.write_bytes(b"earlier book")
+
+    def broken(path, book):
+        Path(path).write_bytes(b"partial")
+        return False
+
+    monkeypatch.setattr(epub, "write_epub", broken)
+    main(["--book_name", str(book), "--api_format", register_fake_format(monkeypatch)])
+    log = capsys.readouterr().out
+    assert "created epub:" not in log and "book_bilingual.epub" not in log
+    fallback = tmp_path / "book_bilingual.txt"
+    assert fallback.is_file() and f"Bilingual book saved: {fallback}" in log
+    assert output.read_bytes() == b"earlier book"

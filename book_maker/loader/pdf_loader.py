@@ -6,7 +6,7 @@ from pathlib import Path
 from tqdm import tqdm
 
 from book_maker.session_context import after_checkpoint
-from book_maker.files import sha256_file, sha256_text
+from book_maker.files import replacement_for, sha256_file, sha256_text
 from book_maker.redaction import redact
 from book_maker.request_retry import refused_by_provider
 from book_maker.session_context import handoff_path
@@ -32,15 +32,21 @@ PDF_LAYOUTS = ("top-bottom", "side-by-side")
 
 def create_bilingual_pdf(pairs, out_path, title, layout="top-bottom"):
     try:
-        from reportlab.lib import colors
-        from reportlab.lib.pagesizes import A4
-        from reportlab.pdfbase import pdfmetrics
-        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-        from reportlab.pdfbase.ttfonts import TTFont
-        from reportlab.pdfgen import canvas
-    except Exception as e:
+        with replacement_for(out_path) as candidate:
+            _write_bilingual_pdf(pairs, candidate, title, layout)
+    except ImportError as e:
         print(f"pdf creation skipped: install reportlab first ({e})")
         return False
+    return True
+
+
+def _write_bilingual_pdf(pairs, out_path, title, layout):
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.pdfgen import canvas
 
     if layout not in PDF_LAYOUTS:
         raise ValueError(f"unsupported pdf layout: {layout}")
@@ -177,7 +183,6 @@ def create_bilingual_pdf(pairs, out_path, title, layout="top-bottom"):
         y -= 6
 
     c.save()
-    return True
 
 
 class PDFBookLoader(BaseBookLoader):
@@ -348,7 +353,9 @@ class PDFBookLoader(BaseBookLoader):
             book.add_item(epub.EpubNav())
 
             out_path = f"{Path(self.pdf_name).parent}/{Path(self.pdf_name).stem}_bilingual.epub"
-            epub.write_epub(out_path, book)
+            with replacement_for(out_path) as candidate:
+                if epub.write_epub(str(candidate), book) is False:
+                    raise OSError("EbookLib could not write the EPUB")
             return True
         except Exception as e:
             print(f"create epub failed: {e}")
@@ -484,7 +491,7 @@ class PDFBookLoader(BaseBookLoader):
             txt_out = (
                 f"{Path(self.pdf_name).parent}/{Path(self.pdf_name).stem}_bilingual.txt"
             )
-            self.save_file(txt_out, self.bilingual_result)
+            self._publish_text(txt_out)
 
             # try to create an EPUB alongside the TXT fallback; if EPUB fails we still keep the TXT file
             epub_ok = self._try_create_epub()
