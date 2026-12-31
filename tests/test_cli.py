@@ -633,8 +633,17 @@ def test_parallel_workers_with_session_context_is_refused(tmp_path):
 
 def test_parallel_workers_still_runs_with_window_context(tmp_path):
     # only the two pairings are refused; the openai window route is untouched
-    proc, _ = _run(
-        tmp_path,
+    src = tmp_path / BOOK.name
+    src.write_bytes(BOOK.read_bytes())
+    proc = _cli(
+        "--book_name",
+        str(src),
+        "--api_format",
+        "openai",
+        "--key",
+        "fixture",
+        "--translate-tags",
+        "p",
         "--use_context",
         "--parallel-workers",
         "4",
@@ -1590,11 +1599,11 @@ def test_session_context_is_refused_on_a_format_that_has_none(tmp_path):
     assert "deepl" in flat
 
 
-def test_bare_window_context_is_not_refused_anywhere(tmp_path):
-    # window mode is what those formats do have; only session is refused
+def test_bare_window_context_stops_before_google_translation(tmp_path):
     proc, _ = _run(tmp_path, "--use_context", "--test", "--test_num", "1")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "--use_context session" not in proc.stdout
+    assert proc.returncode == 1
+    assert "--use_context window" in proc.stdout and "google" in proc.stdout
+    assert not list(tmp_path.glob("*_bilingual.epub"))
 
 
 def test_session_context_is_accepted_on_the_formats_that_implement_it():
@@ -1625,8 +1634,8 @@ def test_parallel_workers_with_context_is_refused_where_it_breaks(tmp_path):
     )
     assert proc.returncode == 1
     flat = " ".join(proc.stdout.split())
-    assert "--parallel-workers" in flat
-    assert "--use_context" in flat
+    assert "deepl" in flat
+    assert "--use_context window" in flat
 
 
 def test_parallel_workers_without_context_is_left_alone(tmp_path):

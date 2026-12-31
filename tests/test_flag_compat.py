@@ -117,6 +117,51 @@ def tripped(f, rules=COMPAT_RULES):
 class TestStops:
     """Refusals: exit 1 before a book is parsed or a request is made."""
 
+    @pytest.mark.parametrize("mode", [[], ["window"]])
+    @pytest.mark.parametrize(
+        "kind,fmt",
+        [
+            ("txt", "openai"),
+            ("srt", "anthropic"),
+            *(
+                ("epub", fmt)
+                for fmt in (
+                    "google",
+                    "caiyun",
+                    "deepl",
+                    "deeplfree",
+                    "tencent",
+                    "customapi",
+                    "codex",
+                )
+            ),
+        ],
+    )
+    def test_window_requires_a_channel(self, kind, fmt, mode, capsys):
+        extra = ["--api_base", "https://custom.example"] if fmt == "customapi" else []
+        f = facts(["--use_context", *mode, *extra], api_format=fmt, book_type=kind)
+        with pytest.raises(SystemExit) as stop:
+            check_compatibility(f)
+        assert stop.value.code == 1
+        message = " ".join(capsys.readouterr().out.split())
+        assert "--use_context window" in message and "Drop --use_context" in message
+        assert (kind if kind in ("txt", "srt") else fmt) in message
+
+    @pytest.mark.parametrize(
+        "fmt", ["openai", "anthropic", "gemini", "qwen", "groq", "litellm", "xai"]
+    )
+    def test_grouped_windows_are_allowed(self, fmt):
+        models = ["qwen-mt-turbo"] if fmt == "qwen" else ["a-model"]
+        f = facts(
+            ["--use_context", "--accumulated_num", "200"],
+            api_format=fmt,
+            model_names=models,
+        )
+        check_compatibility(f)
+
+    def test_automatic_history_does_not_request_a_window(self):
+        check_compatibility(facts([], api_format="codex"))
+
     # `--batch-api` (261026): Anthropic Message Batches under the Markdown
     # loader; refused where a request depends on another reply, where the
     # loader does not walk the book twice, and on a format without it.
@@ -720,12 +765,6 @@ WARN_FIXTURES = [
         "replaces the subtitle loader's own",
     ),
     (
-        "C5",
-        ["--use_context"],
-        {"book_type": "txt"},
-        "--use_context is not forwarded",
-    ),
-    (
         "C6",
         ["--parallel-workers", "2"],
         {"book_type": "txt"},
@@ -1034,7 +1073,7 @@ class TestNoiseGuard:
             ],
             book_type="pdf",
         )
-        assert "C5" not in tripped(f)
+        assert "window" not in tripped(f)
         assert "C21" not in tripped(f)
 
     def test_the_usual_test_run_trips_nothing(self, capsys):

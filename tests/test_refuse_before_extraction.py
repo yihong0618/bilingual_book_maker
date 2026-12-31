@@ -32,7 +32,7 @@ from pipeline_helpers import FakeTranslator, register_fake_format, write_pdf
         ),
         (
             "--api_format google --use_context --parallel-workers 2",
-            "keeps no per-chapter context",
+            "--use_context window",
         ),
         ("--ocr-replace-layer", "so it needs --pdf-ocr"),
         ("--pages 2,1", "List pages from first to last."),

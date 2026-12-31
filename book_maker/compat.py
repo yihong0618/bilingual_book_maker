@@ -316,8 +316,8 @@ WORKERS_WINDOW = (
     "--parallel-workers, or drop --use_context for this run."
 )
 SESSION_UNSUPPORTED = (
-    "--use_context session is not implemented for the {fmt} format; it would "
-    "be accepted and ignored. Use bare --use_context for a re-sent window of paragraph pairs."
+    "--use_context session is not implemented for the {fmt} format. "
+    "Drop --use_context or choose a session-capable format."
 )
 PLAIN_BOOK_BATCH = (
     "--batch / --batch-use do not translate a {kind} book through the OpenAI Batch API. "
@@ -370,6 +370,31 @@ def _fixed_route_error(f):
     return None
 
 
+def _window_error(f):
+    if f.options.context_mode != "window":
+        return None
+    if f.book_type not in CONTEXT_AWARE_BOOK_TYPES:
+        reason = f"the {f.book_type} loader does not forward paragraph history"
+    elif f.api_format == "codex":
+        reason = "codex uses its own thread instead of a paragraph window"
+    elif f.api_format in (
+        "google",
+        "caiyun",
+        "deepl",
+        "deeplfree",
+        "tencent",
+        "customapi",
+    ):
+        reason = f"the {f.api_format} format cannot send paragraph history"
+    elif f.options.parallel_workers > 1 and not getattr(
+        f.translate_model, "SUPPORTS_PARALLEL_CONTEXT", False
+    ):
+        return WORKERS_WINDOW.format(fmt=f.api_format)
+    else:
+        return None
+    return f"--use_context window is unavailable: {reason}. Drop --use_context."
+
+
 # Auto can inherit a plan even on a fixed engine. Check it again when
 # the loader has settled the saved mode, before a probe or request.
 TAG_RESUME = CompatRule(
@@ -402,14 +427,7 @@ COMPAT_RULES = (
         lambda f: f.options.parallel_workers > 1 and f.api_format == "codex",
         lambda f: WORKERS_CODEX,
     ),
-    CompatRule(
-        "workers-window",
-        "stop",
-        lambda f: f.options.parallel_workers > 1
-        and f.options.context_mode == "window"
-        and not getattr(f.translate_model, "SUPPORTS_PARALLEL_CONTEXT", False),
-        lambda f: WORKERS_WINDOW.format(fmt=f.api_format),
-    ),
+    CompatRule("window", "stop", lambda f: bool(_window_error(f)), _window_error),
     CompatRule(
         "session-format",
         "stop",
@@ -779,16 +797,6 @@ COMPAT_RULES = (
             "which is what tells the model to leave each block's number and "
             "timeline alone. Say that in your template too, or the output "
             "will not parse as srt."
-        ),
-    ),
-    CompatRule(
-        "C5",
-        "warn",
-        lambda f: f.options.context_mode == "window"
-        and f.book_type not in CONTEXT_AWARE_BOOK_TYPES,
-        lambda f: (
-            f"--use_context is not forwarded by the {f.book_type} loader; no "
-            f"earlier paragraph reaches the model, and it will be ignored."
         ),
     ),
     CompatRule(
