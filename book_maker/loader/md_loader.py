@@ -22,7 +22,11 @@ from book_maker.request_retry import (
 )
 from book_maker.redaction import redact
 from book_maker.session_context import handoff_path
-from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE, state_path_beside
+from book_maker.translator.claude_batch import (
+    PARALLEL_SET_ASIDE,
+    guard_live_requests as check_batch_receipt,
+    state_path_beside,
+)
 from book_maker.translator.contributions import capture_models
 from book_maker.utils import prompt_config_to_kwargs
 
@@ -65,25 +69,7 @@ class MarkdownCheckpointRefused(SystemExit):
 
 
 def guard_live_requests(path):
-    """A collected receipt is not proof that its answers reached the book."""
-    if not path.exists():
-        return
-    try:
-        state = json.loads(path.read_bytes())
-        if (
-            isinstance(state, dict)
-            and state.get("batches") == []
-            and state.get("results") == {}
-            and not state.get("submitting")
-        ):
-            return
-    except (OSError, ValueError):
-        pass
-    raise MarkdownCheckpointRefused(
-        f"{path} may contain paid Message Batches. Rerun with --batch-api and "
-        "the original settings to collect them. If submission is uncertain, "
-        "check the batch id with the provider first."
-    )
+    check_batch_receipt(path, MarkdownCheckpointRefused)
 
 
 class MarkdownBookLoader(BaseBookLoader):

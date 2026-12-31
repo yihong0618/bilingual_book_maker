@@ -84,6 +84,28 @@ def state_path_beside(resume_state):
     return state.with_name(f"{state.stem}.claude-batch.json")
 
 
+def guard_live_requests(path, refusal=SystemExit):
+    """A collected receipt is not proof that its answers reached the book."""
+    if not path.exists():
+        return
+    try:
+        state = json.loads(path.read_bytes())
+        if (
+            isinstance(state, dict)
+            and state.get("batches") == []
+            and state.get("results") == {}
+            and not state.get("submitting")
+        ):
+            return
+    except (OSError, ValueError):
+        pass
+    raise refusal(
+        f"{path} may contain paid Message Batches. Rerun with --batch-api and "
+        "the original settings to collect them. If submission is uncertain, "
+        "check the batch id with the provider first."
+    )
+
+
 class BatchPending(BaseException):
     """Control flow, not a failure: the request was recorded for the batch.
 

@@ -36,7 +36,11 @@ from book_maker.request_retry import (
     refused_by_provider,
     run_parallel,
 )
-from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
+from book_maker.translator.claude_batch import (
+    PARALLEL_SET_ASIDE,
+    guard_live_requests,
+    state_path_beside,
+)
 from book_maker.session_context import handoff_path
 from book_maker.utils import (
     language_code,
@@ -3281,6 +3285,8 @@ class EPUBBookLoader(BaseBookLoader):
                 # need only the partition: neither job IDs nor saved slots
                 # depend on the split into wire requests.
                 if request_cap is None and global_index > len(self.p_to_save):
+                    if self.p_to_save:
+                        self.check_live_requests()
                     request_cap = self._plan_request_cap()
                     request_budget = self._plan_request_budget()
                     self._narrate_plan_budget(request_budget)
@@ -3487,6 +3493,10 @@ class EPUBBookLoader(BaseBookLoader):
                     if time.time() - start_time > 300:  # 5 minutes
                         raise Exception("Batch translation timed out after 5 minutes")
 
+    def check_live_requests(self):
+        if getattr(self.translate_model, "batch_queue", None) is None:
+            guard_live_requests(state_path_beside(self.bin_path))
+
     def make_bilingual_book(self):
         queue = getattr(self.translate_model, "batch_queue", None)
         if queue is not None:
@@ -3577,6 +3587,8 @@ class EPUBBookLoader(BaseBookLoader):
         # or by another model) is not this run's to continue.
         self.select_checkpoint_mode(self.plan_auto)
         self._check_resume_run_fingerprint()
+        if not self.p_to_save:
+            self.check_live_requests()
         self.helper = EPUBBookLoaderHelper(
             self.translate_model,
             self.accumulated_num,
@@ -3671,6 +3683,8 @@ class EPUBBookLoader(BaseBookLoader):
                         raise EpubProgressError(
                             f"Sentence count changed in {self.bin_path}; restore the source or omit --resume to restart."
                         )
+        if not self._plan_mode and 0 < len(self.p_to_save) < len(self._planned_job_ids):
+            self.check_live_requests()
         # Check the settings, plan and source jobs before seeding a session.
         self._restore_session_handoff()
         # The plan is the single source of truth for progress and execution.

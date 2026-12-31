@@ -402,3 +402,18 @@ def test_legacy_environment_gateway_recovers_paid_batch(tmp_path, monkeypatch):
         with pytest.raises(SystemExit):
             main(args)
         assert len(fake.created) == fake.retrieved == 1 and not fake.live
+
+
+def test_live_epub_does_not_rebuy_an_accepted_batch(tmp_path):
+    book = write_epub(tmp_path / "book.epub")
+    fake = FakeAnthropic()
+    loader = make_loader(book, fake)
+    queue = loader.translate_model.batch_queue
+    with patch.object(queue, "_wait", side_effect=KeyboardInterrupt):
+        with pytest.raises((KeyboardInterrupt, SystemExit)):
+            loader.make_bilingual_book()
+    assert len(fake.created) == 1
+    receipt = queue.state_path.read_bytes()
+    with pytest.raises(SystemExit, match="--batch-api"):
+        make_loader(book, fake, batch=False).make_bilingual_book()
+    assert not fake.live and queue.state_path.read_bytes() == receipt

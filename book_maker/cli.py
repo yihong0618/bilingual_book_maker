@@ -2128,6 +2128,9 @@ def _run_command(argv, markdown_loader_class):
         plan_auto = False
         enter_plan = True
     if plan_auto:
+        # An automatic plan may probe the provider before the loader runs.
+        if book_type == "epub" and hasattr(e, "check_live_requests"):
+            e.check_live_requests()
         # the verdict is cached, so the first translation does not pay again
         try:
             mode, reason = resolve_plan_mode(
