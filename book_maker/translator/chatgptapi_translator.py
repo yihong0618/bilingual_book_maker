@@ -6,7 +6,8 @@ from os import environ
 from itertools import cycle
 from types import SimpleNamespace
 import json
-from functools import lru_cache
+from functools import lru_cache, partial
+from copy import copy
 from pathlib import Path
 from threading import Lock
 
@@ -530,6 +531,7 @@ class ChatGPTAPI(Base):
         **kwargs,
     ) -> None:
         super().__init__(key, language)
+        self._multiple_keys = "," in key
         api_base = api_base or self.DEFAULT_API_BASE
         self.openai_client = guard_client(
             OpenAI(api_key=next(self.keys), base_url=api_base, **REQUEST_LIMITS)
@@ -599,7 +601,7 @@ class ChatGPTAPI(Base):
             None  # Will be set by rotate_model() after model_list is initialized
         )
 
-    def _ensure_models_routable(self):
+    def _ensure_models_routable(self, deadline=None):
         """Confirm the endpoint serves the models this run was given. Once.
 
         Not part of `set_model_list`: a run that only writes a plan must not
@@ -630,7 +632,8 @@ class ChatGPTAPI(Base):
                 verify_model_routes(
                     self.openai_client,
                     pending,
-                    probe=self._route_probe,
+                    probe=partial(self._route_probe, deadline=deadline),
+                    deadline=deadline,
                     extra_body=self.request_extra_body(),
                 )
             except Exception as error:
@@ -638,7 +641,7 @@ class ChatGPTAPI(Base):
                     state["failure"] = error
                 raise
 
-    def _probe_verdict(self, model=None):
+    def _probe_verdict(self, model=None, deadline=None):
         """The endpoint's graded schema support, probed once per model.
 
         One of "strict", "shape", "json" or False. Every paid path asks for
@@ -646,18 +649,24 @@ class ChatGPTAPI(Base):
         runs — before the model name is read, since the check may drop the
         one in hand.
         """
-        self._ensure_models_routable()
+        self._ensure_models_routable(deadline)
         model = model or self.model
-        probe = self._probe if self.SUPPORTS_STRUCTURED_OUTPUTS else None
+        probe = (
+            partial(self._probe, deadline=deadline)
+            if self.SUPPORTS_STRUCTURED_OUTPUTS
+            else None
+        )
         return self.capabilities.ensure_verdict(model, probe)
 
-    def _probe(self, model):
+    def _probe(self, model, deadline=None):
         # Not wrapped in `_negotiating`: this probe answers a rejection with a
         # verdict string rather than an exception, and the route probe above
         # has already settled the spelling by the time it runs.
         check_running()
         return probe_structured_output(
-            self.openai_client, model, extra_body=self.request_extra_body(model)
+            self._bounded_client(self.openai_client, deadline),
+            model,
+            extra_body=self.request_extra_body(model),
         )
 
     def _ensure_structured_support(self, model=None):
@@ -731,10 +740,10 @@ class ChatGPTAPI(Base):
         # attempt, which is how a renegotiated spelling reaches the retry.
         owned = "extra_body" in kwargs
 
-        def attempt():
+        def attempt(body):
             call = dict(kwargs)
             if not owned:
-                call["extra_body"] = self.request_extra_body(model)
+                call["extra_body"] = body
             return self.openai_client.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": content}],
@@ -742,9 +751,22 @@ class ChatGPTAPI(Base):
             )
 
         try:
-            completion = self._negotiating(attempt, model=model)
+            completion = request_attempts()(self._negotiating, attempt, model=model)
         except RUNG_REFUSAL_ERRORS as e:
             self.warn_if_extras_refused(e)
+            detail = str(e).lower()
+            shape = "response_format" in kwargs and any(
+                word in detail
+                for word in (
+                    "schema",
+                    "response_format",
+                    "json",
+                    "unsupported parameter",
+                    "unknown parameter",
+                )
+            )
+            if not shape and "context length" not in detail:
+                raise
             raise RungRejected(e) from e
         self._note_usage(completion, model)
         return completion.choices[0].message.content
@@ -786,15 +808,25 @@ class ChatGPTAPI(Base):
         probe = self._probe_vision if self.SUPPORTS_STRUCTURED_OUTPUTS else None
         return self.capabilities.ensure_vision(model, probe)
 
+    @staticmethod
+    def _bounded_client(client, deadline):
+        if deadline is None:
+            return client
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise QuestionTimedOut("No time left for the image question.")
+        return client.with_options(max_retries=0, timeout=remaining)
+
+    @patient_retry()
     def _probe_vision(self, model):
         # Graded on the request the run will make, --no-thinking control
         # included (probe_image lets a 400 about any other field propagate,
         # so a refused spelling reaches `_negotiating`, not the verdict).
         return self._negotiating(
-            lambda: probe_image(
+            lambda body: probe_image(
                 self.openai_client,
                 model,
-                extra_body=self.request_extra_body(model),
+                extra_body=body,
                 on_usage=lambda completion: self._note_usage(completion, model),
             ),
             model=model,
@@ -819,7 +851,7 @@ class ChatGPTAPI(Base):
         transport error is raised once it has passed. None waits as the
         translate path does.
         """
-        entry = ENTRY_RUNG.get(self._probe_verdict(model), "prompt")
+        entry = ENTRY_RUNG.get(self._probe_verdict(model, deadline), "prompt")
         target = model or self.model
         parts = [text_part(prompt), image_part(image_png)]
 
@@ -857,7 +889,7 @@ class ChatGPTAPI(Base):
         `VisionRequestFailed`; one about the schema, or anything else, is a
         rung refusal exactly as `_completion_text` makes it. `deadline` is
         the role pass's, and bounds the request in flight too: each attempt
-        is sent with the seconds left as its timeout (at least one) and
+        is sent with the seconds left as its timeout and
         without the SDK's own retries, so a stalled call ends at the
         deadline as a timeout rather than running on past it. The two
         retries this loop makes itself (a refused optional field dropped, a
@@ -877,7 +909,9 @@ class ChatGPTAPI(Base):
         def send(optional, call):
             bounded = {}
             if deadline is not None:
-                bounded["timeout"] = max(1.0, deadline - time.monotonic())
+                bounded["timeout"] = deadline - time.monotonic()
+                if bounded["timeout"] <= 0:
+                    raise QuestionTimedOut("No time left for the image question.")
             return client.chat.completions.create(
                 model=model, messages=messages, **optional, **call, **bounded
             )
@@ -898,18 +932,23 @@ class ChatGPTAPI(Base):
             }
             call = dict(kwargs)
             if not owned:
-                call["extra_body"] = self.request_extra_body(model)
-                if call["extra_body"] and self._no_thinking_control(model):
+                control = self._no_thinking_control(model)
+                call["extra_body"] = self._extra_body_with(control)
+                if control:
                     # The flag asked for no reasoning; the convenience
                     # effort setting would be a second instruction about it.
                     optional.pop("reasoning_effort", None)
             try:
-                completion = request_attempts(deadline=deadline)(send, optional, call)
+                completion = request_attempts(
+                    deadline=deadline, unless=(QuestionTimedOut,)
+                )(send, optional, call)
             except RUNG_REFUSAL_ERRORS as e:
                 if (
                     not owned
-                    and self._no_thinking_control(model)
-                    and reasoning.CONTROLS.rejected(self.api_base, model, e)
+                    and control
+                    and reasoning.CONTROLS.rejected(
+                        self.api_base, model, e, sent=control
+                    )
                 ):
                     out_of_time(e, "the reasoning field")
                     continue
@@ -938,6 +977,7 @@ class ChatGPTAPI(Base):
         """See `Base.classify_session`. One conversation, held in messages."""
         return ClassifierSession(self, model)
 
+    @patient_retry()
     def _classify_turn(self, messages, model):
         """One turn of a classifier session: the whole history, one reply.
 
@@ -949,7 +989,6 @@ class ChatGPTAPI(Base):
             lambda sampling: self.openai_client.chat.completions.create(
                 model=model,
                 messages=messages,
-                extra_body=self.request_extra_body(),
                 **sampling,
             ),
             model=model,
@@ -974,32 +1013,26 @@ class ChatGPTAPI(Base):
 
     def request_extra_body(self, model=None):
         """See `Base.request_extra_body`. `--extra_body` wins the merge."""
-        return {**self._no_thinking_control(model), **self.extra_body} or None
+        return self._extra_body_with(self._no_thinking_control(model))
+
+    def _extra_body_with(self, control):
+        return {**control, **self.extra_body} or None
 
     def _negotiating(self, call, model=None):
-        """Run `call`, moving on when the endpoint rejects the field just sent.
-
-        The one loop the flag needs. Every request this route makes carries
-        the control, so any of them can be the one that finds out the
-        spelling is wrong; `call` re-reads `request_extra_body()` each time
-        round, so it sends the new spelling without knowing there was an old
-        one. Anything that is not this endpoint rejecting this field — an
-        unrelated 400, a refused schema, a rate limit — leaves the loop
-        untouched and propagates, which is the whole safety property.
-        """
-        check_running()
-        if not self._no_thinking_control(model):
-            return call()
-        endpoint, model = self.api_base, model or self.model
+        """Match a rejection to this attempt, not a sibling's newer spelling."""
+        model = model or self.model
         while True:
+            check_running()
+            control = self._no_thinking_control(model)
             try:
-                check_running()
-                return call()
-            except (BadRequestError, UnprocessableEntityError) as e:
-                if not reasoning.CONTROLS.rejected(endpoint, model, e):
+                return call(self._extra_body_with(control))
+            except RUNG_REFUSAL_ERRORS as e:
+                if not control or not reasoning.CONTROLS.rejected(
+                    self.api_base, model, e, sent=control
+                ):
                     raise
 
-    def _route_probe(self, client, model, extra_body=None):
+    def _route_probe(self, client, model, extra_body=None, deadline=None):
         """The route probe, with the `--no-thinking` spelling settled on it.
 
         This is the first request a paid run makes, so it is where the
@@ -1009,8 +1042,8 @@ class ChatGPTAPI(Base):
         `extra_body` is ignored in favour of a fresh one per attempt.
         """
         return self._negotiating(
-            lambda: probe_model_route(
-                client, model, extra_body=self.request_extra_body(model)
+            lambda body: probe_model_route(
+                self._bounded_client(client, deadline), model, extra_body=body
             ),
             model=model,
         )
@@ -1035,7 +1068,11 @@ class ChatGPTAPI(Base):
 
     def rotate_key(self):
         with self._api_lock:
-            self.openai_client.api_key = next(self.keys)
+            key = next(self.keys)
+            if getattr(self, "_multiple_keys", False):
+                self.openai_client = self.openai_client.with_options(api_key=key)
+            else:
+                self.openai_client.api_key = key
 
     def rotate_model(self):
         with self._api_lock:
@@ -1205,7 +1242,7 @@ class ChatGPTAPI(Base):
             return await client.chat.completions.create(
                 model=model,
                 messages=messages,
-                extra_body=self.request_extra_body(model),
+                extra_body=self._extra_body_with(control),
                 **sampling,
             )
 
@@ -1222,13 +1259,14 @@ class ChatGPTAPI(Base):
         # cannot borrow it, and a worker that never learned the spelling
         # would refuse every chapter it was given.
         while True:
+            control = self._no_thinking_control(model)
             try:
                 completion = await attempt()
                 break
             except (BadRequestError, UnprocessableEntityError) as e:
-                if not self._no_thinking_control(model):
-                    raise
-                if not reasoning.CONTROLS.rejected(self.api_base, model, e):
+                if not control or not reasoning.CONTROLS.rejected(
+                    self.api_base, model, e, sent=control
+                ):
                     raise
 
         self._note_usage(completion, model)
@@ -1264,19 +1302,18 @@ class ChatGPTAPI(Base):
         calls, the batch rungs and the compact turn.
         """
         model = model or self.model
-        return self._negotiating(
-            lambda: self._temperature_tolerant(call, model), model=model
-        )
 
-    def _temperature_tolerant(self, call, model):
-        try:
-            return call(self._sampling_kwargs(model))
-        except BadRequestError as e:
-            if classify_bad_request(e) != "temperature":
-                raise
-            self._note_temperature_rejected(model)
-            check_running()
-            return call({})
+        def send(body):
+            try:
+                return call(dict(self._sampling_kwargs(model), extra_body=body))
+            except BadRequestError as e:
+                if classify_bad_request(e) != "temperature":
+                    raise
+                self._note_temperature_rejected(model)
+                check_running()
+                return call({"extra_body": body})
+
+        return self._negotiating(send, model=model)
 
     def create_chat_completion(self, text):
         """Plain (delimiter-mode) completion. Overridden by some subclasses."""
@@ -1289,7 +1326,6 @@ class ChatGPTAPI(Base):
             lambda sampling: self.openai_client.chat.completions.create(
                 model=wire_model(self.model),
                 messages=messages,
-                extra_body=self.request_extra_body(),
                 **sampling,
             )
         )
@@ -1314,7 +1350,6 @@ class ChatGPTAPI(Base):
                     response_format=single_translation_model(
                         self.language, field_language=self.language_field_tag
                     ),
-                    extra_body=self.request_extra_body(),
                     **sampling,
                 )
             )
@@ -1411,7 +1446,6 @@ class ChatGPTAPI(Base):
             return self.openai_client.chat.completions.create(
                 model=self.model,
                 messages=messages,
-                extra_body=self.request_extra_body(),
                 **cap,
                 **sampling,
             )
@@ -1505,6 +1539,10 @@ class ChatGPTAPI(Base):
         self.session.reset(seed=report.seed_text(seed_cap(budget)))
 
     def _single_reply(self, text, *, batch=None):
+        if not self.context_flag:
+            if self._route_state is None and self._model_names:
+                self._ensure_models_routable()
+            self = copy(self)  # rotation belongs to this request, not the shared client
         before_translation_request()
         # Once an answered schema request has sent this unit down to plain
         # text, a transient failure on that rung must not buy the schema again.
@@ -1687,6 +1725,8 @@ class ChatGPTAPI(Base):
 
     def _do_structured_batch_translate(self, text_list):
         """Batch translate using structured outputs"""
+        if not self.context_flag:
+            self = copy(self)
         plist_len = len(text_list)
 
         if plist_len == 0:
@@ -1823,7 +1863,6 @@ class ChatGPTAPI(Base):
                         self.source_language,
                         self.language_field_tag,
                     ),
-                    extra_body=self.request_extra_body(),
                     **sampling,
                 )
             )
@@ -1880,7 +1919,6 @@ class ChatGPTAPI(Base):
                     model=wire_model(self.model),
                     messages=messages,
                     response_format={"type": "json_object"},
-                    extra_body=self.request_extra_body(),
                     **sampling,
                 )
             )

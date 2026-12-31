@@ -179,8 +179,7 @@ def probe_image(client, model, extra_body=None, *, rng=None, on_usage=None):
     such model propagates; an outage raises `ProbeDeferred` so nothing is
     cached; a 400/422 naming the image or its content part is an answer
     ('unsupported'). A 400/422 about anything else is not an answer about
-    images and propagates. Other failures (a 500 from a local server that
-    chokes on the part) grade as unusable, as the schema probe grades them.
+    images and propagates. An outage is not a verdict about image support.
 
     `on_usage(completion)` meters the request; `rng` is for tests.
     """
@@ -215,8 +214,7 @@ def probe_image(client, model, extra_body=None, *, rng=None, on_usage=None):
         except Exception as e:
             if refused_by_provider(e):
                 raise
-            _say_unsupported(model, f"request rejected: {redact(e)}")
-            return "unsupported"
+            raise ProbeDeferred(redact(e)) from e
 
     if on_usage is not None:
         on_usage(completion)

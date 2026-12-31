@@ -560,6 +560,8 @@ class TestGeminiWiring:
 
         gemini = self._gemini(Mock(side_effect=_Err(400)))
         with pytest.raises(RungRejected):
+            gemini._response_schema_rung("q", {"schema": {}}, "model")
+        with pytest.raises(genai_errors.ClientError):
             gemini._chat_completion("q")
 
         gemini = self._gemini(Mock(side_effect=_Err(403)))

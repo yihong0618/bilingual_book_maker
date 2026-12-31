@@ -523,19 +523,18 @@ class Gemini(Base):
         question and answer would become context for the paragraphs that
         follow it.
         """
+        config = types.GenerateContentConfig(
+            safety_settings=safety_settings, **config_kwargs
+        )
         try:
-            response = self.client.models.generate_content(
+            response = request_attempts()(
+                self.client.models.generate_content,
                 model=model or getattr(self, "model", None),
                 contents=prompt,
-                config=types.GenerateContentConfig(
-                    safety_settings=safety_settings, **config_kwargs
-                ),
+                config=config,
             )
         except errors.ClientError as e:
-            # 400/422 is "I will not take this request shape"; 401/403/404 are
-            # permanent answers about the endpoint, which a lower rung cannot
-            # fix, so those propagate.
-            if getattr(e, "code", None) in (400, 422):
+            if e.code in (400, 422) and "response_schema" in config_kwargs:
                 raise RungRejected(e) from e
             raise
         self._note_usage(response, model=model or getattr(self, "model", None))

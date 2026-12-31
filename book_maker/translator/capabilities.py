@@ -372,12 +372,12 @@ def probe_model_route(client, model, extra_body=None):
     return None
 
 
-def verify_model_routes(client, model_list, extra_body=None, probe=None):
+def verify_model_routes(client, model_list, extra_body=None, probe=None, deadline=None):
     """Wait for each requested route in order, stopping at its first refusal."""
     probe = probe or probe_model_route
     models = list(model_list)
     for model in models:
-        request_attempts()(probe, client, model, extra_body=extra_body)
+        request_attempts(deadline=deadline)(probe, client, model, extra_body=extra_body)
     return {
         "success": True,
         "available_models": models,
