@@ -34,6 +34,8 @@ from ..codex_client import (
 from ..glossary import Glossary
 from ..session_context import (
     WindowText,
+    before_translation_request,
+    schedule_handoff,
     compact_budget_for,
     estimate_tokens,
     handoff_prompt,
@@ -250,6 +252,7 @@ class Codex(Base):
         self._question_threads = {}
         self._window = 1
         self._window_tokens = 0
+        self._next_seed = ""
         # This window's texts, our only copy of a thread that lives in the
         # sidecar. Read once per compaction, to ground what it reports.
         self._window_sources = []
@@ -295,7 +298,7 @@ class Codex(Base):
         # One line, printed under --quiet too: during a paid run the share
         # of the window left matters (lead 260925, skill field test). The
         # per-unit line in `_report_quota` stays quiet.
-        if limits.used_percent >= QUOTA_WARN_PERCENT:
+        if limits.depleted or limits.used_percent >= QUOTA_WARN_PERCENT:
             print(
                 f"[bold yellow]Warning:[/bold yellow] only "
                 f"{limits.remaining_percent:g}% of your Codex window remains"
@@ -451,11 +454,11 @@ class Codex(Base):
             parts.append(seed)
         return "\n\n".join(parts)
 
-    def _ensure_thread(self, seed=""):
+    def _ensure_thread(self):
         if self._thread_id is None:
             self._thread_id = self._ensure_server().start_thread(
                 model=self.model,
-                base_instructions=self._instructions(seed),
+                base_instructions=self._instructions(self._next_seed),
             )
         return self._thread_id
 
@@ -526,7 +529,7 @@ class Codex(Base):
         self._window_sources = []
         self._window_translations = []
         self._thread_id = None
-        self._ensure_thread(seed=report.seed_text(seed_cap(self._budget())))
+        self._next_seed = report.seed_text(seed_cap(self._budget()))
 
     def _start_empty_thread(self):
         """Roll over with no handoff report, because the user asked for none.
@@ -537,10 +540,10 @@ class Codex(Base):
         """
         self._window += 1
         self._window_tokens = 0
+        self._next_seed = ""
         self._window_sources = []
         self._window_translations = []
         self._thread_id = None
-        self._ensure_thread(seed="")
         if self.quiet:
             return
         print(
@@ -573,6 +576,7 @@ class Codex(Base):
         # updates to races, and let a compact swap the thread mid-turn.
         # `--parallel-workers` therefore buys nothing here, and the CLI says so.
         with self._turn_lock:
+            before_translation_request()
             thread_id = self._ensure_thread()
 
             # Pinned terms belong to this unit, so they ride with it rather
@@ -593,10 +597,11 @@ class Codex(Base):
             self._window_sources.append(text)
             self._window_translations.append(translated)
             if self._window_tokens >= self._budget():
-                if self.no_context_compact:
-                    self._start_empty_thread()
-                else:
-                    self._compact_window()
+                schedule_handoff(
+                    self._start_empty_thread
+                    if self.no_context_compact
+                    else self._compact_window
+                )
 
         # `needprint` is accepted for signature compatibility only. The loaders
         # display the source and its translation themselves, so printing here
