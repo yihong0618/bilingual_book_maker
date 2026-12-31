@@ -970,3 +970,24 @@ def test_unaligned_gemini_book_group_goes_to_singles(
     assert book.index("First answer.") < book.index("Second answer.")
     assert len(wire.sent) == 3
     assert not any(waits)
+
+
+def test_custom_retry_does_not_print_url_secrets(monkeypatch, waits, caplog):
+    endpoint = "https://reader:private@test.example/translate?token=signed"
+    sent = []
+
+    def post(url, **kwargs):
+        sent.append(url)
+        if len(sent) == 1:
+            raise requests.ConnectionError("Connection failed at " + url)
+        if len(sent) == 2:
+            response = http_response(503, {})
+            response.url = url
+            return response
+        return http_response(200, {"data": "译文"})
+
+    monkeypatch.setattr(requests, "post", post)
+    assert CustomAPI("", "Chinese", api_base=endpoint).translate("Original") == "译文"
+    assert sent == [endpoint] * 3
+    assert len(retry_lines(caplog)) == 2
+    assert "signed" not in caplog.text and "private" not in caplog.text
