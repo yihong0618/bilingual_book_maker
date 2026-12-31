@@ -114,7 +114,9 @@ key 按以下顺序查找：
 
 1. `--key`（`--api_key` 是同一个参数）。用逗号分隔的多个 key 会轮流使用，以绕过单个 key 的限流。
 2. `BBM_API_KEY`。
-3. 该格式自己的变量：`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`BBM_GOOGLE_GEMINI_KEY`、`BBM_QWEN_API_KEY`、`BBM_GROQ_API_KEY`、`BBM_XAI_API_KEY`。
+3. 请求发往哪家厂商自己的地址，就读哪家的变量：`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`BBM_GOOGLE_GEMINI_KEY`、`BBM_QWEN_API_KEY`、`BBM_GROQ_API_KEY`、`BBM_XAI_API_KEY`。它绝不会发往别的地址：网关或 Azure 要用前两种方式之一。
+
+使用 `--provider` 时，条目的 `env_key` 排在 `BBM_API_KEY` 之前。找不到 key 时，运行会停下，并说出它会读取什么：`No API key for the openai endpoint. At https://…, pass --key or set BBM_API_KEY, …`。
 
 localhost 上的端点不需要 key。写在命令行里的 key 会出现在进程列表中，本机其他用户都能看到；尽量用环境变量。本工具自己不读 `.env` 文件，请先加载：
 
@@ -126,7 +128,7 @@ set -a; source .env; set +a
 
 ## 提供方文件与额外模型
 
-`--provider NAME` 从 JSON 文件而不是参数中读取路线：运行目录下的 `bbm_providers.json`，或 `~/.bbm/providers.json`。两处都没有的名字会退回到随仓库提供的 `bbm_providers.example.json`，运行时会说明这一点。
+`--provider NAME` 从 JSON 文件而不是参数中读取路线：运行目录下的 `bbm_providers.json`，或 `~/.bbm/providers.json`。两处都没有的名字会退回到 `bbm_providers.example.json`，PyPI 包、Docker 镜像和仓库都带有它，运行时会说明这一点。
 
 ```bash
 bbook_maker \
@@ -151,7 +153,7 @@ bbook_maker \
 | 参数 | 作用 |
 |---|---|
 | `--language` | 目标语言。可以是标签（`zh-hant`）、名称（`"Traditional Chinese"`），表里没有该语言时用 `TAG:NAME`（`--language "zh-hant:Traditional Chinese"`）。标签写进输出文件，名称是向模型提要求时的说法。默认 `zh-hans`。完整列表见[语言标签](languages.md)。 |
-| `--source_lang` | 源语言，直接指定而不是自动检测。在每条大模型路线上都会写进提示词。默认：自动检测。 |
+| `--source_lang` | 源语言，直接指定而不是自动检测。在每条大模型路线上都会写进提示词，在 `qwen`、`deepl`、`deeplfree` 和 `customapi` 上作为一个字段发送。默认：自动检测。 |
 
 ## 提示词
 
@@ -177,7 +179,7 @@ bbook_maker \
 | 参数 | 作用 |
 |---|---|
 | `--test` | 只翻译开头几段，用来检查配置。 |
-| `--test_num N` | 翻译多少段（默认 10）。 |
+| `--test_num N` | 翻译多少（默认 10）：EPUB 和 Markdown 书按段计，TXT 文件和 PDF 纯文本路线按行计，SRT 文件按字幕条计。 |
 | `--resume` | 从检查点继续一次中断的运行。EPUB 检查点记录了语言、提示词和模型；不一致时续跑会停下。 |
 
 换了新端点，务必先跑一次 `--test`。它几乎不花钱，能让你看到输出格式和运行选中的路线。
@@ -191,6 +193,8 @@ bbook_maker \
   `retrying after RateLimitError (…) — attempt 4, waiting 8s`
 - 等待也不会消除的错误会立刻停止运行：key 被拒、权限错误、端点拒绝的请求、不存在的模型。所有路线都会停下，包括 anthropic 格式及其 `--batch-api` 批次；运行只打印一次，不带 traceback：`The endpoint refused the request: …`。
 - 在 anthropic 格式上，在 token 上限处被截断的回复不会被采用。单独一段会用更大的上限重新请求，每次打印一行（`the reply was cut at … tokens, after … output tokens; asking again with a reply cap of ….`）。你在 `--extra_body` 里设置的 `max_tokens` 会原样发送，它就是上限。
+- 看起来不对的回复会保留，运行会指出是哪一段，方便你去读：`Check possible refusal for “…”` 或 `Check unusually long reply for “…”`。OpenAI 形式的服务明确标记为拒绝的回复，或触发它的内容过滤，会让运行停下。
+- key 绝不会跟着重定向发往另一台主机。运行会停下并打印 `The service tried to send a request to a different origin. Set the final service address directly.` 请把最终地址写进 `--api_base`。
 - Ctrl+C 总能停止运行，即使正在长时间等待。进度会保存，用 `--resume` 重新运行即可。
 
 如果同一行重试信息持续很久，说明服务商宕机了或正在对你限流。它恢复后，运行会自己继续。

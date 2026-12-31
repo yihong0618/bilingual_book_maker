@@ -13,9 +13,9 @@ Markdown 文件按正文块逐块翻译。代码、表格和 front matter 原样
 
 ## 你会得到什么
 
-- 输入文件旁边的 `<name>_bilingual.md`：每一块后面紧跟它的译文。使用 `--single_translate` 时只有译文。使用 `--to-epub` 时改为生成双语 EPUB，做法与 PDF 相同：[PDF 转双语 EPUB](../features/pdf-to-epub.md)。
-- 会话模式的运行还会生成 `<name>_handoff.md`，里面是最新的交接报告。
-- 按 Ctrl+C 或出错时：`<name>_bilingual_temp.txt` 和一个检查点。用 `--resume` 重跑。
+- 输入文件旁边的 `<name>_bilingual.md`：每一块后面紧跟它的译文，中间空一行。使用 `--single_translate` 时只有译文。使用 `--to-epub` 时改为生成双语 EPUB，做法与 PDF 相同：[PDF 转双语 EPUB](../features/pdf-to-epub.md)。
+- 会话模式的运行还会生成 `<name>.md_handoff.md`，里面是最新的交接报告。
+- 按 Ctrl+C 或出错时：`<name>_bilingual_temp.txt` 和一个检查点 `.<name>.md.temp.bin`。用 `--resume` 重跑。检查点属于这个文件、`--batch_size`、语言、`--source_lang`、提示词和 `--glossary`：为另一组设置保存的进度会被拒绝并保留，换一个模型或 key 则可以接着翻完。1.3.4 及更早版本保存的进度没有记录这些，所以也会被拒绝：用那个版本把它翻完，或者不加 `--resume` 从头开始。
 
 ## 推荐命令
 
@@ -39,13 +39,13 @@ bbook_maker \
 |---|---|
 | `--book_name PATH` | 要翻译的文件。扩展名决定格式。 |
 | `-m`, `--model MODEL` | 模型 ID，按端点自己的写法原样填写。openai 格式下默认 `gpt-6-luna`。 |
-| `--key KEY` | API key；用逗号分隔的多个 key 会轮流使用。不写时先读 `BBM_API_KEY`，再读该格式自己的变量。 |
+| `--key KEY` | API key；用逗号分隔的多个 key 会轮流使用。不写时先读 `BBM_API_KEY`，再读请求所发往的厂商自己地址的变量。见 [API key](../env_settings.md#api-key)。 |
 | `--api_base URL` | 端点地址。默认是该格式的官方地址。 |
 | `--api_format FORMAT` | 端点使用的 API，或者一个翻译服务。不写时根据 `--api_base` 推断。 |
 | `--provider NAME` | `bbm_providers.json` 中的一个具名端点。 |
 | `--model_list IDS` | 轮流使用的多个模型。与 `--use_context session` 同用时会被拒绝。 |
 | `--language LANGUAGE` | 目标语言：一个标签、一个名称，或 `TAG:NAME`。默认 `zh-hans`。 |
-| `--source_lang LANGUAGE` | 明确给出源语言。会写进每一个大模型提示词；在 `qwen` 和 `customapi` 上作为一个字段发送。 |
+| `--source_lang LANGUAGE` | 明确给出源语言。会写进每一个大模型提示词；在 `qwen`、`deepl`、`deeplfree` 和 `customapi` 上作为一个字段发送。 |
 | `--prompt VALUE_OR_FILE` | 自定义提示词：`user` 模板（必须包含 `{text}`）、`system`、`style`。 |
 | `--temperature FLOAT` | 采样温度，用于接受这一参数的格式。 |
 | `--no-thinking` | 要求模型回答之前不做推理。在 OpenAI 形式的路线上，这个字段会自动协商；anthropic 上协商的是 `thinking` 的值（先 `disabled`，再 `between_tools`，最后不带）；codex 上会被拒绝。 |
@@ -57,7 +57,7 @@ bbook_maker \
 | `--test_num N` | 配合 `--test`：翻译多少段（默认 10）。 |
 | `--resume` | 从检查点继续一次中断的运行。 |
 | `--single_translate` | 只写出译文，不带原文。 |
-| `--batch-api` | 通过 Anthropic 的 Message Batches API 翻译，价格减半（anthropic 格式；不能与 `--use_context` 同用）。一次运行把所有请求作为一个批次提交，等它完成后写出书；中断的运行会接着等同一个批次。 |
+| `--batch-api` | 通过 Anthropic 的 Message Batches API 翻译，价格减半（anthropic 格式；不能与 `--use_context` 同用）。一次运行把所有请求作为一个批次提交，等它完成后写出书；中断的运行会接着等同一个批次。续跑时仍要加上 `--batch-api`：不加的话运行会停下，因为那个批次可能已经付过费。 |
 | `--quiet` | 不显示进度条，也不回显每个译好的块。 |
 
 ### Markdown 参数
@@ -86,4 +86,5 @@ bbook_maker \
 - `--no_disclosure`、`--translation-metadata`：输出不带署名行，也不带元数据文件；运行时会给出警告。
 - `--retranslate`：仅用于 EPUB；会被拒绝。
 - `--batch`、`--batch-use`：Markdown 加载器没有实现 Batch API；会被拒绝。
-- `--to-epub`、`--pdf-ocr`、`--ocr-replace-layer`、`--device`、`--ocr-lang`、`--pages`、`--no-formula-images`、`--pdf_layout`、`--img-model`、`--img-base-url`、`--img-key`：仅用于 PDF。在这种格式上，`--to-epub` 会让运行停止；其余的会给出警告或不起作用（三个图像参数：运行时会警告只有 PDF 路线有图像这一步）。
+- `--pdf-parser`、`--pdf-ocr`、`--ocr-replace-layer`、`--ocr-engine`、`--ocr-lang`、`--device`、`--pages`、`--no-formula-images`、`--pdf-image-dpi`、`--img-model`、`--img-base-url`、`--img-key`、`--pdf_layout`：仅用于 PDF。与 `--to-epub` 同用时，其中大多数会让运行停止（`… apply only to PDF input.`）；不加它时会给出警告或不起作用（三个图像参数：运行时会警告只有 PDF 路线有图像这一步）。
+- `--no-zh-punctuation`：只在使用 `--to-epub` 时读取；不加它时运行会给出警告。

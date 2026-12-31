@@ -63,7 +63,7 @@ Markdown and SRT work the same way and give `<name>_bilingual.md` and `<name>_bi
 
 ## 6. A PDF
 
-A PDF is best turned into a bilingual EPUB with a table of contents. That route needs the PDF extra and Pandoc 3.1.12 or newer; install them first with [PDF extra](installation-pdf.md). Then read two pages before you pay for the whole book:
+A PDF is best turned into a bilingual EPUB with a table of contents. That route needs the PDF extra and Pandoc 3.11 or newer; install them first with [PDF extra](installation-pdf.md). Then read two pages before you pay for the whole book:
 
 ```bash
 python make_book.py \

@@ -28,7 +28,7 @@ deprecated: --model gpt4omini is now --model gpt-4o-mini
 
 说明：
 
-- 旧的 key 变量对使用它们的那条路线仍然有效：改写后的 `--model groq` 用 `BBM_GROQ_API_KEY`，改写后的 `--model gemini` 用 `BBM_GOOGLE_GEMINI_KEY`，以此类推。
+- 旧的 key 变量对使用它们的那条路线仍然有效：改写后的 `--model groq` 用 `BBM_GROQ_API_KEY`，改写后的 `--model gemini` 用 `BBM_GOOGLE_GEMINI_KEY`，以此类推。它们排在 `BBM_API_KEY` 之后，而且只在该厂商自己的地址上读取。
 - 你自己传的参数优先。`--model gemini --api_base https://my-gateway/v1` 会保留你的网关。
 - 一条命令里有几个 key 参数时：你传的 `--key`（或 `--api_key`）优先，旧参数都会被丢弃。否则只有一个旧 key 参数就原样使用它；有几个时，运行取它所走路线的那一个（anthropic 用 `--claude_key`，groq 用 `--groq_key`，以此类推）。没有一个属于这条路线时，命令会被拒绝，并列出这些参数：传 `--key`，或者只留下你想用的那个参数。完整的 `claude-…` 或 `gpt-…` 模型 ID 在没有 `--api_format` 时取它自己那一系的 key（`--claude_key`、`--openai_key`），即使经由的网关 `--api_base` 说的是另一种传输格式也一样。
 - `--interval` 不是旧参数：它仍在解析器里，仍然控制 gemini 路线的请求节奏，而 gemini 仍是一条路线。

@@ -63,7 +63,7 @@ Markdown 和 SRT 的用法相同，分别生成 `<name>_bilingual.md` 和 `<name
 
 ## 6. 一个 PDF
 
-PDF 最好转成带目录的双语 EPUB。这条路线需要 PDF 扩展和 Pandoc 3.1.12 或更新版本，请先按 [PDF 扩展](installation-pdf.md)装好。然后在为整本书付费之前，先读两页：
+PDF 最好转成带目录的双语 EPUB。这条路线需要 PDF 扩展和 Pandoc 3.11 或更新版本，请先按 [PDF 扩展](installation-pdf.md)装好。然后在为整本书付费之前，先读两页：
 
 ```bash
 python make_book.py \

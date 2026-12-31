@@ -32,7 +32,7 @@ pip install -r requirements.txt
 
 ## PDF 扩展
 
-如果要把 PDF 转成双语 EPUB（`--to-epub`），请在同一份源码里（或从 PyPI）加装 PDF 扩展。它会带来 docling 和 PyTorch；模型（约 500 MB）在首次运行时下载，另外还需要 Pandoc 3.1.12 或更新版本。
+如果要把 PDF 转成双语 EPUB（`--to-epub`），请在同一份源码里（或从 PyPI）加装 PDF 扩展。它会带来 docling 和 PyTorch；模型（约 500 MB）在首次运行时下载，另外还需要 Pandoc 3.11 或更新版本。
 
 ```bash
 pip install ".[pdf]"

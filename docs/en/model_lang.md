@@ -65,15 +65,17 @@ A gateway asked for the anthropic shape it does not serve answers 404 or
 `--api_format openai`. On Anthropic's own host a 404 means the model does
 not exist and is reported as such.
 
-Credentials come from `--key`, then `BBM_API_KEY`, then the format's
-conventional variable — see [Environment settings](./env_settings.md). An
-endpoint on localhost needs no key.
+Credentials come from `--key`, then `BBM_API_KEY`, then the conventional
+variable of the vendor whose own address is called — see
+[Environment settings](./env_settings.md). A gateway is nobody's own address,
+so it takes one of the first two. An endpoint on localhost needs no key.
 
 ## Named endpoints: `--provider`
 
 An endpoint used more than once can be written down instead of retyped.
 `~/.bbm/providers.json` is read first, then `bbm_providers.json` in the
-working directory; a project entry wins on a shared name.
+working directory; a project entry wins on a shared name. A name in neither
+is looked up in the example file that ships with the tool.
 
 ```json
 {
@@ -103,10 +105,9 @@ at the entry's own gateway moves nothing, so the key is still read. An
 `--api_format` override on an entry with no `base_url`, since there the
 format is what supplies the address — the entry's `env_key` is then not read
 for another vendor's host, and the run says which two addresses it is
-comparing. The format's own fallbacks still apply: the shipped `openai`
-entry's `OPENAI_API_KEY` is still read as the openai format's fallback, and
-the run says so. Pass `--key` when you meant to reuse the entry's key
-elsewhere. `default_models` supplies `--model` when it
+comparing. The shipped `openai` entry's `OPENAI_API_KEY` is no exception: it
+is not read for another address. Pass `--key` when you meant to reuse the
+entry's key elsewhere. `default_models` supplies `--model` when it
 holds one id and `--model_list` when it holds several, and `env_key` names
 the variable to read the key from; no secret goes in the file. Anything
 passed explicitly wins, so `--provider nvidia --model <id>` keeps that
@@ -121,7 +122,7 @@ bbook_maker --book_name book.epub --model orcarouter --language ja
 `--model orcarouter` sends the run to the OrcaRouter gateway and asks for
 its smart-routing model, `orcarouter/auto`. It needs no `--api_base`, and
 one you pass yourself wins. The key is read from `BBM_ORCAROUTER_API_KEY`
-before the usual fallbacks. It is a supported route, not a legacy alias, so
+before `BBM_API_KEY`. It is a supported route, not a legacy alias, so
 nothing is rewritten. To pin one model at the gateway, name the endpoint
 like any other: `--api_base https://api.orcarouter.ai/v1 --model <id>`.
 
@@ -192,7 +193,7 @@ rather than a silent no-op.
 They translate text and nothing else: no context window and no structured
 output. They cannot classify an EPUB for plan mode themselves; with
 `--classify-model` naming a model that can, an EPUB gets plan mode on these
-engines too. `--source_lang` reaches `customapi`
+engines too. `--source_lang` reaches `deepl`, `deeplfree` and `customapi`
 (it goes into the request body); the other engines detect the source
 themselves. (On the LLM routes the flag reaches the prompt — see
 Languages below.)
@@ -216,5 +217,5 @@ bbook_maker --book_name book.epub --api_format google --language ja
 
 `--source_lang` states the source language rather than detecting it; stated,
 it reaches every LLM route's prompt and the request body on
-`qwen`/`customapi`. The default `auto` states nothing. Not every endpoint
+`qwen`, `deepl`, `deeplfree` and `customapi`. The default `auto` states nothing. Not every endpoint
 supports every language the parser accepts.

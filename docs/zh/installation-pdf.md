@@ -24,7 +24,7 @@ cd bilingual_book_maker
 
 ## 2. Pandoc
 
-PATH 上需要有 Pandoc **3.1.12 或更新版本**。它负责生成 EPUB 及其导航。更早的版本会让目录指向文件而不是标题，工具会在打开 PDF 之前就拒绝它们。Ubuntu 24.04 和 Debian 13 上的 apt 包都比这个版本旧，所以请从 [pandoc.org/installing.html](https://pandoc.org/installing.html) 获取发布版。
+PATH 上需要有 Pandoc **3.11 或更新版本**。它负责生成 EPUB 及其导航。标题里有公式时，更早的版本会写错它的目录条目，工具会在打开 PDF 之前就拒绝它们。Ubuntu 24.04 和 Debian 13 上的 apt 包都比这个版本旧，所以请从 [pandoc.org/installing.html](https://pandoc.org/installing.html) 获取发布版。
 
 ```bash
 pandoc --version
@@ -214,7 +214,7 @@ PDF 这一步在 PyTorch 2.7.1 下要下载的内容，按各平台分别解析�
 
 - **`Reading a PDF needs the pdf extra, which is not installed. …`** 第 3 步没有做。没有克隆时，运行 `pip install "bbook_maker[pdf]"`。
 - **`Pandoc is required for --to-epub. Install it and make sure pandoc is on PATH.`** 做第 2 步。
-- **`… is too old for EPUB export; Pandoc 3.1.12 or newer is required`** 你的 Pandoc 来自 apt。从 pandoc.org 安装发布版（第 2 步），并把它放在 PATH 的最前面；这条信息还提到了另一种办法：在 `python -m book_maker.pipeline` 的子命令之前加上 `--pandoc PATH`。
+- **`… is too old for EPUB export; Pandoc 3.11 or newer is required …`** 你的 Pandoc 版本太旧，常见的是来自 apt 的那个。从 pandoc.org 安装发布版（第 2 步），并把它放在 PATH 的最前面；这条信息还提到了另一种办法：在 `python -m book_maker.pipeline` 的子命令之前加上 `--pandoc PATH`。
 - **`--device cuda was asked for, but the installed PyTorch is a CPU-only build.`** 用 CUDA 版重新安装扩展：Linux 上用普通的那行命令，Windows 上用 `cu126` 索引（第 3 步）。
 - **`--device cuda was asked for, but this machine has no cuda accelerator available.`** 这个版本带有 CUDA，但机器或驱动提供不了。运行 `nvidia-smi`：没有输出说明没有驱动；CUDA 版本低于你的渠道说明驱动太旧。否则就用 `--device cpu`。
 - **在 Windows 上，机器明明有显卡，`torch.version.cuda` 却是 `None`。** 用的是普通的那行命令。指定 `cu126` 索引重新安装（第 3 步）。
