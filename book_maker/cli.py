@@ -37,6 +37,7 @@ from book_maker.loader import BOOK_LOADER_DICT
 from book_maker.legacy_cli import translate_legacy_argv
 from book_maker.loader.classify import PendingClassifier, can_session_classify
 from book_maker.loader.ledger import PlanLedgerError
+from book_maker.loader.epub_loader import EpubProgressError
 from book_maker.loader.plan import (
     GENERAL_GROUP_MAX_UNITS,
     SESSION_BUDGET_CEILING,
@@ -1856,6 +1857,8 @@ def _run_command(argv, markdown_loader_class):
         loader_kwargs["language_tag"] = target.tag
         loader_kwargs["disclose"] = options.disclosure
         loader_kwargs["translation_metadata"] = options.translation_metadata
+        if options.retranslate:
+            loader_kwargs["retranslate"] = options.retranslate
     elif not options.disclosure:
         print(
             "[bold yellow]Warning:[/bold yellow] --no_disclosure is ignored for "
@@ -1894,16 +1897,8 @@ def _run_command(argv, markdown_loader_class):
             parallel_workers=options.parallel_workers,
             **loader_kwargs,
         )
-    except Exception as err:
-        if (
-            book_type == "epub"
-            and options.resume
-            and isinstance(err.__context__, FileNotFoundError)
-        ):
-            raise SystemExit(
-                f"No saved EPUB progress at {err.__context__.filename}; drop --resume to start."
-            ) from None
-        raise
+    except EpubProgressError as err:
+        raise SystemExit(redact(err)) from None
     if options.glossary_path:
         # EPUB metadata records only the actual pins, not a later revision
         # of the operator's file or a glossary ignored by the selected route.
@@ -2055,8 +2050,9 @@ def _run_command(argv, markdown_loader_class):
     if options.block_size > 0:
         e.block_size = options.block_size
     # Note: Default block_size is now 1 (delimiter-based translation) for better quality
-    if options.retranslate:
-        e.retranslate = options.retranslate
+    if options.retranslate and book_type == "epub":
+        # Repair is always a tag operation. Do not probe an automatic plan.
+        plan_auto = False
     if book_type == "epub" and options.resume:
         try:
             if e.select_checkpoint_mode(plan_auto and not translate_tags_given):
@@ -2159,7 +2155,7 @@ def _run_command(argv, markdown_loader_class):
     try:
         with checkpoint_handoffs():
             e.make_bilingual_book()
-    except (PlainCheckpointRefused, PlanLedgerError) as err:
+    except (PlainCheckpointRefused, PlanLedgerError, EpubProgressError) as err:
         # The plan JSON is the one file this workflow asks a person (or an
         # agent) to hand-edit, so its lint errors are the failure a user is
         # most likely to see — print them like every other plan failure,

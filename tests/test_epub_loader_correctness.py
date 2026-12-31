@@ -552,15 +552,16 @@ def test_plan_mode_interrupt_saves_progress_despite_accumulated_num(
     loader.plan_mode = True
     loader.plan_classify = "all"
     loader.accumulated_num = 800
-    saved = []
-    monkeypatch.setattr(loader, "_save_progress", lambda: saved.append(True))
-    monkeypatch.setattr(loader, "_save_temp_book", lambda: None)
+    # Interrupt after a completed group, not inside the first incomplete group.
+    loader.batch_units = 1
 
     with pytest.raises(SystemExit) as exc:
         loader.make_bilingual_book()
 
     assert exc.value.code == 130
-    assert saved == [True]
+    assert _make_loader(tmp_path, monkeypatch, [], resume=True)[0].p_to_save == [
+        "<T>one</T>"
+    ]
 
 
 def test_epub_sequential_batch_excludes_inline_code_content(tmp_path, monkeypatch):
@@ -1161,10 +1162,6 @@ def test_epub_parallel_creates_an_isolated_translator_per_chapter(
     assert first is not second
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="parallel EPUB processing still bypasses block_size batch translation",
-)
 def test_epub_parallel_honors_block_size(tmp_path, monkeypatch):
     loader, _ = _make_loader(
         tmp_path,
