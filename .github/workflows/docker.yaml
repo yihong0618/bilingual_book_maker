@@ -281,6 +281,14 @@ jobs:
           echo "image size: $image $size bytes ($((size / 1024 / 1024)) MiB)"
           echo "| ${{ matrix.target }} | ${{ matrix.arch }} | $((size / 1024 / 1024)) MiB |" >> "$GITHUB_STEP_SUMMARY"
 
+      # Fetch on a cold cache with this digest's Hub client. The smoke
+      # mounts the verified models read-only; no image layer carries them.
+      - uses: ./.github/workflows/pdf-models
+        if: matrix.target != 'core'
+        with:
+          image: ${{ env.IMAGE }}
+          pins: ${{ matrix.target == 'pdf-cuda' && 'requirements-pdf-gpu.txt' || 'requirements-pdf-cpu.txt' }}
+
       - name: --help
         run: |
           help=$(docker run --rm "$IMAGE" --help)
@@ -331,7 +339,7 @@ jobs:
           docker run --rm \
             -v "$book":/book \
             -v "$PWD/tests":/app/tests:ro \
-            -v bbm-models:/root/.cache \
+            -v "$HF_HOME":/models:ro -e HF_HOME=/models -e HF_HUB_OFFLINE \
             --entrypoint python \
             "$IMAGE" \
             tests/ci_fake_make_book.py \
