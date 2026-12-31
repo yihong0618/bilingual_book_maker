@@ -9,8 +9,8 @@ import pytest
 from bs4 import BeautifulSoup
 from ebooklib import epub
 from book_maker.loader.helper import reading_start, rebase_ncx_srcs, resolve_ncx_toc
-from test_epubcheck import PRISTINE_LOAD_SPINE, _assert_valid, epubcheck
-from test_epub_loader_correctness import _make_loader, _replace_epub_member
+from test_epubcheck import _assert_valid, epubcheck
+from test_epub_loader_correctness import _make_loader, _replace_epub_member, _write_epub
 
 
 def _nav_items(package):
@@ -19,6 +19,58 @@ def _nav_items(package):
         for item in package.find_all("item")
         if "nav" in (item.get("properties") or "").split()
     ]
+
+
+def _ebooklib_methods():
+    return (
+        epub.EpubWriter._write_items,
+        epub.EpubReader._load_spine,
+        epub.EpubReader._check_deprecated,
+    )
+
+
+def test_recovering_a_broken_spine_does_not_change_other_reads_or_writes(
+    tmp_path, monkeypatch
+):
+    methods = _ebooklib_methods()
+    source = tmp_path / "book.epub"
+    chapters = [("chapter.xhtml", ["Source"])]
+    _write_epub(source, chapters)
+    with zipfile.ZipFile(source) as archive:
+        stock = archive.read("EPUB/chapter.xhtml")
+    # The minimal fixture references a missing NCX, requiring the fallback.
+    with pytest.raises(AttributeError):
+        epub.read_epub(str(source))
+    _replace_epub_member(
+        source,
+        "EPUB/chapter.xhtml",
+        '<html data-edition="first"><head><meta name="edition" content="one"/>'
+        "</head><body><p>Source</p></body></html>",
+    )
+    loader, output = _make_loader(tmp_path, monkeypatch, [])
+    assert loader.origin_book.spine == [("chapter_0", "yes")]
+    loader.make_bilingual_book()
+    with zipfile.ZipFile(output) as archive:
+        chapter = BeautifulSoup(archive.read("EPUB/chapter.xhtml"), "html.parser")
+    assert chapter.html["data-edition"] == "first"
+    assert chapter.head.meta["content"] == "one"
+    assert "<T>Source</T>" in chapter.body.get_text()
+    assert _ebooklib_methods() == methods
+
+    _write_epub(source, chapters)
+    with zipfile.ZipFile(source) as archive:
+        assert archive.read("EPUB/chapter.xhtml") == stock
+    valid, _ = _write_ncx_fixture(tmp_path, monkeypatch, "chapter.xhtml", "toc.ncx")
+    assert valid.origin_book.toc[0].href == "chapter.xhtml#one"
+    assert _ebooklib_methods() == methods
+
+
+def test_unrecoverable_read_leaves_ebooklib_alone(tmp_path, monkeypatch):
+    methods = _ebooklib_methods()
+    (tmp_path / "book.epub").write_bytes(b"not a zip")
+    with pytest.raises(epub.EpubException, match="Bad Zip"):
+        _make_loader(tmp_path, monkeypatch, [])
+    assert _ebooklib_methods() == methods
 
 
 @pytest.mark.parametrize("chapter_name", ["one.xhtml", "nav.xhtml"])
@@ -52,7 +104,6 @@ def test_missing_navigation_is_generated_without_overwriting_content(
 def _write_ncx_fixture(
     tmp_path, monkeypatch, chapter_name, ncx_name, title_id=None, with_nav=False
 ):
-    monkeypatch.setattr(epub.EpubReader, "_load_spine", PRISTINE_LOAD_SPINE)
     source = tmp_path / "book.epub"
     book = epub.EpubBook()
     book.set_identifier("ncx-fixture")
@@ -76,9 +127,8 @@ def _write_ncx_fixture(
     epub.write_epub(str(source), book)
     # EbookLib writes OPF-relative links into an NCX at any location. Make
     # the source's NCX relative to its actual location before reading it.
-    # Generate the unrebased NCX directly: an earlier loader may already
-    # have installed its process-wide rebasing writer hook.
-    raw = epub.EpubWriter(str(source), book)._get_ncx()
+    with zipfile.ZipFile(source) as archive:
+        raw = archive.read("EPUB/" + ncx_name)
     _replace_epub_member(
         source, "EPUB/" + ncx_name, rebase_ncx_srcs(raw, ncx_name).decode()
     )
@@ -294,7 +344,6 @@ def _empty_toc_source(
     writes the empty TOC as `<navMap/>`, which it reads back as one Link with
     no target; with neither an NCX nor a nav it reads an empty list.
     """
-    monkeypatch.setattr(epub.EpubReader, "_load_spine", PRISTINE_LOAD_SPINE)
     source = tmp_path / "book.epub"
     book = epub.EpubBook()
     book.set_identifier("empty-toc-fixture")
@@ -372,7 +421,6 @@ def test_an_empty_navmap_gets_one_entry_at_the_reading_start(
 def test_a_book_without_ncx_or_nav_gets_one_entry(tmp_path, monkeypatch):
     loader, output = _empty_toc_source(tmp_path, monkeypatch)
     assert loader.origin_book.toc == []
-    assert epub.EpubReader._load_spine is PRISTINE_LOAD_SPINE  # no read recovery
 
     loader.make_bilingual_book()
 

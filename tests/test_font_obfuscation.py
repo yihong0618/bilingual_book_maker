@@ -445,7 +445,9 @@ def test_failed_publication_preserves_the_finished_edition(
             writer.out.close()
             raise OSError(reason)
 
-        monkeypatch.setattr(epub.EpubWriter, "_write_items", fail_writing)
+        monkeypatch.setattr(
+            "book_maker.loader.epub_io._RawContentWriter._write_items", fail_writing
+        )
     elif stage == "fonts":
 
         def fail_declaration(members):

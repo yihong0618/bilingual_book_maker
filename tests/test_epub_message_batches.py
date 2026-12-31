@@ -105,9 +105,6 @@ def test_every_path_sends_the_live_runs_requests_in_one_batch(tmp_path, mode):
     live_dir, batch_dir = tmp_path / "live", tmp_path / "batch"
     live_dir.mkdir()
     batch_dir.mkdir()
-    # Both sources before any loader exists: the loader patches ebooklib's
-    # writer for the whole process, so a book written after it is not the
-    # same bytes as one written before.
     write_epub(live_dir / "book.epub")
     write_epub(batch_dir / "book.epub")
 

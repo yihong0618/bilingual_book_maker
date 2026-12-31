@@ -45,6 +45,7 @@ from book_maker.utils import (
     prompt_config_to_kwargs,
 )
 
+from . import epub_io
 from .base_loader import BaseBookLoader
 from .helper import (
     stamp_translation,
@@ -61,7 +62,6 @@ from .helper import (
     package_prefixes,
     read_package,
     reading_start,
-    rebase_ncx_srcs,
     resolve_ncx_toc,
     shorter_result_link,
     strip_duplicate_ids,
@@ -461,52 +461,7 @@ class EPUBBookLoader(BaseBookLoader):
         self._planned_job_ids = []
         self.set_parallel_workers(parallel_workers)
 
-        # monkey patch for # 173
-        def _write_items_patch(obj):
-            for item in obj.book.get_items():
-                if isinstance(item, epub.EpubNcx):
-                    obj.out.writestr(
-                        "%s/%s" % (obj.book.FOLDER_NAME, item.file_name),
-                        rebase_ncx_srcs(obj._get_ncx(), item.file_name),
-                    )
-                elif isinstance(item, epub.EpubNav):
-                    # ebooklib regenerates every EpubNav from book.toc by
-                    # default, which discards translations applied to an
-                    # imported nav document's content. Imported navs carry
-                    # non-empty bytes; newly created navs are empty and still
-                    # need ebooklib's generator.
-                    obj.out.writestr(
-                        "%s/%s" % (obj.book.FOLDER_NAME, item.file_name),
-                        item.content if item.content else obj._get_nav(item),
-                    )
-                elif item.manifest:
-                    obj.out.writestr(
-                        "%s/%s" % (obj.book.FOLDER_NAME, item.file_name), item.content
-                    )
-                else:
-                    obj.out.writestr("%s" % item.file_name, item.content)
-
-        def _check_deprecated(obj):
-            pass
-
-        epub.EpubWriter._write_items = _write_items_patch
-        epub.EpubReader._check_deprecated = _check_deprecated
-
-        try:
-            self.origin_book = epub.read_epub(self.epub_name)
-        except Exception:
-            # tricky monkey patch for #71 if you don't know why please check the issue and ignore this
-            # when upstream change will TODO fix this
-            def _load_spine(obj):
-                spine = obj.container.find("{%s}%s" % (epub.NAMESPACES["OPF"], "spine"))
-
-                obj.book.spine = [
-                    (t.get("idref"), t.get("linear", "yes")) for t in spine
-                ]
-                obj.book.set_direction(spine.get("page-progression-direction", None))
-
-            epub.EpubReader._load_spine = _load_spine
-            self.origin_book = epub.read_epub(self.epub_name)
+        self.origin_book = epub_io.read_epub(self.epub_name)
 
         # ebooklib carries no META-INF member into the output, so the
         # encryption declaration that describes an obfuscated font is gone
@@ -984,7 +939,9 @@ class EPUBBookLoader(BaseBookLoader):
                         "ignore",
                         message="In the future throwing exceptions while writing will be default behavior.",
                     )
-                    if not epub.write_epub(candidate, book, {"raise_exceptions": True}):
+                    if not epub_io.write_epub(
+                        candidate, book, {"raise_exceptions": True}
+                    ):
                         raise OSError("EbookLib reported an unsuccessful write")
                 stage = "restore EPUB font obfuscation"
                 self._reobfuscate_written(candidate)
@@ -3099,7 +3056,7 @@ class EPUBBookLoader(BaseBookLoader):
         name_fix = complete_book_name
 
         require_unprotected_epub(complete_book_name)
-        complete_book = epub.read_epub(complete_book_name)
+        complete_book = epub_io.read_epub(complete_book_name)
         # The book being corrected is a previous *output*: its fonts are
         # obfuscated under its own identifier. Unscramble with its own path
         # as the key source, or the rewrite below scrambles them twice.
@@ -4232,7 +4189,7 @@ class EPUBBookLoader(BaseBookLoader):
             return
         name, _ = os.path.splitext(self.epub_name)
         temp_path = f"{name}_bilingual_temp.epub"
-        origin_book_temp = epub.read_epub(self.epub_name)
+        origin_book_temp = epub_io.read_epub(self.epub_name)
         # A second read of the source is a second set of item objects, still
         # carrying the source's obfuscated font bytes. Without this the
         # recovery book ships them scrambled under the source's key and then

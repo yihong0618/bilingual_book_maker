@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from ebooklib import ITEM_DOCUMENT, epub
 
+from book_maker.loader import epub_io
 from book_maker.loader.epub_loader import EPUBBookLoader
 from book_maker.request_retry import RequestRefused
 
@@ -791,7 +792,7 @@ def test_a_failed_recovery_book_is_reported_and_the_run_still_exits_1(
     def fail_write(path, book, options):
         raise OSError("disk full")
 
-    monkeypatch.setattr(epub, "write_epub", fail_write)
+    monkeypatch.setattr(epub_io, "write_epub", fail_write)
     with pytest.raises(SystemExit) as stopped:
         loader.make_bilingual_book()
 
@@ -834,7 +835,7 @@ def test_a_stopped_run_reports_on_standard_output_as_written(
         def fail_write(path, book, options):
             raise OSError(reason)
 
-        monkeypatch.setattr(epub, "write_epub", fail_write)
+        monkeypatch.setattr(epub_io, "write_epub", fail_write)
         expected = f"Could not write EPUB for {output}: {reason}"
     elif failure in ("checkpoint", "interrupt"):
         dump = pickle.dump
@@ -892,7 +893,7 @@ def test_failed_accumulated_tag_run_saves_no_progress(
         def fail_write(path, book, options):
             raise OSError("disk full")
 
-        monkeypatch.setattr(epub, "write_epub", fail_write)
+        monkeypatch.setattr(epub_io, "write_epub", fail_write)
 
     with pytest.raises(SystemExit) as stopped:
         loader.make_bilingual_book()
@@ -914,13 +915,13 @@ def test_accumulated_sequential_run_writes_and_announces_once(
     )
     loader.accumulated_num = 200
     writes = []
-    write_epub = epub.write_epub
+    write_epub = epub_io.write_epub
 
     def count_write(path, book, options):
         writes.append(path)
         return write_epub(path, book, options)
 
-    monkeypatch.setattr(epub, "write_epub", count_write)
+    monkeypatch.setattr(epub_io, "write_epub", count_write)
     loader.make_bilingual_book()
 
     assert len(writes) == 1
@@ -1261,7 +1262,7 @@ def test_a_failed_final_write_exits_nonzero(tmp_path, monkeypatch):
         writes.append(name)
         raise OSError("synthetic write failure")
 
-    monkeypatch.setattr("book_maker.loader.epub_loader.epub.write_epub", failing_write)
+    monkeypatch.setattr(epub_io, "write_epub", failing_write)
 
     with pytest.raises(SystemExit) as excinfo:
         loader.make_bilingual_book()
