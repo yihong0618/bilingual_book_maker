@@ -175,8 +175,9 @@ def require_pandoc_version(pandoc):
 def run_tool(argv, stdin_text=None):
     """One argument array, never a shell string."""
     try:
+        # Every reader and writer runs without network or ambient file access.
         result = subprocess.run(
-            argv,
+            [argv[0], "--sandbox", *argv[1:]],
             input=stdin_text,
             capture_output=True,
             text=True,
