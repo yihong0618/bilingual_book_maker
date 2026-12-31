@@ -21,12 +21,12 @@ def test_batch_credentials_and_results_origin(monkeypatch):
         httpx.HTTPTransport, "handle_request", lambda self, request: send(request)
     )
     for client in [model.client, model.batch_client.with_options(max_retries=0)]:
-        client.get("/local", cast_to=dict[str, str])
+        client.get("/local", cast_to=httpx.Response)
         assert requests[-1].url.host == "chosen.invalid"
         assert requests[-1].headers["x-api-key"] == "selected-key"
         assert "Authorization" not in requests[-1].headers
         with pytest.raises(Exception) as exc:
-            client.get("https://other.invalid/results", cast_to=dict[str, str])
+            client.get("https://other.invalid/results", cast_to=httpx.Response)
         assert refused_by_provider(exc.value)
     assert len(requests) == 2
 
@@ -55,11 +55,11 @@ def test_redirect_at_transport(monkeypatch, destination, allowed):
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", send)
     if allowed:
-        client.get("/start", cast_to=dict[str, str])
+        client.get("/start", cast_to=httpx.Response)
         assert len(requests) == 2
     else:
         with pytest.raises(Exception) as exc:
-            client.get("/start", cast_to=dict[str, str])
+            client.get("/start", cast_to=httpx.Response)
         assert refused_by_provider(exc.value)
         assert len(requests) == 1
 

@@ -624,9 +624,11 @@ class TestTheStripperRemovesExactlyWhatWasParsed:
         codex._compact_window()
 
         assert codex.learned.lookup("Boxer").translation == "拳击手"
-        # nothing to seed with and nothing to record: the thread opens clean
-        # and the file on disk is left exactly as it was
-        assert seeds == [""]
+        # nothing to seed with and nothing to record: the next paragraph opens
+        # a clean thread, none is opened here, and the file on disk is left
+        # exactly as it was
+        assert seeds == [] and codex._thread_id is None
+        assert codex._next_seed == ""
         assert path.read_text(encoding="utf-8") == "earlier snapshot\n"
 
     def test_every_route_assembles_the_report_the_same_way(self):
