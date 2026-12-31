@@ -1,5 +1,16 @@
 """The one failure type every stage of the bundle pipeline raises."""
 
+import re
+
+from book_maker.redaction import public_address, redact
+
+
+def service_detail(detail):
+    """Provider errors can contain signed download URLs as well as known keys."""
+    return re.sub(
+        r"https?://\S+", lambda m: public_address(m.group()), redact(detail), flags=re.I
+    )
+
 
 class PipelineError(RuntimeError):
     """A stage could not finish, with a message meant for the operator.

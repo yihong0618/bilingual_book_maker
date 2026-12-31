@@ -34,7 +34,7 @@ from uuid import uuid4
 
 from book_maker.files import replacement_for
 from book_maker.request_retry import TRANSIENT_CLIENT_STATUSES, request_attempts
-from book_maker.redaction import redact, remember, public_address
+from book_maker.redaction import remember, public_address
 from urllib.parse import unquote, urljoin, urlparse
 
 from .bundle import (
@@ -44,7 +44,7 @@ from .bundle import (
     sha256_file,
     zero_based_pages,
 )
-from .errors import PipelineError
+from .errors import PipelineError, service_detail
 from .importer import guard_source_replacement, import_markdown
 from .messages import (
     DATALAB_KEY_MISSING,
@@ -346,7 +346,7 @@ def _submit(bundle, pdf, fingerprint, session, api_key, api_url, data):
             # A refusal in so many words: nothing was queued.
             _clear_unknown(bundle)
             raise PipelineError(
-                f"Datalab refused the conversion: {_safe(accepted.get('error') or accepted)}",
+                f"Datalab refused the conversion: {service_detail(accepted.get('error') or accepted)}",
                 stage=STAGE,
             )
         _mark_unknown(
@@ -381,7 +381,7 @@ def _mark_unknown(bundle, pdf, fingerprint, detail, *, failed=True, submission=N
                 {
                     "pdf": str(pdf),
                     "pdf_sha256": fingerprint,
-                    "detail": _safe(detail),
+                    "detail": service_detail(detail),
                     "submission": submission,
                     "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     "message": SUBMISSION_UNKNOWN,
@@ -417,13 +417,9 @@ class _NotAccepted(Exception):
     """Only a confirmed non-submission is safe to send again."""
 
 
-def _safe(detail):
-    return re.sub(r"https?://\S+", lambda m: public_address(m.group()), redact(detail))
-
-
 def _body(response):
     try:
-        return _safe(response.text or "").strip()[:300]
+        return service_detail(response.text or "").strip()[:300]
     except Exception:
         return "<no body>"
 
@@ -456,10 +452,21 @@ def _poll(
     if _origin(check_url) != origin:
         raise PipelineError(DATALAB_POLL_ORIGIN, stage=STAGE)
     redirects = 0
-    while deadline is None or monotonic() < deadline:
+
+    def expired():
+        return deadline is not None and monotonic() >= deadline
+
+    while not expired():
         response, last = _get(
-            session, check_url, headers=headers, timeout=90, allow_redirects=False
+            session,
+            check_url,
+            headers=headers,
+            timeout=90,
+            allow_redirects=False,
+            expired=expired,
         )
+        if response is None:
+            break
         status_code = response.status_code
         if status_code in (301, 302, 303, 307, 308):
             location = response.headers.get("Location")
@@ -496,18 +503,19 @@ def _poll(
         if status == "complete":
             if last.get("success") is False:
                 raise PipelineError(
-                    f"Datalab conversion failed: {_safe(last.get('error') or last)}",
+                    f"Datalab conversion failed: {service_detail(last.get('error') or last)}",
                     stage=STAGE,
                 )
             return last
         if status in FAILED_STATUSES:
             raise PipelineError(
-                f"Datalab conversion failed: {_safe(last.get('error') or last)}",
+                f"Datalab conversion failed: {service_detail(last.get('error') or last)}",
                 stage=STAGE,
             )
         if status not in RUNNING_STATUSES:
             raise PipelineError(
-                f"Datalab returned unknown status {_safe(status)!r}", stage=STAGE
+                f"Datalab returned unknown status {service_detail(status)!r}",
+                stage=STAGE,
             )
         sleep(poll_interval)
     raise PipelineError(
@@ -518,9 +526,11 @@ def _poll(
     )
 
 
-def _get(session, url, **kwargs):
+def _get(session, url, *, expired=None, **kwargs):
     """Read-only requests can be repeated; never log signed URLs."""
     for attempt in request_attempts(unless=(AssertionError, IndexError)):
+        if expired and attempt.retry_state.attempt_number > 1 and expired():
+            return None, None
         with attempt:
             try:
                 response = session.get(url, **kwargs)

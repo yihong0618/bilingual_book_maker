@@ -112,3 +112,20 @@ def test_overlap_legacy_receipt(bundle, pdf, pandoc):
     )
     extract(bundle, pdf, session, pandoc, page_range="1-2,2")
     assert not session.post_calls
+
+
+def test_signed_url_in_vision_failure():
+    url = "https://example.org/image?sig=private-query"
+    detail = docling_parser._failure_detail(RuntimeError(url), [url])
+    assert "private-query" not in detail
+
+
+def test_poll_deadline_includes_transient_reads(bundle, pdf, pandoc, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    clock = iter([0, 0, 2, 3, 4, 5])
+    session = FakeSession(post=[accepted()], get=[FakeResponse(503), completed()])
+    with pytest.raises(PipelineError, match="resume polling"):
+        extract(
+            bundle, pdf, session, pandoc, wait_timeout=1, monotonic=lambda: next(clock)
+        )
+    assert len(session.post_calls) == 1

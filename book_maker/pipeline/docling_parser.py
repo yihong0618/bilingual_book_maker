@@ -18,6 +18,7 @@ refused rather than silently skipped when it is off.
 """
 
 import contextlib
+from copy import copy
 import json
 import logging
 import re
@@ -26,7 +27,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from book_maker.redaction import public_address, redact
+from book_maker.redaction import public_address, remember
 from book_maker.request_retry import refusal_message, refused_by_provider
 
 from .bundle import (
@@ -37,7 +38,7 @@ from .bundle import (
     sha256_file,
 )
 from . import pdf_figures, pdf_formula, pdf_headings, pdf_render
-from .errors import PipelineError
+from .errors import PipelineError, service_detail
 from .importer import guard_source_replacement, import_markdown
 from .messages import (
     EXTRACTION_UNVERIFIED,
@@ -710,7 +711,7 @@ def _structure_ask(choice, options=None, *, translator=None):
         try:
             answer = classifier.ask(question)
         except soft as err:
-            raise decisions.AskFailed(f"{type(err).__name__}: {err}")
+            raise decisions.AskFailed(f"{type(err).__name__}: {service_detail(err)}")
         except Exception as err:
             # Weather the translator waited out until the pass's deadline:
             # this question is lost, the run is not. A fatal error (auth,
@@ -722,7 +723,7 @@ def _structure_ask(choice, options=None, *, translator=None):
             ):
                 raise decisions.AskFailed(
                     STRUCTURE_DETAIL_DEADLINE.format(
-                        error=f"{type(err).__name__}: {redact(err)}"
+                        error=f"{type(err).__name__}: {service_detail(err)}"
                     )
                 ) from err
             raise
@@ -788,6 +789,7 @@ def image_request(image_options, translation_options, *, defer=False):
                     options.key, getattr(options, "_legacy_env_keys", ())
                 )
             choice = resolve_image_endpoint(image_options, bound, provider)
+            remember(choice.key)
             return _structure_ask(choice, options)
         except SystemExit as err:
             raise PipelineError(str(err), stage=STAGE) from err
@@ -1069,10 +1071,13 @@ def extract_pdf(
         except Exception as err:
             bundle.set_stage(STAGE, "failed", parser=PARSER, device=resolved)
             if refused_by_provider(err):
-                raise PipelineError(refusal_message(err), stage=STAGE) from None
+                raise PipelineError(
+                    service_detail(refusal_message(err)), stage=STAGE
+                ) from None
             raise PipelineError(
                 STRUCTURE_FAILED.format(
-                    model=structure.model, detail=f"{type(err).__name__}: {redact(err)}"
+                    model=structure.model,
+                    detail=f"{type(err).__name__}: {service_detail(err)}",
                 ),
                 stage=STAGE,
             )
@@ -1134,7 +1139,7 @@ def extract_pdf(
 
     def note(text):
         for raw in (text or "").splitlines():
-            entry = redact(raw.strip())
+            entry = service_detail(raw.strip())
             if entry:
                 transcript.append(entry)
                 line.note(entry)
@@ -1462,11 +1467,17 @@ class _LogFeed(logging.Handler):
 
     def emit(self, record):
         try:
-            self._note(record.getMessage())
+            message = service_detail(record.getMessage())
+            self._note(message)
         except Exception:
-            self.handleError(record)
+            return
         if self._propagate and record.levelno >= self._passthrough:
-            logging.getLogger().callHandlers(record)
+            # Root handlers must not reformat the original, unsanitized
+            # arguments or append an unsanitized exception.
+            safe = copy(record)
+            safe.msg, safe.args = message, ()
+            safe.exc_info = safe.exc_text = safe.stack_info = None
+            logging.getLogger().callHandlers(safe)
 
 
 class _Sink:
@@ -1494,11 +1505,11 @@ class _Sink:
 
 def _failure_detail(err, transcript):
     """Why the conversion died: the exception, and what was logged before it."""
-    detail = f"{type(err).__name__}: {redact(err)}".strip()
+    detail = f"{type(err).__name__}: {service_detail(err)}".strip()
     tail = [line for line in transcript if line]
     if tail:
         detail = f"{detail} (last log line: {tail[-1]})"
-    return redact(detail)
+    return service_detail(detail)
 
 
 def _write_provenance(
