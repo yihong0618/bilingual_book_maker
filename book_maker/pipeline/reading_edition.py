@@ -129,11 +129,6 @@ def _escape_emphasis(text):
 class ReadingEditionMarkdownLoader(MarkdownBookLoader):
     """Bilingual Markdown written for a reading edition rather than a diff."""
 
-    # Blocks are joined with a blank line. The base separator is a single
-    # newline, which makes a source paragraph and its translation one
-    # Markdown paragraph; every other rule here depends on them being two.
-    SAVE_FILE_SEPARATOR = "\n\n"
-
     # Set by `reading_edition_loader_class`; None means "behave like the
     # plain loader", which is what makes this class usable on its own.
     _state_file = None

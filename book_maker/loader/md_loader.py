@@ -80,6 +80,8 @@ def guard_live_requests(path):
 
 
 class MarkdownBookLoader(BaseBookLoader):
+    SAVE_FILE_SEPARATOR = "\n\n"
+
     # Set by the CLI from --quiet: no echo of each translated block.
     quiet = False
     _track_models = False
