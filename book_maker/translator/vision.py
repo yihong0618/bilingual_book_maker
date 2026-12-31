@@ -221,7 +221,7 @@ def probe_image(client, model, extra_body=None, *, rng=None, on_usage=None):
     reply = completion.choices[0].message.content
     verdict = grade_image_reply(reply, answer)
     if verdict != "verified":
-        shown = (reply or "").strip()[:40] or "an empty reply"
+        shown = redact(reply or "").strip()[:40] or "an empty reply"
         _say_unsupported(model, f"answered {shown!r} to an image it could not read")
     return verdict
 

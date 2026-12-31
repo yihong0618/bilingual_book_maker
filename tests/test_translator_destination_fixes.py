@@ -81,3 +81,17 @@ def test_probe_and_demotion_mask_secret(capsys):
     t.capabilities.ensure_verdict("m", lambda m: probe_structured_output(client, m))
     t.capabilities.demote("m", key)
     assert key not in capsys.readouterr().out
+
+
+def test_an_echoed_image_probe_secret_is_masked_before_clipping(capsys):
+    from unittest.mock import Mock
+    from book_maker.translator.vision import probe_image
+    from test_vision import _completion
+
+    key = "not-a-credential-for-live-use"
+    t = ChatGPTAPI(key, "Chinese")
+    t.openai_client.chat.completions.create = Mock(
+        return_value=_completion("text " * 5 + key)
+    )
+    probe_image(t.openai_client, "test")
+    assert key[:12] not in capsys.readouterr().out

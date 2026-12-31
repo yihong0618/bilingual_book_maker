@@ -22,6 +22,7 @@ from openai import (
     UnprocessableEntityError,
 )
 from rich import print
+from rich.markup import escape
 from ..request_retry import (
     RequestRefused,
     TRANSIENT_CLIENT_STATUSES,
@@ -465,7 +466,7 @@ class CapabilityLedger:
                     except ProbeDeferred as e:
                         print(
                             f"[yellow]ℹ could not ask '{model}' about images "
-                            f"right now ({e}); asking again next time[/yellow]"
+                            f"right now ({escape(redact(e))}); asking again next time[/yellow]"
                         )
                         return "deferred"
                     self.vision[model] = (
@@ -482,7 +483,7 @@ class CapabilityLedger:
             print(PROBE_METHOD_MESSAGES[stored].format(model=model))
         elif not stored:
             print(
-                f"[yellow]ℹ '{model}' doesn't apply JSON schema ({verdict}), "
+                f"[yellow]ℹ '{model}' doesn't apply JSON schema ({escape(redact(verdict))}), "
                 f"using delimiter method[/yellow]"
             )
 
@@ -493,7 +494,7 @@ class CapabilityLedger:
             self.deferred.add(model)
         if first_time:
             print(
-                f"[yellow]ℹ could not probe '{model}' right now ({error}); "
+                f"[yellow]ℹ could not probe '{model}' right now ({escape(redact(error))}); "
                 f"using the delimiter method until the endpoint answers[/yellow]"
             )
 
@@ -525,12 +526,12 @@ class CapabilityLedger:
             if not already_demoted:
                 print(
                     f"[yellow]ℹ '{model}' did not honor the JSON schema "
-                    f"({redact(reason)}); switching to the delimiter method[/yellow]"
+                    f"({escape(redact(reason))}); switching to the delimiter method[/yellow]"
                 )
         else:
             print(
                 f"[yellow]ℹ '{model}' did not honor the JSON schema "
-                f"({redact(reason)}); falling back for this one and trying structured "
+                f"({escape(redact(reason))}); falling back for this one and trying structured "
                 f"outputs once more[/yellow]"
             )
 
