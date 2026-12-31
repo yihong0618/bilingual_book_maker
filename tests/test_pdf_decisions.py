@@ -767,7 +767,8 @@ def test_an_outage_ends_the_question_at_the_deadline_and_the_pass_returns(
 
     # retried, patiently, and never past the deadline
     assert len(attempts) > 3
-    assert clock.now == 1120.0 and attempts[-1] == 1120.0
+    # the last wait ends at the deadline, and no request starts there
+    assert clock.now == 1120.0 and attempts[-1] == 1063.0
     assert max(clock.naps) <= 120
     # the question ended as a recorded failure, not an exception
     [call] = overlay.pages[1]["calls"]
