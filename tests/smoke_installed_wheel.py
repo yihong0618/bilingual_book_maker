@@ -25,6 +25,10 @@ def main():
             stdout=subprocess.DEVNULL,
         )
 
+    # No project file, no credentials, no requests.
+    route = cli.resolve_run_endpoint(cli.parse_args(["--provider", "siliconflow"]))
+    assert route.api_base == "https://api.siliconflow.cn/v1"
+
     FORMAT_DICT["faketest"] = FakeTranslator
     flags = ["--api_format", "faketest"]
     with tempfile.TemporaryDirectory() as directory:

@@ -81,7 +81,7 @@ CMD ["--help"]
 # `core`: the translator.
 FROM core-deps AS core
 COPY book_maker/ ./book_maker/
-COPY make_book.py ./
+COPY make_book.py bbm_providers.example.json ./
 
 # ---------------------------------------------------------------------------
 # `pdf`: core's dependencies + Pandoc + the PDF route's packages with PyTorch's CPU build.
@@ -105,7 +105,7 @@ COPY requirements-pdf-cpu.txt ./
 RUN pip install --no-cache-dir -r requirements-pdf-cpu.txt
 
 COPY book_maker/ ./book_maker/
-COPY make_book.py ./
+COPY make_book.py bbm_providers.example.json ./
 
 # ---------------------------------------------------------------------------
 # `pdf-cuda`: the official PyTorch image, whose torch, torchvision, triton
@@ -172,7 +172,7 @@ RUN python /tmp/torch_base_requirements.py --check-installed requirements-pdf-gp
     && rm /tmp/pip.log /tmp/requirements-pdf-torch-base.txt /tmp/torch_base_requirements.py
 
 COPY book_maker/ ./book_maker/
-COPY make_book.py ./
+COPY make_book.py bbm_providers.example.json ./
 
 RUN mkdir -p /app/log /app/batch_files \
     && chmod 777 /app/log /app/batch_files

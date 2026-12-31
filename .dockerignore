@@ -3,6 +3,7 @@
 
 !book_maker
 !make_book.py
+!bbm_providers.example.json
 !requirements.txt
 # the pdf and pdf-cuda stages' pins. This file is an ALLOWLIST: a requirements file that
 # is not named here is not in the build context, and the stage's COPY fails

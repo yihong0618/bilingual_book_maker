@@ -138,11 +138,7 @@ def _is_placeholder(provider):
 
 
 def _load_example_config():
-    """The shipped entries, minus the ones that are templates.
-
-    A missing file is not an error: it is absent from a pip install, which
-    only packages `book_maker`.
-    """
+    """The shipped entries, minus the ones that are templates."""
     config = _load_json_file(EXAMPLE_CONFIG_PATH)
     if not config:
         return None
