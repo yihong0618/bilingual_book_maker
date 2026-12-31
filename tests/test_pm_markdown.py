@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from book_maker.files import sha256_bytes
+
 from book_maker.loader.md_loader import MarkdownBookLoader, MarkdownCheckpointRefused
 from book_maker.translator.claude_batch import state_path_beside
 
@@ -18,9 +20,11 @@ class Model:
         self.calls.append(text)
         if self.session:
             self.handoff_path.write_text("report")
+            self.handoff_sha256 = sha256_bytes(b"report")
         return text
 
-    def restore_session_handoff(self):
+    def restore_session_handoff(self, *, expected_sha256):
+        assert expected_sha256 == sha256_bytes(b"report")
         self.restored = True
         return True
 
@@ -131,6 +135,7 @@ def test_session(tmp_path, changed, capsys):
         obj.translate_model.handoff_path.write_text("other")
     resumed = loader(tmp_path, resume=True, **opts)
     resumed.make_bilingual_book()
+    assert len(resumed.translate_model.calls) == 1
     assert resumed.translate_model.restored is not changed
     if changed:
         assert "fresh" in capsys.readouterr().out

@@ -144,8 +144,9 @@ def test_translation_only_chapters(tmp_path, monkeypatch):
         assert b">fr</dc:language>" in z.read("EPUB/content.opf")
 
 
-@pytest.mark.parametrize("change", ["none", "snapshot", "pins"])
-def test_pdf_resume_binds_terms_and_handoff(tmp_path, change):
+@pytest.mark.parametrize("change", ["none", "snapshot", "legacy", "pins"])
+def test_pdf_resume_binds_terms_and_handoff(tmp_path, change, capsys):
+    from book_maker.files import sha256_bytes
     from types import SimpleNamespace
     from book_maker.session_context import schedule_handoff, checkpoint_handoffs
     from book_maker.loader.plain_progress import PlainCheckpointRefused
@@ -158,10 +159,15 @@ def test_pdf_resume_binds_terms_and_handoff(tmp_path, change):
             self.path = handoff_path
 
         def translate(self, text):
-            schedule_handoff(lambda: self.path.write_text("mine"))
+            def save():
+                self.path.write_text("mine")
+                self.handoff_sha256 = sha256_bytes(b"mine")
+
+            schedule_handoff(save)
             return super().translate(text)
 
-        def restore_session_handoff(self):
+        def restore_session_handoff(self, *, expected_sha256):
+            assert expected_sha256 == sha256_bytes(b"mine")
             self.restored = True
             return True
 
@@ -180,7 +186,16 @@ def test_pdf_resume_binds_terms_and_handoff(tmp_path, change):
         )
 
     with checkpoint_handoffs():
-        loader(False, "A").make_bilingual_book()
+        first = loader(False, "A")
+        first.make_bilingual_book()
+    if change == "legacy":
+        import json
+        from pathlib import Path
+
+        cache = Path(first.bin_path)
+        state = json.loads(cache.read_bytes())
+        del state["handoff_sha256"]
+        cache.write_text(json.dumps(state))
     if change == "snapshot":
         (tmp_path / "sample_handoff.md").write_text("foreign")
     if change == "pins":
@@ -188,8 +203,12 @@ def test_pdf_resume_binds_terms_and_handoff(tmp_path, change):
             loader(True, "B").make_bilingual_book()
     else:
         resumed = loader(True, "A")
+        resumed.translate_model.translate = lambda _: pytest.fail("repaid")
         resumed.make_bilingual_book()
         assert resumed.translate_model.restored == (change == "none")
+        assert ("starts fresh" in capsys.readouterr().out) == (
+            change in ("snapshot", "legacy")
+        )
 
 
 def test_notice_for_a_textless_page(tmp_path, capsys):

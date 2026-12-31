@@ -481,6 +481,7 @@ class EPUBBookLoader(BaseBookLoader):
         self._progress_lock = Lock()
         self._pending_translation_results = {}
         self._last_saved_progress = 0
+        self._handoff_digest = None
         self._checkpoint_job_ids = []
         self._planned_job_ids = []
         self.set_parallel_workers(parallel_workers)
@@ -1253,7 +1254,15 @@ class EPUBBookLoader(BaseBookLoader):
             return
         restore = getattr(self.translate_model, "restore_session_handoff", None)
         if restore is not None:
-            restore()
+            restore(expected_sha256=self._handoff_digest)
+
+    def _after_checkpoint(self):
+        after_checkpoint()
+        # The last request can itself trigger a new report. Only the
+        # translator that wrote it can attest to the bytes on disk.
+        digest = getattr(self.translate_model, "handoff_sha256", None)
+        if digest and digest != self._handoff_digest:
+            self._save_progress()
 
     def _narrate_session_compact_budget(self):
         """Say once what window this session run compacts at.
@@ -2923,7 +2932,7 @@ class EPUBBookLoader(BaseBookLoader):
                 self._save_progress()
         else:
             self._save_progress()
-        after_checkpoint()
+        self._after_checkpoint()
         return index, processed_count
 
     def _tag_answers(self, jobs, translator):
@@ -2995,7 +3004,7 @@ class EPUBBookLoader(BaseBookLoader):
             if not parallel:
                 if fresh and self.accumulated_num == 1:
                     self._save_progress()
-                    after_checkpoint()
+                    self._after_checkpoint()
                 pbar.update(len(chunk))
                 self._show_usage(pbar)
 
@@ -3558,10 +3567,6 @@ class EPUBBookLoader(BaseBookLoader):
         # or by another model) is not this run's to continue.
         self.select_checkpoint_mode(self.plan_auto)
         self._check_resume_run_fingerprint()
-        # And after it, never before: the fingerprint is what says this
-        # checkpoint is this run's to continue, so a handoff left beside the
-        # book must not seed anything until that has been agreed.
-        self._restore_session_handoff()
         self.helper = EPUBBookLoaderHelper(
             self.translate_model,
             self.accumulated_num,
@@ -3656,6 +3661,8 @@ class EPUBBookLoader(BaseBookLoader):
                         raise EpubProgressError(
                             f"Sentence count changed in {self.bin_path}; restore the source or omit --resume to restart."
                         )
+        # Check the settings, plan and source jobs before seeding a session.
+        self._restore_session_handoff()
         # The plan is the single source of truth for progress and execution.
         all_p_length = sum(len(plan.jobs) for plan in chapter_plans)
         self._report_test_slice_requests(chapter_plans, all_p_length)
@@ -3849,6 +3856,7 @@ class EPUBBookLoader(BaseBookLoader):
                 state["job_ids"]
             ) != len(state["translations"]):
                 raise ValueError("Invalid EPUB resume checkpoint job identities")
+            self._handoff_digest = state.get("handoff_sha256")
             self._saved_sentence_mode = state.get("sentence_mode")
             if self._saved_sentence_mode is not None and not isinstance(
                 self._saved_sentence_mode, bool
@@ -3970,8 +3978,10 @@ class EPUBBookLoader(BaseBookLoader):
                 "Cannot save EPUB progress before planning translation jobs"
             )
         try:
+            self._handoff_digest = getattr(self.translate_model, "handoff_sha256", None)
             payload = {
                 "version": self.CHECKPOINT_VERSION,
+                "handoff_sha256": self._handoff_digest,
                 "order": self.CHECKPOINT_ORDER,
                 "job_ids": completed_job_ids,
                 "translations": self.p_to_save,

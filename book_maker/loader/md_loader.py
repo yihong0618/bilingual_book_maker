@@ -154,9 +154,6 @@ class MarkdownBookLoader(BaseBookLoader):
         ]
         self._session_requested = context_flag and context_mode == "session"
         self._handoff_digest = None
-        self._initial_report = (
-            self._report_version() if self._session_requested else None
-        )
         self.is_test = is_test
         self.p_to_save = []
         self.bilingual_result = []
@@ -256,34 +253,29 @@ class MarkdownBookLoader(BaseBookLoader):
             )
         )
 
-    def _report_version(self):
-        try:
-            stat = self._handoff.stat()
-            return stat.st_ino, stat.st_mtime_ns
-        except FileNotFoundError:
-            return None
-
     def _restore_report(self):
         restore = getattr(self.translate_model, "restore_session_handoff", None)
-        if (
-            self._saved_report
-            and restore
-            and self._handoff.is_file()
-            and self._saved_report == self._report_digest()
-            and restore()
-        ):
-            self._handoff_digest = self._saved_report
-            return
+        if self._saved_report and restore:
+            try:
+                digest = sha256_file(self._handoff)
+            except OSError:
+                digest = None
+            if digest and self._saved_report == self._report_digest(digest):
+                # Keep the existing bundle/settings binding. Check those
+                # same bytes again when parsing the seed.
+                if restore(expected_sha256=digest):
+                    self._handoff_digest = self._saved_report
+                return
         print("No matching handoff; the resumed session starts fresh.")
 
-    def _report_digest(self):
+    def _report_digest(self, digest):
         return sha256_text(
             json.dumps(
                 [
                     self._checkpoint_source,
                     self._settings_digest,
                     getattr(self, "_endpoint", ()),
-                    sha256_file(self._handoff),
+                    digest,
                 ]
             )
         )
@@ -677,10 +669,10 @@ class MarkdownBookLoader(BaseBookLoader):
                 pbar.update(1)
             after_checkpoint()
             if self._session_requested:
-                version = self._report_version()
-                if version and version != self._initial_report:
-                    self._initial_report = version
-                    self._handoff_digest = self._report_digest()
+                digest = getattr(model, "handoff_sha256", None)
+                report = self._report_digest(digest) if digest else None
+                if report and report != self._handoff_digest:
+                    self._handoff_digest = report
                     self._save_progress()
 
         try:

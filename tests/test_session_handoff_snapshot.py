@@ -22,6 +22,7 @@ Design: docs/260913-feat-SESSION_HANDOFF_SNAPSHOT_SEED_BOUNDS.md.
 
 import os
 import re
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -29,6 +30,7 @@ import pytest
 from openai import BadRequestError
 
 from book_maker.cli import MIN_COMPACT_BUDGET
+from book_maker.files import sha256_file
 from book_maker.glossary import Glossary
 from book_maker.loader.epub_loader import EPUBBookLoader
 from book_maker.session_context import (
@@ -1180,6 +1182,8 @@ def _loader(**kwargs):
     loader.resume = kwargs.get("resume", True)
     loader.context_mode = kwargs.get("context_mode", "session")
     loader.translate_model = kwargs["translate_model"]
+    path = loader.translate_model.handoff_path
+    loader._handoff_digest = sha256_file(path) if Path(path).exists() else None
     return loader
 
 
@@ -1289,7 +1293,7 @@ class TestResumeReadsTheSnapshotBack:
         capsys.readouterr()  # the translator's own setup lines
         _loader(translate_model=t)._restore_session_handoff()
         assert t.session.messages() == []
-        assert capsys.readouterr().out == ""
+        assert "starts fresh" in capsys.readouterr().out
 
     def test_an_old_log_does_not_seed_a_resumed_run(self, tmp_path, capsys):
         path = tmp_path / "book_handoff.md"

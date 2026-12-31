@@ -317,3 +317,52 @@ def test_old_tag_cache_resumes_without_payment(tmp_path, monkeypatch):
     again.make_bilingual_book()
     assert not again.translate_model.calls
     assert "<T>Original</T>" in paragraphs(output)
+
+
+@pytest.mark.parametrize("plan", [False, True])
+def test_session_report_follows_checkpoint(tmp_path, monkeypatch, plan):
+    from book_maker.files import sha256_file
+    from book_maker.session_context import checkpoint_handoffs, schedule_handoff
+    from test_session_mode_translator import _translator
+
+    path = tmp_path / "book_handoff.md"
+
+    def run(resume):
+        loader, _ = _make_loader(
+            tmp_path, monkeypatch, [("a.xhtml", ["A paragraph."])], resume=resume
+        )
+        if plan:
+            loader.plan_mode = True
+            loader.plan_classify = "all"
+            loader.translate_tags = "auto"
+        loader.context_mode = "session"
+        model = loader.translate_model = _translator(handoff_path=path)
+
+        def translate(text):
+            from book_maker.session_context import HandoffReport
+
+            assert not resume, "already translated"
+            schedule_handoff(
+                lambda: model._write_session_handoff(
+                    HandoffReport(1, "Original report.")
+                )
+            )
+            return "Translated."
+
+        model.translate = translate
+        with checkpoint_handoffs():
+            loader.make_bilingual_book()
+        return loader
+
+    first = run(False)
+    cache = Path(first.bin_path)
+    saved = pickle.loads(cache.read_bytes())
+    assert saved["handoff_sha256"] == sha256_file(path)
+    assert run(True).translate_model.session.messages()
+    old = path.read_bytes()
+    path.write_bytes(old.replace(b"Original report.", b"Foreign report."))
+    assert not run(True).translate_model.session.messages()
+    path.write_bytes(old)
+    del saved["handoff_sha256"]
+    cache.write_bytes(pickle.dumps(saved))
+    assert not run(True).translate_model.session.messages()

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from tqdm import tqdm
 
-from book_maker.session_context import after_checkpoint, handoff_due
+from book_maker.session_context import after_checkpoint
 from book_maker.files import sha256_file, sha256_text
 from book_maker.redaction import redact
 from book_maker.request_retry import refused_by_provider
@@ -420,26 +420,25 @@ class PDFBookLoader(BaseBookLoader):
                     raise ValueError
                 self.p_to_save = saved
                 digest = state.get("handoff_sha256")
-            if saved and self._session and digest and digest == self._snapshot_hash():
+            if saved and self._session:
                 restore = getattr(self.translate_model, "restore_session_handoff", None)
-                if restore and restore():
-                    self._snapshot_digest = digest
+                if restore and digest and digest == self._snapshot_hash():
+                    if restore(expected_sha256=digest):
+                        self._snapshot_digest = digest
+                else:
+                    print("No matching handoff; the resumed session starts fresh.")
         try:
             for index, text in enumerate(tqdm(batches, desc="Translating", unit="b")):
                 if index < len(self.p_to_save):
                     continue
                 self.p_to_save.append(translate_text(self.translate_model, text))
                 self._save_progress()
-                # A pre-existing same-stem handoff does not prove ownership.
-                if self._session and handoff_due():
-                    before = self._snapshot_hash()
-                    after_checkpoint()
-                    current = self._snapshot_hash()
-                    if current != before:
-                        self._snapshot_digest = current
+                after_checkpoint()
+                if self._session:
+                    digest = getattr(self.translate_model, "handoff_sha256", None)
+                    if digest and digest != self._snapshot_digest:
+                        self._snapshot_digest = digest
                         self._save_progress()
-                else:
-                    after_checkpoint()
             self.bilingual_result = self._render_batches(batches)
 
             txt_out = (
