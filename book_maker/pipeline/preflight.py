@@ -536,6 +536,10 @@ class _Walker:
             return
         if not resolved.is_file():
             self.problem(f"missing link target {target!r}")
+        else:
+            self.problem(
+                f"local file link {target!r} cannot be packaged in the EPUB; use an internal anchor or a web link"
+            )
 
     def resolve_anchors(self):
         known = {identifier for _, _, identifier in self.report.headings if identifier}

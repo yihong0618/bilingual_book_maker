@@ -44,7 +44,7 @@ STAGE = "import"
 
 # Consume code before looking for image or link syntax inside it.
 INLINE_REFERENCE = re.compile(
-    r"(?<![`\\])(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)"
+    r"(?<![`\\])(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)"
     r"|(?P<label>!?\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\()"
     r"(?P<target><[^>\n]*>[^)\n]*|(?:[^()\n]|\([^()\n]*\))+)\)"
 )
@@ -283,18 +283,31 @@ def _relocate_assets(text, source_dir, bundle):
         mapping[path] = relative
         return f"{prefix}{_join_target(relative, title)}{suffix}"
 
+    # An inline code span can cross a soft line break. Match over a
+    # paragraph, never across a blank line or a code fence.
     fence = None
     lines = []
+    paragraph = []
+
+    def flush():
+        if paragraph:
+            lines.append(INLINE_REFERENCE.sub(relocate, "".join(paragraph)))
+            paragraph.clear()
+
     for line in text.splitlines(keepends=True):
         content = line.rstrip("\r\n")
         if fence is not None:
+            lines.append(line)
             if closes_code_fence(fence, content):
                 fence = None
         else:
             fence = code_fence_opening(content)
-            if not fence:
-                line = INLINE_REFERENCE.sub(relocate, line)
-        lines.append(line)
+            if fence or not content.strip():
+                flush()
+                lines.append(line)
+            else:
+                paragraph.append(line)
+    flush()
     return "".join(lines), copied
 
 

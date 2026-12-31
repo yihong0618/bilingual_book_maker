@@ -46,6 +46,13 @@ class MarkdownBatch:
     block_lines: tuple = ()
 
 
+# The same inline picture must survive model protection and be removed
+# exactly once from the translated copy of a reading edition.
+INLINE_IMAGE = (
+    r"!\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))*)\)"
+)
+
+
 MARKDOWN_CHECKPOINT_REFUSED = (
     "Cannot resume from {path}: invalid checkpoint or different source, settings or batching. "
     "Restore the matching source, settings and checkpoint, or move the checkpoint "
@@ -456,7 +463,7 @@ class MarkdownBookLoader(BaseBookLoader):
             bool(re.match(r"^\{\d+\}-+$", stripped_line))
             or bool(
                 re.fullmatch(
-                    r"!\[(?:[^\[\]]|\[[^\]]*\])*\]\((?:<[^>]+>|(?:[^()]|\([^()]*\))*)\)(?:\s*\{[^}]*\})?",
+                    INLINE_IMAGE + r"(?:\s*\{[^}]*\})?",
                     stripped_line,
                 )
             )
@@ -1014,7 +1021,7 @@ class MarkdownBookLoader(BaseBookLoader):
             return token
 
         patterns = [
-            (r"!\[[^\]\n]*\]\([^)]+\)", 0),
+            (INLINE_IMAGE, 0),
             (r"\[[^\]\n]+\]\([^)]+\)", 0),
             (r"(?<!`)`[^`\n]+`(?!`)", 0),
             (r"<https?://[^>\s]+>", 0),

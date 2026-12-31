@@ -30,7 +30,7 @@ from collections import Counter
 from pathlib import Path
 
 from book_maker.loader.disclosure import CREDIT_CLASS, CREDIT_PREFIX, credit_name
-from book_maker.loader.md_loader import MarkdownBookLoader
+from book_maker.loader.md_loader import INLINE_IMAGE, MarkdownBookLoader
 from book_maker.markdown_spans import CODE_SPAN, MATH_SPANS
 from book_maker.redaction import redact
 from book_maker.translation_checks import suspected_echo
@@ -96,14 +96,14 @@ FENCE = re.compile(r"`{3,}|~{3,}")
 INLINE_TAG = re.compile(r"<(/?)(sup|sub|b|i|em|strong|u|small)\b[^>]*?(/?)>", re.I)
 # Kept whole while a translation's tags are judged: a note mark that came
 # back whole from its token, and a code span, whose `<b>` is its text.
-KEPT_WHOLE = re.compile(f"{NOTE_MARK}|(?P<ticks>`+)[^`\n].*?(?P=ticks)", re.I)
+KEPT_WHOLE = re.compile(
+    f"{NOTE_MARK}|(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)", re.I | re.DOTALL
+)
 
 # Removed from the translated copy of a paragraph. The image belongs to the
 # source block above it -- one picture, not two -- and a second footnote
 # reference would make Pandoc emit the definition twice.
-TRANSLATION_ONLY_DROP = re.compile(
-    r"!\[[^\]\n]*\]\((?:<[^>\n]*>|[^)\s]+)(?:\s+\"[^\"\n]*\")?\)" r"|\[\^[^\]\s]+\]"
-)
+TRANSLATION_ONLY_DROP = re.compile(INLINE_IMAGE + r"|\[\^[^\]\s]+\]")
 
 
 # What Pandoc takes for a list item at the start of a block: a bullet, or an

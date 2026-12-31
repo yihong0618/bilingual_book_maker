@@ -41,3 +41,26 @@ def test_quote_list():
 def test_url(mark):
     text = "https://example.org" + mark + "中文,後文"
     assert full_width(text).text == text.replace(",", "，")
+
+
+def test_multiline_code(tmp_path):
+    text = "A `literal\n![](missing.png)` example."
+    assert _relocate_assets(text, tmp_path, Bundle(tmp_path / "bundle")) == (text, [])
+
+
+def test_nested_reference_stays_whole_when_translating():
+    image = "![[alt]](<assets/a (2).png>)"
+    text = image + " prose."
+    protected, refs = ReadingEditionMarkdownLoader._protect_inline_markdown(text)
+    assert list(refs.values()) == [image]
+    assert protected.endswith(" prose.")
+    assert ReadingEditionMarkdownLoader._translation_text(text, text) == "prose."
+
+
+def test_local_link_is_not_silently_broken(tmp_path):
+    from book_maker.pipeline.preflight import inspect
+    from pipeline_helpers import pandoc_or_skip
+
+    (tmp_path / "notes.html").write_text("note")
+    report = inspect("[notes](notes.html#part)", root=tmp_path, pandoc=pandoc_or_skip())
+    assert any("notes.html#part" in problem.kind for problem in report.problems)
