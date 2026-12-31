@@ -443,6 +443,16 @@ def _sdk_address(api_format, *, announce=False):
     return base
 
 
+def _sdk_key_allowed(name, api_format, api_base):
+    # A vendor fallback (including a shipped provider's env_key) must not
+    # repurpose the credential of a gateway selected in the environment.
+    for vendor, (variable, key) in _SDK_PAIRS.items():
+        if name == key and env.get(variable):
+            paired = _sdk_address(vendor)
+            return bool(paired) and _same_address(api_base, api_format, paired, vendor)
+    return True
+
+
 def _vendor_keys(api_format, api_base):
     if is_local_endpoint(api_base):
         return ()
@@ -482,7 +492,11 @@ def resolve_api_key(
     names = tuple(extra_env_keys)
     if flag == "--key":
         names += ("BBM_API_KEY",)
-    names = tuple(dict.fromkeys(names + _vendor_keys(api_format, api_base)))
+    names = tuple(
+        name
+        for name in dict.fromkeys(names + _vendor_keys(api_format, api_base))
+        if _sdk_key_allowed(name, api_format, api_base)
+    )
     for name in names:
         if env.get(name, "").strip():
             return env[name]
@@ -757,7 +771,12 @@ def _key(explicit, bound, choice, run, with_key, flag):
         choice.api_base, choice.api_format, bound[1], bound[2]
     )
     if choice.api_format == JEV_FORMAT:
-        names = ((bound[0],) if bound_here else ()) + jev_env_keys(choice.api_base)
+        names = (
+            (bound[0],)
+            if bound_here
+            and _sdk_key_allowed(bound[0], choice.api_format, choice.api_base)
+            else ()
+        ) + jev_env_keys(choice.api_base)
         found = next((env[n] for n in names if env.get(n)), "")
         if found:
             return found

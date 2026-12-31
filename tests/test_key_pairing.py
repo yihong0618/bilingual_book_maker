@@ -163,3 +163,31 @@ def test_missing_fixed_engine_credential_names_the_recipient(fmt, host, monkeypa
     with pytest.raises(SystemExit) as stopped:
         endpoints.resolve_api_key(fmt, None, "")
     assert host in str(stopped.value) and "--key" in str(stopped.value)
+
+
+@pytest.mark.parametrize("fmt", ["openai", "anthropic", "gemini"])
+def test_sdk_gateway_key_is_not_a_vendor_fallback(monkeypatch, fmt):
+    variable, key = endpoints._SDK_PAIRS[fmt]
+    for name in endpoints.FORMAT_ENV_KEYS[fmt]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(variable, "https://gateway.example")
+    monkeypatch.setenv(key, "gateway-only")
+    official = endpoints._VENDOR_BASES[fmt]
+    args = cli.parse_args(["--api_format", fmt, "--api_base", official])
+    with pytest.raises(SystemExit, match="--key"):
+        endpoints.resolve_run_endpoint(args).bind_run_key(None)
+
+    with pytest.raises(SystemExit, match="--key"):
+        endpoints.resolve_api_key(fmt, None, official, (key,))
+    if fmt == "anthropic":
+        return  # Sidecars with their own base require the OpenAI wire.
+    run = endpoints.run_choice("m", "https://gateway.example", "gateway-only", fmt)
+    for kind, resolve in [
+        ("img", endpoints.resolve_image_endpoint),
+        ("classify", endpoints.resolve_classify_endpoint),
+    ]:
+        args = cli.parse_args(
+            [f"--{kind}-model", "judge", f"--{kind}-base-url", official]
+        )
+        with pytest.raises(SystemExit, match=f"--{kind}-key"):
+            resolve(args, run, None)
