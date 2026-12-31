@@ -896,11 +896,17 @@ def test_an_empty_reply_that_is_not_a_block_is_asked_again(
     assert model.model == "gemini-a"
 
 
-def test_a_single_reply_with_text_is_kept_whatever_stopped_it(monkeypatch, waits):
+def test_a_single_reply_with_text_is_kept_whatever_stopped_it(
+    monkeypatch, waits, capsys
+):
     wire = Wire([("response", gemini_blocked("SAFETY", text="部分译文"))])
     model = build_gemini(monkeypatch, wire)
     assert model.translate("A paragraph.") == "部分译文"
     assert len(wire.sent) == 1
+    warnings = [
+        line for line in capsys.readouterr().out.splitlines() if "SAFETY" in line
+    ]
+    assert len(warnings) == 1 and "A paragraph." in warnings[0]
 
 
 # ------------------------------------------- TranSmart's analysis request

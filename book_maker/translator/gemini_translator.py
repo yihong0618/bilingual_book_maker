@@ -491,9 +491,9 @@ class Gemini(Base):
         text is kept whatever its finish reason, as before.
         """
         t_text = self._extract_translation_text(response.text or "")
-        if t_text:
-            return t_text
         reason = _block_reason(response)
+        if t_text:
+            return t_text, reason
         if reason:
             raise _Blocked(reason)
         raise ValueError(
@@ -508,10 +508,13 @@ class Gemini(Base):
         if len(text_list) > 1 and text_list[0].isdigit():
             paragraph_num = text_list[0]
 
-        t_text = self._ask(self._user_content(text), self._read_translation)
+        t_text, blocked = self._ask(self._user_content(text), self._read_translation)
         # Restore paragraph number if present
         if paragraph_num and t_text.splitlines()[0].strip() != paragraph_num:
             t_text = f"{paragraph_num}\n{t_text}"
+        if blocked:
+            self._warn_translation(text, f"Gemini {blocked} fragment")
+            return t_text
         return self._checked_translation(text, t_text)
 
     # ------------------------------------------------- plan classification

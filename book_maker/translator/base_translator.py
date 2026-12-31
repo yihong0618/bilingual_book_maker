@@ -1336,9 +1336,15 @@ class Base(ABC):
             reason = "possible refusal"
         else:
             return answer
-        preview = " ".join(redact(text).split())[:36]
-        print(f"[yellow]Check {reason} for “{escape(preview)}”[/yellow]")
+        Base._warn_translation(text, reason)
         return answer
+
+    @staticmethod
+    def _warn_translation(source, reason):
+        preview = " ".join(redact(source).split())[:36]
+        print(
+            f"[yellow]Check {escape(redact(reason))} for “{escape(preview)}”[/yellow]"
+        )
 
     @staticmethod
     def _check_batch(texts, replies):
