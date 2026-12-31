@@ -348,3 +348,57 @@ def test_a_plan_the_walk_gave_up_is_given_up_by_the_real_pass_too(
     assert fake.live == []
     assert batched_keys(fake) == list(dict.fromkeys(live_keys(live)))
     assert book_text(bilingual(batch_dir)) == book_text(bilingual(live_dir))
+
+
+def test_legacy_environment_gateway_recovers_paid_batch(tmp_path, monkeypatch):
+    import json
+    from book_maker.cli import main
+
+    book = write_epub(tmp_path / "book.epub")
+    args = [
+        "--book_name",
+        str(book),
+        "--api_format",
+        "anthropic",
+        "--key",
+        "sk-test",
+        "--model",
+        "claude-sonnet-5-5",
+        "--plan-classify",
+        "none",
+        "--batch-api",
+    ]
+    fake = FakeAnthropic()
+    fake.processing_polls = 0
+    gateway = "https://gateway.invalid"
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", gateway)
+    with patch(
+        "book_maker.translator.claude_translator.Anthropic", return_value=fake
+    ) as sdk:
+        with patch.object(
+            fake.messages.batches, "retrieve", side_effect=KeyboardInterrupt
+        ):
+            with pytest.raises(KeyboardInterrupt):
+                main(args)
+        path = tmp_path / ".book.temp.claude-batch.json"
+        receipt = json.loads(path.read_bytes())
+        # 1.3.4 used the SDK gateway but recorded the default address.
+        receipt["endpoint"] = "https://api.anthropic.com"
+        receipt.pop("endpoint_digest", None)
+        path.write_text(json.dumps(receipt))
+        with pytest.raises(SystemExit):
+            main([*args, "--api_base", gateway])
+        assert not fake.retrieved
+
+        main(args)
+        assert sdk.call_args.kwargs["base_url"] == gateway
+        assert len(fake.created) == fake.retrieved == 1 and not fake.live
+        assert "ZH<Chapter 2 paragraph 1 says something.>" in " ".join(
+            book_text(bilingual(tmp_path))
+        )
+        assert json.loads(path.read_bytes())["endpoint"] == gateway
+
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://another.invalid")
+        with pytest.raises(SystemExit):
+            main(args)
+        assert len(fake.created) == fake.retrieved == 1 and not fake.live

@@ -1427,7 +1427,7 @@ def message_batch_state_path(loader):
     return state_path_beside(loader.bin_path)
 
 
-def attach_message_batches(loader):
+def attach_message_batches(loader, *, environment_base=False):
     """`--batch-api`: route the loader's translator through a batch queue."""
     from book_maker.translator.claude_batch import BatchFailed, ClaudeBatchQueue
 
@@ -1435,7 +1435,10 @@ def attach_message_batches(loader):
     path = message_batch_state_path(loader)
     try:
         queue = ClaudeBatchQueue(
-            path, endpoint=translator.api_url, model=translator.model
+            path,
+            endpoint=translator.api_url,
+            model=translator.model,
+            environment_base=environment_base,
         )
     except BatchFailed as err:
         print(f"[bold red]Error: {escape(str(err))}[/bold red]")
@@ -2091,7 +2094,7 @@ def _run_command(argv, markdown_loader_class):
     if options.batch_use_flag:
         e.batch_use_flag = options.batch_use_flag
     if options.batch_api:
-        attach_message_batches(e)
+        attach_message_batches(e, environment_base=run.environment_base)
 
     if separate and hasattr(e, "classify_translator"):
         run_translator = e.translate_model

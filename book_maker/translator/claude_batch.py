@@ -155,7 +155,9 @@ class ClaudeBatchQueue:
     COLLECT = "collect"
     REPLAY = "replay"
 
-    def __init__(self, state_path, *, endpoint, model, sleep=time.sleep):
+    def __init__(
+        self, state_path, *, endpoint, model, sleep=time.sleep, environment_base=False
+    ):
         self.state_path = Path(state_path)
         self.endpoint = endpoint
         self.model = model
@@ -166,7 +168,8 @@ class ClaudeBatchQueue:
         self.collected_extra_body = None
         self.pending = {}
         self.sleep = sleep
-        self.state = self._load()
+        self._legacy_gateway = False
+        self.state = self._load(environment_base)
 
     # -- the translator's side ----------------------------------------
     def request(self, params):
@@ -209,9 +212,22 @@ class ClaudeBatchQueue:
         """
         self._refuse_unknown_submission()
         client = client.with_options(max_retries=0)
+        if self._legacy_gateway:
+            # Resolve old IDs (and check their result keys) before spending
+            # anything at an address the old receipt could not identify.
+            print(
+                "The old receipt did not record ANTHROPIC_BASE_URL. "
+                "Recovering its batches with the current setting."
+            )
+            self._collect_batches(client, note_usage)
         keys = [key for key in self.pending if not self._submitted(key)]
         for chunk in self._chunks(keys):
             self._submit(client, chunk)
+        self._collect_batches(client, note_usage)
+        self.pending = {}
+        self.mode = self.REPLAY
+
+    def _collect_batches(self, client, note_usage):
         for batch in self.state["batches"]:
             if batch.get("collected"):
                 # Earlier versions marked a clean but short download complete.
@@ -222,8 +238,6 @@ class ClaudeBatchQueue:
                 )
             self._wait(client, batch)
             self._collect(client, batch, note_usage)
-        self.pending = {}
-        self.mode = self.REPLAY
 
     def summary(self):
         results = self.state["results"].values()
@@ -231,14 +245,22 @@ class ClaudeBatchQueue:
         return good, len(self.state["results"]) - good
 
     # -- state ----------------------------------------------------------
-    def _load(self):
+    def _load(self, environment_base):
         if self.state_path.is_file():
             state = json.loads(self.state_path.read_text(encoding="utf-8"))
             recorded = state.get("endpoint", "")
             identity = state.get("endpoint_digest", request_key(recorded))
-            if (
-                identity != request_key(self.endpoint)
-                or state.get("model") != self.model
+            # 1.3.4 let the SDK resolve ANTHROPIC_BASE_URL but wrote the
+            # default host. An explicit override never gets this exception.
+            self._legacy_gateway = (
+                environment_base
+                and recorded == "https://api.anthropic.com"
+                and recorded != self.endpoint
+                and "endpoint_digest" not in state
+                and bool(state.get("batches"))
+            )
+            if state.get("model") != self.model or (
+                identity != request_key(self.endpoint) and not self._legacy_gateway
             ):
                 raise BatchFailed(
                     STATE_OTHER_ENDPOINT.format(
@@ -263,11 +285,11 @@ class ClaudeBatchQueue:
         }
 
     def _endpoint_fields(self):
-        address = public_address(self.endpoint)
-        fields = {"endpoint": address}
-        if address != self.endpoint:
-            fields["endpoint_digest"] = request_key(self.endpoint)
-        return fields
+        # Bind even a default-host receipt so it cannot be mistaken for 1.3.4.
+        return {
+            "endpoint": public_address(self.endpoint),
+            "endpoint_digest": request_key(self.endpoint),
+        }
 
     def _save(self):
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
