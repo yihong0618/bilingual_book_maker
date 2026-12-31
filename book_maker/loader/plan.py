@@ -57,6 +57,7 @@ from ebooklib import ITEM_DOCUMENT
 
 from ..files import sha256_file
 from ..utils import num_tokens_from_text
+from .epub_content import parse_chapter
 from .helper import is_pure_url
 from .markers import (
     INLINE_MARKER_MAX_CHARS,
@@ -2187,8 +2188,6 @@ def build_plan(
     File-filter semantics mirror the loader's process_item: an only-list
     wins outright; the exclude-list applies only when no only-list is given.
     """
-    from bs4 import BeautifulSoup
-
     css_index = BookCss(book)
     files = []
     next_group_id = 0
@@ -2198,7 +2197,7 @@ def build_plan(
                 continue
         elif exclude_files and item.file_name in exclude_files:
             continue
-        soup = BeautifulSoup(item.content, "html.parser")
+        soup = parse_chapter(item.content)
         fp, next_group_id = partition_file(
             soup,
             css_index.resolver_for(item.file_name, soup),

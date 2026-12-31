@@ -19,7 +19,6 @@ import traceback
 from threading import Lock
 from urllib.parse import quote
 
-from bs4 import BeautifulSoup as bs
 from bs4 import Tag
 from bs4.element import NavigableString
 from ebooklib import ITEM_DOCUMENT, epub
@@ -46,6 +45,7 @@ from book_maker.utils import (
 )
 
 from . import epub_io
+from .epub_content import parse_chapter, serialize_chapter
 from .base_loader import BaseBookLoader
 from .helper import (
     stamp_translation,
@@ -2057,7 +2057,7 @@ class EPUBBookLoader(BaseBookLoader):
         key = item.file_name
         cached = self._plan_partitions.get(key)
         if cached is None:
-            soup = bs(item.content, "html.parser")
+            soup = parse_chapter(item.content)
             cached = (soup, self._partition_item(soup, key))
         if consume:
             self._plan_partitions.pop(key, None)
@@ -3037,8 +3037,7 @@ class EPUBBookLoader(BaseBookLoader):
         matching_items = []
 
         for item in book.get_items_of_type(ITEM_DOCUMENT):
-            content = item.get_content()
-            soup = bs(content, "html.parser")
+            soup = parse_chapter(item.content)
             if search_string in soup.get_text():
                 matching_items.append(item)
 
@@ -3078,10 +3077,8 @@ class EPUBBookLoader(BaseBookLoader):
         if ori_item is None:
             return
 
-        content_complete = complete_item.content
-        content_ori = ori_item.content
-        soup_complete = bs(content_complete, "html.parser")
-        soup_ori = bs(content_ori, "html.parser")
+        soup_complete = parse_chapter(complete_item.content)
+        soup_ori = parse_chapter(ori_item.content)
 
         p_list_complete = soup_complete.findAll(trans_taglist)
         p_list_ori = soup_ori.findAll(trans_taglist)
@@ -3136,7 +3133,7 @@ class EPUBBookLoader(BaseBookLoader):
             ):
                 new_book.add_item(item)
         if soup_complete:
-            complete_item.content = soup_complete.encode()
+            complete_item.content = serialize_chapter(soup_complete)
 
         index = self.process_item(
             complete_item,
@@ -3301,7 +3298,7 @@ class EPUBBookLoader(BaseBookLoader):
                     units, request_cap, request_budget
                 )
             else:
-                soup = bs(item.content, "html.parser")
+                soup = parse_chapter(item.content)
                 if should_translate:
                     candidate_nodes = soup.find_all(trans_taglist)
                     candidate_nodes = self.filter_nest_list(
@@ -3392,13 +3389,12 @@ class EPUBBookLoader(BaseBookLoader):
             index = self._process_plan_chunks(
                 chapter_plan.jobs, index, p_to_save_len, pbar
             )
-            item.content = chapter_plan.soup.encode(encoding="utf-8")
+            item.content = serialize_chapter(chapter_plan.soup)
             new_book.add_item(item)
             return index
 
         if chapter_plan is None:
-            content = item.content
-            soup = bs(content, "html.parser")
+            soup = parse_chapter(item.content)
             p_list = soup.findAll(trans_taglist)
             p_list = self.filter_nest_list(p_list, trans_taglist)
         else:
@@ -3496,7 +3492,7 @@ class EPUBBookLoader(BaseBookLoader):
                 self._show_usage(pbar)
 
         if soup:
-            item.content = soup.encode(encoding="utf-8")
+            item.content = serialize_chapter(soup)
         new_book.add_item(item)
 
         return index
@@ -3573,7 +3569,7 @@ class EPUBBookLoader(BaseBookLoader):
                             self.translation_style,
                             self.single_translate,
                         )
-            item.content = soup.encode(encoding="utf-8")
+            item.content = serialize_chapter(soup)
             return item
 
         # Initialize chapter-specific context lists
@@ -3623,7 +3619,7 @@ class EPUBBookLoader(BaseBookLoader):
                     )
 
         if soup:
-            item.content = soup.encode(encoding="utf-8")
+            item.content = serialize_chapter(soup)
         return item
 
     def _create_chapter_translator(self):
@@ -3965,7 +3961,8 @@ class EPUBBookLoader(BaseBookLoader):
             != self._planned_job_ids[: len(self._checkpoint_job_ids)]
         ):
             raise ValueError(
-                "The EPUB or translation filters changed after the checkpoint; "
+                "The EPUB, its decoded text, or the translation filters changed "
+                "after the checkpoint; "
                 "delete the resume file and restart the translation"
             )
 
@@ -4220,6 +4217,7 @@ class EPUBBookLoader(BaseBookLoader):
                     # replay must walk exactly the selection the processing
                     # pass walked or global_index lands on unrelated text
                     chapter_plan = next(chapter_plans)
+                    replayed = False
                     for job in chapter_plan.jobs:
                         if job.global_index >= len(self.p_to_save):
                             break
@@ -4246,7 +4244,9 @@ class EPUBBookLoader(BaseBookLoader):
                                 self.translation_style,
                                 self.single_translate,
                             )
-                    item.content = chapter_plan.soup.encode()
+                        replayed = True
+                    if replayed:
+                        item.content = serialize_chapter(chapter_plan.soup)
                 new_temp_book.add_item(item)
             self._write_book(temp_path, new_temp_book)
         except Exception as e:

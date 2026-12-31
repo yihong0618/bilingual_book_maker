@@ -118,16 +118,14 @@ def _write_epub(path, chapters):
 
 def _replace_epub_member(path, member_name, content):
     """Replace one archive member without leaving a duplicate ZIP entry."""
+    if isinstance(content, str):
+        content = content.encode("utf-8")
     replacement = path.with_suffix(".replacement.epub")
     with zipfile.ZipFile(path) as source, zipfile.ZipFile(replacement, "w") as target:
         for info in source.infolist():
             target.writestr(
                 info,
-                (
-                    content.encode("utf-8")
-                    if info.filename == member_name
-                    else source.read(info.filename)
-                ),
+                content if info.filename == member_name else source.read(info.filename),
             )
     replacement.replace(path)
 
@@ -1006,7 +1004,9 @@ def test_epub_resume_rejects_changed_source_job_identity(tmp_path, monkeypatch):
     _write_epub(tmp_path / "book.epub", [("one.xhtml", ["changed", "two"])])
     resumed, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
 
-    with pytest.raises(ValueError, match="EPUB or translation filters changed"):
+    with pytest.raises(
+        ValueError, match="EPUB, its decoded text, or the translation filters changed"
+    ):
         resumed.make_bilingual_book()
 
 
