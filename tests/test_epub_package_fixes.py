@@ -120,3 +120,14 @@ def test_poetry_notice():
         SimpleNamespace(), SimpleNamespace(poetry_group_size=True)
     )
     assert "no effect" in notice
+
+
+def test_manifest_escapes_local_resource_only(tmp_path, monkeypatch):
+    loader, output = _make_loader(tmp_path, monkeypatch, [("a.xhtml", ["Text"])])
+    loader.origin_book.add_item(
+        epub.EpubItem(uid="css", file_name="A #1%.css", content=b"css")
+    )
+    loader.make_bilingual_book()
+    with ZipFile(output) as archive:
+        assert b"A%20%231%25.css" in archive.read("EPUB/content.opf")
+        assert archive.read("EPUB/A #1%.css") == b"css"
