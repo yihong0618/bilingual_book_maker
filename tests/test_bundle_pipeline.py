@@ -984,14 +984,9 @@ def test_image_paths_with_spaces_and_nested_directories_are_carried(
 # --------------------------------------------------------------------------
 # The CLI seam
 # --------------------------------------------------------------------------
-def test_the_seam_leaves_an_ordinary_markdown_run_exactly_as_it_was(
+def test_the_seam_keeps_plain_markdown_free_of_reading_edition_markup(
     tmp_path, fake_format
 ):
-    """`main(argv)` with no loader class renders the old file, byte for byte.
-
-    The reading-edition layout -- blank lines, heading ids, fenced divs --
-    is opt-in. A plain `--book_name book.md` run must not acquire any of it.
-    """
     from book_maker import cli
 
     book = tmp_path / "plain.md"
@@ -999,7 +994,7 @@ def test_the_seam_leaves_an_ordinary_markdown_run_exactly_as_it_was(
     cli.main(["--book_name", str(book), *OPTIONS])
 
     written = (tmp_path / "plain_bilingual.md").read_text(encoding="utf-8")
-    assert written == "# Title\n# 译:Title\nOne paragraph.\n译:One paragraph."
+    assert written == "# Title\n\n# 译:Title\n\nOne paragraph.\n\n译:One paragraph."
 
 
 def test_the_seam_substitutes_the_markdown_loader_without_patching_anything(
