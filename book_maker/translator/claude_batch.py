@@ -30,7 +30,7 @@ is why `--use_context` is refused with the flag.
 
 The submission costs money, so it is guarded like a Datalab submission: a
 `submitting` record is on disk before the create call goes out, the call is
-made once (no SDK retry), and a create whose outcome is unknown leaves the
+retried only on a confirmed 429, and a create whose outcome is unknown leaves the
 record and refuses to submit again until a person has looked. The batch id
 is written the moment it exists; a rerun polls that batch instead of
 submitting another. Polling and reading results are patient (owner ruling
@@ -369,29 +369,37 @@ class ClaudeBatchQueue:
     def _submit(self, client, keys):
         from anthropic import APIStatusError
 
-        self.state["submitting"] = {
-            "keys": keys,
-            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
-        self._save()
         requests = [{"custom_id": key, "params": self.pending[key]} for key in keys]
-        try:
-            # Once: an SDK retry after a timeout could create a second,
-            # billed batch for the same requests.
-            batch = client.with_options(
-                max_retries=0, timeout=600
-            ).messages.batches.create(requests=requests)
-        except APIStatusError as err:
-            if refused_by_provider(err):
-                # Refused outright: nothing was created, nothing billed.
-                self.state["submitting"] = None
-                self._save()
-                raise BatchFailed(
-                    f"Anthropic refused the Message Batch ({err.status_code}): {redact(err)}"
-                ) from None
-            raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from None
-        except Exception:
-            raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from None
+        attempts = request_attempts()
+        attempts.sleep = self.sleep
+        for attempt in attempts:
+            self.state["submitting"] = {
+                "keys": keys,
+                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            self._save()
+            try:
+                # No SDK retry: a timeout may hide an accepted, billed job.
+                batch = client.with_options(
+                    max_retries=0, timeout=600
+                ).messages.batches.create(requests=requests)
+                break
+            except APIStatusError as err:
+                if err.status_code == 429 or refused_by_provider(err):
+                    # Definitely rejected. A stop during backoff must not
+                    # leave an uncertain submission behind.
+                    self.state["submitting"] = None
+                    self._save()
+                    if err.status_code == 429:
+                        with attempt:
+                            raise
+                        continue
+                    raise BatchFailed(
+                        f"Anthropic refused the Message Batch ({err.status_code}): {redact(err)}"
+                    ) from None
+                raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from None
+            except Exception:
+                raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from None
         self.state["batches"].append(
             {
                 "id": batch.id,

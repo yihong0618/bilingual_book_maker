@@ -779,3 +779,35 @@ def test_terminal_batch_result_stops_without_live_repair(tmp_path, reason):
         make_loader(tmp_path, again).make_bilingual_book()
     assert not again.created and not again.live and not again.retrieved
     assert path.read_bytes() == receipt
+
+
+def test_batch_creation_retries_only_confirmed_rate_rejections(tmp_path, fake):
+    from anthropic import RateLimitError
+
+    loader = make_loader(tmp_path, fake)
+    queue = loader.translate_model.batch_queue
+    fake.processing_polls = 0
+    attempts, waits = [], []
+
+    def create(requests):
+        attempts.append(requests)
+        if len(attempts) <= 8:
+            raise RateLimitError(
+                "rate limited",
+                response=httpx.Response(
+                    429, request=httpx.Request("POST", "https://example.test")
+                ),
+                body=None,
+            )
+        return fake._batch_create(requests)
+
+    def wait(seconds):
+        waits.append(seconds)
+        assert json.loads(queue.state_path.read_bytes())["submitting"] is None
+
+    fake.messages.batches.create = create
+    queue.sleep = wait
+    loader.make_bilingual_book()
+    assert len(waits) == 8 and min(waits) > 0
+    assert len(fake.created) == 1 and attempts == fake.created * 9 and not fake.live
+    assert all(f"ZH<{p}>" in output(tmp_path) for p in PARAGRAPHS)
