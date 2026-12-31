@@ -101,3 +101,11 @@ def test_cold_probe_uses_the_question_budget(monkeypatch):
     t.openai_client.with_options = options
     t.structured_json_with_image("read", SCHEMA, PNG, deadline=13)
     assert options.call_args_list[0].kwargs == {"max_retries": 0, "timeout": 3}
+
+
+def test_gemini_bad_input_does_not_descend(monkeypatch):
+    from google.genai.errors import ClientError
+
+    model = build_gemini(monkeypatch, Wire([("status", 400)]))
+    with pytest.raises(ClientError):
+        model._response_schema_rung("query", {"schema": {"type": "object"}}, "model")

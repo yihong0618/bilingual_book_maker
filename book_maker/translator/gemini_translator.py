@@ -534,7 +534,20 @@ class Gemini(Base):
                 config=config,
             )
         except errors.ClientError as e:
-            if e.code in (400, 422) and "response_schema" in config_kwargs:
+            detail = str(e).lower()
+            if (
+                e.code in (400, 422)
+                and "response_schema" in config_kwargs
+                and any(
+                    field in detail
+                    for field in (
+                        "schema",
+                        "response_mime_type",
+                        "responsemimetype",
+                        "application/json",
+                    )
+                )
+            ):
                 raise RungRejected(e) from e
             raise
         self._note_usage(response, model=model or getattr(self, "model", None))
