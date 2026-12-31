@@ -214,7 +214,12 @@ class ClaudeBatchQueue:
             self._submit(client, chunk)
         for batch in self.state["batches"]:
             if batch.get("collected"):
-                continue
+                # Earlier versions marked a clean but short download complete.
+                if all(key in self.state["results"] for key in batch["keys"]):
+                    continue
+                print(
+                    f"Message Batch {batch['id']} has missing results; reading it again."
+                )
             self._wait(client, batch)
             self._collect(client, batch, note_usage)
         self.pending = {}
@@ -388,7 +393,10 @@ class ClaudeBatchQueue:
             stored = {"type": result.type}
             if result.type == "succeeded":
                 stored["message"] = result.message.model_dump(mode="json")
-                if note_usage is not None:
+                if (
+                    note_usage is not None
+                    and entry.custom_id not in self.state["results"]
+                ):
                     note_usage(result.message)
             elif result.type == "errored":
                 detail = result.error.model_dump(mode="json")

@@ -53,3 +53,17 @@ def test_live_repair_does_not_lose_later_success(tmp_path, monkeypatch):
     loader.make_bilingual_book()
     assert len(fake.live) == 2
     assert all(f"ZH<{p}>" in output(tmp_path) for p in PARAGRAPHS)
+
+
+def test_legacy_short_download_is_recovered_without_repaying(tmp_path):
+    fake = FakeAnthropic()
+    first = make_loader(tmp_path, fake)
+    queue = first.translate_model.batch_queue
+    first.make_bilingual_book()
+    expected = output(tmp_path)
+    queue.state["results"].popitem()
+    queue._save()
+
+    make_loader(tmp_path, fake).make_bilingual_book()
+    assert output(tmp_path) == expected
+    assert len(fake.created) == 1 and not fake.live
