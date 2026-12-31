@@ -1332,7 +1332,7 @@ class Base(ABC):
             return answer
         if len(reply) >= max(1000, 12 * len(text)):
             reason = "unusually long reply"
-        elif len(text) <= 80 and _REFUSAL_OPENING.match(reply):
+        elif _REFUSAL_OPENING.match(reply):
             reason = "possible refusal"
         else:
             return answer

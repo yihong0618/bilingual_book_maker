@@ -39,3 +39,22 @@ def test_does_not_warn_on_dialogue_or_normal_titles(answer, capsys):
     model = endpoint(lambda _: reply(answer))
     assert model.translate("The Waste Land") == answer
     assert "The Waste Land" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_long_paragraph_refusal(grouped, capsys):
+    paragraph = "Ordinary prose. " * 8
+    answer = "I'm sorry, but I can’t provide that translation."
+    calls = []
+
+    def send(request):
+        calls.append(request)
+        return reply("good @@ " + answer if grouped else answer)
+
+    model = endpoint(send)
+    if grouped:
+        assert model.translate_list(["Other", paragraph]) == ["good", answer]
+    else:
+        assert model.translate(paragraph) == answer
+    assert len(calls) == 1
+    assert capsys.readouterr().out.count("possible refusal") == 1
