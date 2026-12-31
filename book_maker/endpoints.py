@@ -725,7 +725,8 @@ def _choose(model, base, run, source, *, image):
             model = JEV_DEFAULT_MODEL
         base, api_format, own = base.rstrip("/"), JEV_FORMAT, True
     elif base:
-        base, own = normalize_api_base(base, api_format), True
+        base = normalize_api_base(base, api_format)
+        own = not _same_address(base, api_format, run.api_base, run.api_format)
     elif not image and run.api_format not in LLM_FORMATS:
         # A run on a fixed engine (google, deepl ...) has no model to ask, so
         # a classify model named without an address speaks the format its id
@@ -802,13 +803,16 @@ def _resolve(kind, options, run, provider, with_key):
             IMG_BASE_WITHOUT_MODEL if image else CLASSIFY_BASE_WITHOUT_MODEL
         )
     bound = None
+    entry_model = getattr(provider, f"{kind}_model", "")
+    if entry_model:
+        entry_base = getattr(provider, f"{kind}_base_url")
+        bound = _bound_env_key(
+            provider, entry_model, entry_base, getattr(provider, f"{kind}_env_key")
+        )
     if model:
         source = SOURCE_CLI
-    elif provider is not None and getattr(provider, f"{kind}_model"):
-        model = getattr(provider, f"{kind}_model")
-        base = getattr(provider, f"{kind}_base_url")
-        env_key = getattr(provider, f"{kind}_env_key")
-        bound = _bound_env_key(provider, model, base, env_key)
+    elif entry_model:
+        model, base = entry_model, entry_base
         source = SOURCE_PROVIDER
     else:
         return None if image else run

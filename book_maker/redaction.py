@@ -56,3 +56,35 @@ def redact(text):
 def forget_all():
     """Test hook: drop everything registered."""
     _SECRETS.clear()
+
+
+def public_argv(argv):
+    """Mask proxy credentials and body values before quoting a rerun command."""
+    pending = None
+    for arg in argv:
+        if pending:
+            yield pending(arg)
+            pending = None
+            continue
+        flag, joined, value = arg.partition("=")
+        if flag in ("--proxy", "-p", "--extra_body"):
+            clean = public_address if flag != "--extra_body" else _masked_body
+            if joined:
+                yield f"{flag}={clean(value)}"
+            else:
+                yield arg
+                pending = clean
+        elif arg.startswith("-p"):
+            yield "-p" + public_address(arg[2:])
+        else:
+            yield arg
+
+
+def _masked_body(value):
+    import json
+
+    try:
+        body = json.loads(value)
+    except ValueError:
+        return MASK
+    return json.dumps({key: MASK for key in body}) if isinstance(body, dict) else MASK

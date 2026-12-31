@@ -26,7 +26,7 @@ from book_maker.pipeline.pdf_figures import FIGURE_POLICY_DEFAULT
 from book_maker.pipeline.messages import OCR_REPLACE_NEEDS_OCR
 from book_maker.prompt_options import read_prompt_config
 from book_maker.translator import FORMAT_DICT, LLM_FORMATS
-from book_maker.utils import LANGUAGES
+from book_maker.utils import LANGUAGES, parse_language_spec
 
 
 def source_evidence(source_lang):
@@ -331,7 +331,37 @@ def read_glossary(options):
         raise SystemExit(f"Could not read {options.glossary_flag}: {err}") from err
 
 
+def _fixed_route_error(f):
+    from book_maker.translator.caiyun_translator import caiyun_trans_type
+    from book_maker.translator.tencent_transmart_translator import transmart_target
+    from book_maker.translator.deepl_translator import deepl_supported_target
+
+    if f.api_format == "customapi":
+        if not f.options.api_base:
+            return "customapi needs an endpoint URL in --api_base."
+        return None
+    if f.api_format not in SOURCE_BLIND_FORMATS:
+        return None
+    if f.options.api_base:
+        return f"{f.api_format} uses a fixed address; remove --api_base or choose another format."
+    check = {
+        "caiyun": caiyun_trans_type,
+        "tencent": transmart_target,
+        "deepl": deepl_supported_target,
+        "deeplfree": deepl_supported_target,
+    }.get(f.api_format)
+    if check:
+        try:
+            check(parse_language_spec(f.options.language).name)
+        except Exception as error:
+            return str(error)
+    return None
+
+
 COMPAT_RULES = (
+    CompatRule(
+        "fixed-route", "stop", lambda f: bool(_fixed_route_error(f)), _fixed_route_error
+    ),
     # ---------------------------------------------------------------- stops
     CompatRule(
         "workers-session",
@@ -815,7 +845,9 @@ COMPAT_RULES = (
         lambda f: f.source_language is not None
         and f.api_format in SOURCE_BLIND_FORMATS,
         lambda f: (
-            f"the {f.api_format} engine detects the source language itself, "
+            f"the {f.api_format} engine is sent English as the source; --source_lang is ignored."
+            if f.api_format in ("deepl", "deeplfree")
+            else f"the {f.api_format} engine detects the source language itself, "
             f"so --source_lang ({f.source_language}) reaches nothing on this "
             f"route."
         ),

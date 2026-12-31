@@ -1,4 +1,5 @@
 import argparse
+import math
 import os
 import sys
 from book_maker.provider_loader import provider_notices
@@ -618,6 +619,26 @@ NO_THINKING_HELP = (
 )
 
 
+def _test_count(value):
+    count = int(value)
+    if count < 1:
+        raise argparse.ArgumentTypeError("--test_num must be positive")
+    return count
+
+
+def _interval(value):
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError("--interval must be finite and nonnegative")
+    return seconds
+
+
+def _nonblank(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError("a nonempty value is required")
+    return value
+
+
 def build_parser():
     translate_format_list = list(FORMAT_DICT.keys())
     # No prefix abbreviation: `--model` must not resolve to `--model_list`.
@@ -649,7 +670,7 @@ def build_parser():
     parser.add_argument(
         "--test_num",
         dest="test_num",
-        type=int,
+        type=_test_count,
         default=10,
         help="how many paragraphs will be translated for testing",
     )
@@ -657,7 +678,7 @@ def build_parser():
         "-m",
         "--model",
         dest="model",
-        type=str,
+        type=_nonblank,
         default=None,
         metavar="MODEL",
         help="model id, exactly as the endpoint names it (e.g. gpt-5-mini, "
@@ -712,7 +733,7 @@ def build_parser():
         "--api_base",
         metavar="API_BASE_URL",
         dest="api_base",
-        type=str,
+        type=_nonblank,
         help="endpoint to translate against, e.g. https://api.openai.com/v1, "
         "https://api.anthropic.com, a gateway, or http://localhost:11434/v1 "
         "for ollama. Defaults to the format's official host",
@@ -1227,7 +1248,7 @@ off. Minimum 1.
     )
     parser.add_argument(
         "--model_list",
-        type=str,
+        type=_nonblank,
         dest="model_list",
         help="several model IDs to rotate across, comma-separated, to spread "
         "rate limits. Kept for compatibility with older commands; a single "
@@ -1260,7 +1281,7 @@ off. Minimum 1.
     )
     parser.add_argument(
         "--interval",
-        type=float,
+        type=_interval,
         default=0.01,
         help="seconds to wait between requests, e.g. 0.1 for 100ms. Only the "
         "gemini format paces itself with it; every other route ignores it. "
@@ -1337,7 +1358,20 @@ def credential_options(parser):
 
 
 def parse_args(argv):
-    return build_parser().parse_args(argv)
+    parser = build_parser()
+    options, unknown = parser.parse_known_args(argv)
+    if unknown:
+        # argparse normally includes every value after a misspelled key.
+        flag = unknown[0].partition("=")[0]
+        parser.error(
+            "unrecognized arguments: "
+            + (flag if flag.startswith("--") else "<argument>")
+        )
+    if options.model_list and not any(
+        item.strip() for item in options.model_list.split(",")
+    ):
+        parser.error("--model_list needs a model name")
+    return options
 
 
 # The PDF route's retired spellings. `--with-ocr` named a thing that no
@@ -1832,7 +1866,7 @@ def _run_command(argv, markdown_loader_class):
     # spends anything and after the table has had its say. A file that could
     # not be read is refused here too, by the sentence written for it.
     if facts.prompt_error is not None:
-        raise facts.prompt_error
+        raise SystemExit(f"--prompt: {redact(facts.prompt_error)}") from None
     prompt_config = facts.prompt_config
     if prompt_config:
         print("prompt config:", prompt_config)
@@ -1840,24 +1874,35 @@ def _run_command(argv, markdown_loader_class):
     if adoption:
         print(adoption)
 
-    e = book_loader(
-        options.book_name,
-        translate_model,
-        API_KEY,
-        options.resume,
-        language=language,
-        model_api_base=model_api_base,
-        is_test=options.test,
-        test_num=options.test_num,
-        prompt_config=prompt_config,
-        single_translate=options.single_translate,
-        context_flag=options.context_flag,
-        context_paragraph_limit=options.context_paragraph_limit,
-        temperature=options.temperature,
-        source_lang=options.source_lang,
-        parallel_workers=options.parallel_workers,
-        **loader_kwargs,
-    )
+    try:
+        e = book_loader(
+            options.book_name,
+            translate_model,
+            API_KEY,
+            options.resume,
+            language=language,
+            model_api_base=model_api_base,
+            is_test=options.test,
+            test_num=options.test_num,
+            prompt_config=prompt_config,
+            single_translate=options.single_translate,
+            context_flag=options.context_flag,
+            context_paragraph_limit=options.context_paragraph_limit,
+            temperature=options.temperature,
+            source_lang=options.source_lang,
+            parallel_workers=options.parallel_workers,
+            **loader_kwargs,
+        )
+    except Exception as err:
+        if (
+            book_type == "epub"
+            and options.resume
+            and isinstance(err.__context__, FileNotFoundError)
+        ):
+            raise SystemExit(
+                f"No saved EPUB progress at {err.__context__.filename}; drop --resume to start."
+            ) from None
+        raise
     if options.glossary_path:
         # The translation metadata record embeds the operator's file (never a derived
         # glossary), and the loader only knows about it through this
@@ -1910,13 +1955,8 @@ def _run_command(argv, markdown_loader_class):
             f"join; the run continues without them."
         )
     if "extra_body" in extras:
-        # Through redact(): a body field is not where a credential belongs,
-        # but a gateway that wants the key in the body gets it repeated
-        # here, and the echo must not print it either.
-        print(
-            f"[bold blue]--extra_body:[/bold blue] "
-            f"{escape(redact(str(extras['extra_body'])))}"
-        )
+        names = ", ".join(sorted(extras["extra_body"]))
+        print(f"[bold blue]--extra_body:[/bold blue] {escape(redact(names))}")
     if "extra_headers" in extras:
         # Names only. A header is where a credential goes — Authorization,
         # X-API-Key — and echoing the value would put it in every log and CI

@@ -27,6 +27,8 @@ from pathlib import Path
 
 from rich import print
 
+from .redaction import public_address
+
 GLOBAL_CONFIG_PATH = Path.home() / ".bbm" / "providers.json"
 LOCAL_CONFIG_FILENAME = "bbm_providers.json"
 # Shipped next to make_book.py, one directory above this package.
@@ -110,7 +112,12 @@ def _load_json_file(path):
         return None
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
+            config = json.load(f)
+            if not isinstance(config, dict) or not isinstance(
+                config.get("providers"), dict
+            ):
+                raise ValueError(f"{path} must contain a providers object")
+            return config
     except (OSError, json.JSONDecodeError) as e:
         # Falling through to the other file would silently run the book
         # against a different endpoint than this one configures.
@@ -182,7 +189,9 @@ def validate_provider(name, provider):
         raise ValueError(f"provider {name!r} has unknown fields: {sorted(unknown)}")
 
     api_style = provider["api_style"]
-    if api_style not in API_STYLES and api_style not in CLASSIFIER_STYLES:
+    if not isinstance(api_style, str) or (
+        api_style not in API_STYLES and api_style not in CLASSIFIER_STYLES
+    ):
         # Almost always a vendor name for a host that speaks the OpenAI
         # shape, so the fix is worth printing rather than describing.
         raise ValueError(
@@ -191,7 +200,7 @@ def validate_provider(name, provider):
             f"A host that serves "
             f"the OpenAI shape at its own address is:\n"
             f'  "api_style": "openai",\n'
-            f'  "base_url": "{provider.get("base_url") or "https://..."}"'
+            f'  "base_url": "{public_address(str(provider.get("base_url") or "https://..."))}"'
         )
 
     _validate_prices(name, provider)
@@ -219,7 +228,7 @@ def _validate_endpoint_fields(name, provider):
     next source in the chain, which is not what an entry that names the field
     asked for.
     """
-    for field in sorted(ENDPOINT_FIELDS):
+    for field in sorted(ENDPOINT_FIELDS | {"base_url", "env_key"}):
         if field not in provider:
             continue
         value = provider[field]
