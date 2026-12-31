@@ -104,7 +104,7 @@ paid):
    successful install without it, so they arrive back at the same refusal.
    The models (about 500 MB) download on the first run. **No Java**:
    instructions that mention a JRE or Adoptium are out of date.
-2. **Pandoc 3.1.12 or newer** on PATH (`pandoc -v`;
+2. **Pandoc 3.11 or newer** on PATH (`pandoc -v`;
    https://pandoc.org/installing.html). Ubuntu 24.04 and Debian 13 apt
    ship older releases; an older one is refused by version before the PDF
    is opened.
@@ -267,7 +267,7 @@ first look and the read-back showed, and hand over `<name>_bilingual.epub`.
 |---|---|
 | `Reading a PDF needs the pdf extra, which is not installed. …` | the extra is missing. From a clone: `pip install ".[pdf]"`; from PyPI: `pip install "bbook_maker[pdf]"` (with PyTorch's CPU or CUDA index on the two systems in check 1). Nothing was paid |
 | `Pandoc is required for --to-epub …` | install it (check 2); it is checked before the PDF is opened |
-| `pandoc 3.x is too old for EPUB export; Pandoc 3.1.12 or newer is required …` | apt's Pandoc (Ubuntu 24.04: 3.1.3, Debian 13: 3.1.11); install the release from pandoc.org. Nothing was paid |
+| `pandoc 3.x is too old for EPUB export; Pandoc 3.11 or newer is required …` | apt's Pandoc is older on every current Ubuntu and Debian; install the release from pandoc.org. Nothing was paid |
 | `N of M selected pages have no text layer …; rerun with --pdf-ocr` | a scanned PDF; the flag, not a different tool |
 | `The parser produced no text for a document whose pages have no text layer …`, or `no text was recognised on page(s) …`, on a scan in a script the engine's default does not read | check the `OCR engine: …, languages: …` line; rerun with `--ocr-lang` (`iso:ja`, `iso:ko`, `iso:zh-Hant`); the bundle is read again |
 | an OCR language the engine has no model for (the message names the engine and carries its list) | a code the engine does not know (`ch_sim` on rapidocr); use an `iso:` tag or a code from the list; nothing was read or paid |
@@ -290,7 +290,7 @@ first look and the read-back showed, and hand over `<name>_bilingual.epub`.
 | `--batch-api sends the translation through Anthropic's Message Batches, which the … format does not have` | the route is not anthropic; drop `--batch-api` |
 | `The Message Batch submission recorded in … has no batch id …` | the batch request went out and its outcome is unknown: it may have been accepted and billed. Do **not** rerun or delete the file; the user checks the Anthropic console and the message says what to put in the file |
 | `… records Message Batches made at … with …; this run uses …` | the batch state belongs to another endpoint or model; keep the original settings, or move the file aside to start over |
-| `… the EPUB was not written: it would carry …, which is not one of the book's own files. …` | the finished archive held a file that is not the book's: raw HTML in `book_bilingual.md` names a file outside the book's folder. Nothing was published and the translation is saved. Find that reference (a `src`, `href` or `poster` inside a raw HTML block), remove it, and run the export command the line gives. Do not copy the outside file into the bundle to make the check pass unless the user says it belongs in the book |
+| `… the EPUB was not written: it would carry …, which is not one of the book's own files. …` | the finished archive held a file that is not the book's: something in `book_bilingual.md` (a link, an image, or a `src`, `href` or `poster` inside raw HTML) names a file outside the book's folder. Nothing was published and the translation is saved. Find that reference, remove it, and run the export command the line gives. Do not copy the outside file into the bundle to make the check pass unless the user says it belongs in the book |
 | `EPUB navigation is invalid: …` | the headings do not form a usable contents; fix the levels in `source.md` (one `#` title, then `##`, `###`) and rerun |
 | `Error: translate failed: Source or translation settings changed; start a new translation bundle.` | language, prompt or `source.md` changed after a partial translation (another model, key or address alone resumes); rerun with the original settings, or move the bundle aside |
 | `This book is already translated (by …); the finished translation is reused. Delete book_bilingual.md in the bundle to translate it again.` | not an error: the bundle is finished, and another model, key or a newer version of the tool does not buy it again. The EPUB is rebuilt from the saved translation. Delete the file only when the user wants a new translation, and say what it costs |

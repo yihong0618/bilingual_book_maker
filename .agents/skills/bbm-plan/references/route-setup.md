@@ -185,7 +185,7 @@ allowance instead of API credits. Step 3 does not apply.
 | openai (any OpenAI-shaped entry, `orcarouter`, and `groq`/`xai`/`litellm`, which are that route at their own address) | `(--provider NAME)` | `(--use_context session)` | one cached history, compacted at 8192 by default; costs less than window mode for several times the context |
 | anthropic (`api_style: anthropic`) | `(--provider NAME)` | `(--use_context session)` | the same history, and this route keeps it |
 | gemini, qwen | `(--provider NAME)` | `(--use_context)` | neither keeps a re-sendable session history, so `--use_context session` is refused; window mode is what they have |
-| codex | `(--api_format codex)` | `()` | the thread is the context; a context flag has nothing to add (`--use_context` is accepted and does nothing) |
+| codex | `(--api_format codex)` | `()` | the thread is the context; a context flag has nothing to add (bare `--use_context` stops the run) |
 
 **One entry, one model, for session mode.** A provider entry whose
 `default_models` holds several ids becomes `--model_list`
@@ -231,11 +231,11 @@ text is on `docs/en/cmd.md`.
 | `--provider` | a name from `bbm_providers.json` (repo root) or `~/.bbm/providers.json` | **the route, step 1** | the endpoint is an entry there: one word supplies `--api_base`, `--api_format`, the model(s) and the key variable. Explicit flags still win, so `--model` may ride along |
 | `--model` | any model id the endpoint uses, verbatim; or `orcarouter` | the entry's `default_models`; unset on the openai format means `gpt-6-luna` | the user names a different model, or wants the OrcaRouter gateway. A ChatGPT plan is `--api_format codex` (step 4), not a `--model` value |
 | `--model_list` | several ids, comma-separated | *unset*; one model goes in `--model` | rate limits force rotation. Refused with `--use_context session`; each id keeps its own prompt cache |
-| `--key` | one key, or several comma-separated to rotate past rate limits | **never passed**; the entry's `env_key` (then `$BBM_API_KEY`, then the format's own variable) is read from the environment | never; omit on the codex route too |
+| `--key` | one key, or several comma-separated to rotate past rate limits | **never passed**; the entry's `env_key` (then `$BBM_API_KEY`, then the variable of the vendor whose own address is called) is read from the environment | never; omit on the codex route too |
 | `--api_format` | `openai`, `anthropic`, `codex`, `gemini`, `qwen`, `groq`, `xai`, `litellm`, `google`, `caiyun`, `deepl`, `deeplfree`, `tencent`, `customapi` | *unset*; inferred from `--api_base`, then from the model id | the run spends the user's ChatGPT plan (`codex`), or step 3 proved the guess wrong. The translation-service formats cannot answer a question, so they are translation-only |
 | `--api_base` | endpoint URL | *unset*; the entry's `base_url` | a gateway, proxy or local server. The OpenAI shape wants `…/v1`; the anthropic shape wants the bare host |
 | `--proxy` | `http://127.0.0.1:7890`-style | *unset* | the user is behind one |
-| `--no-thinking` | on/off | *off* | a reasoning model (local Qwen3-class, or a hosted one that thinks by default) spends tokens and time before every paragraph. Refused on codex |
+| `--no-thinking` | on/off | *off* | a reasoning model (local Qwen3-class, or a hosted one that thinks by default) spends tokens and time before every paragraph. A small model may then answer a title or another very short text with a remark, so look at the headings. Refused on codex |
 | `--extra_body` / `--extra_headers` | JSON object | *unset* | the endpoint needs a vendor field or a header. A field in `--extra_body` wins over `--no-thinking` |
 | `--temperature` | float | *unset* | output is erratic; lower it and check the markup again. codex ignores it |
 | `--batch-api` | on/off | *off* | anthropic route, EPUB or Markdown book or `--to-epub`, a long book and a user who can wait: Anthropic's Message Batches, half the price. Refused with `--use_context` (either mode), so `CONTEXT` stays empty; TXT and SRT books are refused. `--parallel-workers` is set aside. Not `--batch`, which is the OpenAI Batch API |
@@ -259,7 +259,11 @@ text is on `docs/en/cmd.md`.
 | `doesn't apply JSON schema … using delimiter method`, `honors JSON schema shape but not value constraints; using JSON schema for grouped translation`, `returns JSON but does not apply the schema; using JSON object mode for grouped translation`, `no strict structured-output support` | **not a failure.** The endpoint does not do strict schema decoding, and the line names the method the run uses instead. Expected on the anthropic route, most proxies and local servers; do not switch models over it |
 | `retrying after … — attempt N, waiting Ns` | a slow or rate-limited provider; the run waits with no attempt limit and goes on by itself. Only a rejected key, a refused request or a missing model stops it |
 | `The endpoint refused the request: …` | the endpoint will not serve this run: a rejected key, an account without credit, a model it does not have. The run stopped at once and kept what its route saves. Fix what the line names, then continue: `--resume` on an EPUB, Markdown, TXT or SRT book, the same command on `--to-epub`. Do not rerun unchanged: the answer will be the same |
-| `--use_context session is not implemented for the … route` | that route keeps no history; use bare `--use_context`, or a route that does (step 5) |
+| `--use_context session is not implemented for the … format` | that route keeps no history; use bare `--use_context`, or a route that does (step 5) |
+| `No API key for the … endpoint. At https://…, pass --key or set …` | no key is paired with that address. A vendor's variable (`OPENAI_API_KEY`) is not sent to a gateway: give the gateway's entry an `env_key`, or export `BBM_API_KEY`. Do not work around it by passing one vendor's key to another address |
+| `Using https://… from OPENAI_BASE_URL.` (or `ANTHROPIC_`, `GOOGLE_GEMINI_`) | not a failure: an exported variable chose the address. Check that it is the endpoint the user means; `--api_base` or `--provider` overrides it |
+| `--use_context window is unavailable: …` | this book type or route cannot carry earlier text; drop the flag |
+| `Check possible refusal for “…”`, `Check unusually long reply for “…”` | the run kept the reply and went on. Read those passages in the finished book and tell the user which ones are not translations |
 | `--parallel-workers is not supported with --use_context session …` | choose one; bare `--use_context` keeps the workers |
 | `handoff report failed (…); starting the next window` | one compaction produced no report. Informational; translation continues. If the text drifts after it, pin terms with `--glossary` |
 | codex: `… is at capacity … retrying in 60 s` | usually Codex rate-limiting the network, not a missing model; the run retries by itself. Suggest another network or account if it repeats |
