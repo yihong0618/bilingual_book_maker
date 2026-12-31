@@ -1707,6 +1707,9 @@ def test_the_agent_handoff_makes_no_model_verification_call(tmp_path, monkeypatc
         anything."""
 
     class NoNetwork:
+        # Read, not called, when the client's address is guarded: no request.
+        _client = None
+
         def __getattr__(self, name):
             raise NetworkUsed(f"the run used the network: openai_client.{name}")
 
