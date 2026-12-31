@@ -157,7 +157,10 @@ class EndpointChoice:
     own_base: bool = False
 
     models: tuple = ()
+    # The old variable list is part of the 1.3.4 bundle digest. Only
+    # paired_keys may actually be read, even on an old provider route.
     provider_keys: tuple = ()
+    paired_keys: tuple = ()
     implicit_gateway: bool = False
     environment_base: bool = False
 
@@ -168,20 +171,6 @@ class EndpointChoice:
     @property
     def translator_class(self):
         return self.named_route or FORMAT_DICT.get(self.api_format)
-
-    @property
-    def paired_keys(self):
-        # An entry with no address names the vendor, not an SDK override.
-        gateway = _named_base(self.models)
-        if gateway and not _same_address(
-            self.api_base, self.api_format, gateway, "openai"
-        ):
-            return ()
-        if self.environment_base and not _same_address(
-            self.api_base, self.api_format, "", self.api_format
-        ):
-            return ()
-        return self.provider_keys
 
     def bind_run_key(self, explicit, legacy_keys=()):
         # All old aliases already have their vendor variable in FORMAT_ENV_KEYS.
@@ -421,10 +410,17 @@ _VENDOR_BASES = {
 }
 
 
+_SDK_PAIRS = {
+    "openai": ("OPENAI_BASE_URL", "OPENAI_API_KEY"),
+    "anthropic": ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"),
+    "gemini": ("GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY"),
+}
+
+
 def _sdk_address(api_format, *, announce=False):
-    if api_format not in ("openai", "anthropic"):
+    if api_format not in _SDK_PAIRS:
         return ""
-    name = api_format.upper() + "_BASE_URL"
+    name = _SDK_PAIRS[api_format][0]
     raw = env.get(name)
     if not raw:
         return ""
@@ -450,13 +446,29 @@ def _sdk_address(api_format, *, announce=False):
 def _vendor_keys(api_format, api_base):
     if is_local_endpoint(api_base):
         return ()
-    default = _VENDOR_BASES.get(api_format)
-    if api_base and not _same_address(api_base, api_format, default, api_format):
+    names = []
+    # A sidecar speaking the OpenAI wire may be at another vendor's
+    # official base. The wire alone is never a credential binding.
+    if not api_base:
+        vendors = [api_format]
+    else:
+        vendors = [
+            vendor
+            for vendor, base in _VENDOR_BASES.items()
+            if _same_address(api_base, api_format, base, vendor)
+        ]
+        if _same_address(api_base, api_format, ORCAROUTER_API_BASE, "openai"):
+            names.append("BBM_ORCAROUTER_API_KEY")
         paired = _sdk_address(api_format)
-        if paired and _same_address(api_base, api_format, paired, api_format):
-            return (api_format.upper() + "_API_KEY",)
-        return ()
-    return tuple(name for name in _format_env_keys(api_format) if name != "BBM_API_KEY")
+        if (
+            api_format not in vendors
+            and paired
+            and _same_address(api_base, api_format, paired, api_format)
+        ):
+            names.append(_SDK_PAIRS[api_format][1])
+    for vendor in vendors:
+        names.extend(name for name in _format_env_keys(vendor) if name != "BBM_API_KEY")
+    return tuple(dict.fromkeys(names))
 
 
 def resolve_api_key(
@@ -470,14 +482,16 @@ def resolve_api_key(
     names = tuple(extra_env_keys)
     if flag == "--key":
         names += ("BBM_API_KEY",)
-    names += _vendor_keys(api_format, api_base)
+    names = tuple(dict.fromkeys(names + _vendor_keys(api_format, api_base)))
     for name in names:
-        if env.get(name):
+        if env.get(name, "").strip():
             return env[name]
     if is_local_endpoint(api_base):
         return "local"
     if api_format in FORMATS_REQUIRING_KEY:
-        address = public_address(_entry_address(api_base, api_format))
+        address = public_address(
+            _entry_address(api_base or _VENDOR_BASES.get(api_format), api_format)
+        )
         hint = f" or set {', '.join(names)}" if names else ""
         raise SystemExit(
             f"No API key for the {api_format} endpoint. At {address}, pass {flag}{hint}."
@@ -486,14 +500,8 @@ def resolve_api_key(
 
 
 def _entry_address(api_base, api_format):
-    """The host a (base, format) pair actually calls, for comparing two of them.
-
-    An omitted base names the format’s own address, not any other empty base.
-    Trailing slashes are noise here: `.../v1` and `.../v1/` are one host.
-    """
-    base = (api_base or _VENDOR_BASES.get(api_format, "")).rstrip("/")
-    if api_format == "anthropic":
-        base = base.removesuffix("/v1").rstrip("/")
+    """The 1.3.4 address token, retained for saved provider identities."""
+    base = (api_base or FORMAT_DEFAULT_BASES.get(api_format, "")).rstrip("/")
     return base or f"the {api_format} endpoint's own host"
 
 
@@ -535,13 +543,6 @@ def apply_provider(options):
     )
     entry_endpoint_kept = run_address == entry_address
     options.api_format = options.api_format or route.api_format
-    if not entry_endpoint_kept:
-        warning = "its key variable is not read for another endpoint."
-        endpoint_notice(
-            f"[bold yellow]Warning:[/bold yellow] provider "
-            f"{options.provider} names {public_address(entry_address)}, but this run calls "
-            f"{public_address(run_address)}; {warning}"
-        )
     options.api_base = options.api_base or route.api_base
     # Prices are the entry's to know and the meter's to apply; they ride
     # on the options until the translator exists.
@@ -650,6 +651,22 @@ def _run_endpoint(options, models, api_format, provider_keys):
     options.api_base = sdk_base or normalize_api_base(configured, api_format)
     if configured and not options.api_base:
         raise SystemExit("--api_base must name an endpoint.")
+    paired_keys = ()
+    provider = getattr(options, "provider_route", None)
+    if provider:
+        base = provider.api_base or _named_base(provider.models)
+        if _same_address(options.api_base, api_format, base, provider.api_format):
+            paired_keys = (provider.env_key,) if provider.env_key else ()
+        else:
+            entry_address = _entry_address(base, provider.api_format)
+            run_address = _entry_address(options.api_base, api_format)
+            endpoint_notice(
+                f"[bold yellow]Warning:[/bold yellow] provider "
+                f"{options.provider} names {public_address(entry_address)}, but this run calls "
+                f"{public_address(run_address)}; its key variable is not read for another endpoint."
+            )
+    elif gateway and _same_address(options.api_base, api_format, gateway, "openai"):
+        paired_keys = provider_keys
     return EndpointChoice(
         model=next(iter(models), ""),
         api_base=options.api_base or "",
@@ -660,6 +677,7 @@ def _run_endpoint(options, models, api_format, provider_keys):
         source=SOURCE_RUN,
         models=tuple(models),
         provider_keys=provider_keys,
+        paired_keys=paired_keys,
     )
 
 
@@ -677,9 +695,10 @@ def _same_address(base_a, format_a, base_b, format_b):
     format's own host."""
 
     def where(base, api_format):
-        return _entry_address(
-            normalize_api_base(base, "openai") if base else "", api_format
-        )
+        base = normalize_api_base(base or _VENDOR_BASES.get(api_format, ""), "openai")
+        if format_a == format_b == "anthropic":
+            base = base.removesuffix("/v1").rstrip("/")
+        return _entry_address(base, api_format)
 
     return where(base_a, format_a) == where(base_b, format_b)
 

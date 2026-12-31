@@ -104,3 +104,47 @@ def test_environment_does_not_move_an_entry_key(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENAI_API_KEY", "gateway")
     choice = endpoints.resolve_run_endpoint(cli.parse_args(["--provider", "p"]))
     assert choice.bind_run_key(None).key == "gateway"
+
+
+def test_retyping_a_vendor_url_preserves_legacy_identity_and_pairs_the_entry(
+    monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bbm_providers.json").write_text(
+        '{"providers":{"p":{"api_style":"openai","env_key":"ENTRY"}}}'
+    )
+    monkeypatch.setenv("ENTRY", "paired")
+    choice = endpoints.resolve_run_endpoint(
+        cli.parse_args(["--provider", "p", "--api_base", "https://api.openai.com/v1"])
+    )
+    assert "ENTRY" not in choice.identity_fields(False)["key_variables"]
+    assert choice.bind_run_key(None).key == "paired"
+
+
+@pytest.mark.parametrize("kind", ["img", "classify"])
+def test_sidecar_vendor_is_determined_by_address(kind, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated")
+    monkeypatch.setenv("BBM_GROQ_API_KEY", "paired")
+    opts = cli.parse_args(
+        [
+            f"--{kind}-model",
+            "side",
+            f"--{kind}-base-url",
+            "https://api.groq.com/openai/v1",
+        ]
+    )
+    run = endpoints.run_choice("m", "https://other.example", "run", "openai")
+    resolve = (
+        endpoints.resolve_image_endpoint
+        if kind == "img"
+        else endpoints.resolve_classify_endpoint
+    )
+    assert resolve(opts, run, None).key == "paired"
+
+
+def test_sdk_local_override_is_not_given_a_gemini_key(monkeypatch):
+    monkeypatch.delenv("BBM_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "http://localhost:8201")
+    monkeypatch.setenv("GEMINI_API_KEY", "vendor")
+    choice = endpoints.resolve_run_endpoint(cli.parse_args(["--api_format", "gemini"]))
+    assert choice.bind_run_key(None).key == "local"
