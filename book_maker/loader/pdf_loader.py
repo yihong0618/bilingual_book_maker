@@ -373,12 +373,60 @@ class PDFBookLoader(BaseBookLoader):
         for row in rows:
             yield ("", row) if self.single_translate else (row, next(rows, ""))
 
-    def _source_batches(self):
-        lines = self.origin_book[: self.test_num] if self.is_test else self.origin_book
+    def _source_batches(self, *, legacy=False):
+        lines = self.origin_book
+        if self.is_test and not legacy:
+            lines = lines[: self.test_num]
+        requested = 0
         for offset in range(0, len(lines), self.batch_size):
             text = "\n".join(lines[offset : offset + self.batch_size])
             if text.strip():
                 yield text
+                if legacy and self.is_test:
+                    # 1.3.4 stopped *after* exceeding the requested count.
+                    requested += self.batch_size
+                    if requested > self.test_num:
+                        break
+
+    def _restore_batches(self, state, batches):
+        results = state["translated_batches"]
+        if not isinstance(results, dict):
+            raise ValueError
+        expected = self._binding
+        original = batches
+        # The released format had neither a report field nor a pin hash.
+        # Samples shared the full-run path. Never relax a newer binding.
+        legacy = (
+            set(state) == {"extraction", "translated_batches"}
+            and "pins_sha256" not in state["extraction"]
+            and (not self.is_test or self.resume_path != self.bin_path)
+        )
+        if legacy:
+            expected = expected.copy()
+            expected.pop("pins_sha256", None)
+            if self.is_test:
+                original = list(self._source_batches(legacy=True))
+                expected["partition_sha256"] = sha256_text(
+                    json.dumps(original, ensure_ascii=False)
+                )
+        if state["extraction"] != expected or len(results) > len(original):
+            raise ValueError
+        saved = [results[str(index)] for index in range(len(results))]
+        if not all(usable_text(text) for text in saved):
+            raise ValueError
+        if legacy and saved and self._pins:
+            print("The old PDF checkpoint cannot verify the original pinned terms.")
+        # Do not include the extra whole batch bought by an old sample.
+        # A paid batch straddling the limit cannot be split by output line:
+        # keep it paired with its actual input and never resend it.
+        self.p_to_save = saved[: len(batches)]
+        if (
+            original is not batches
+            and original[: len(self.p_to_save)] != batches[: len(self.p_to_save)]
+        ):
+            print("Keeping the last paid PDF batch intact beyond the sample limit.")
+            return original[: len(batches)]
+        return batches
 
     def _snapshot_hash(self):
         try:
@@ -408,25 +456,17 @@ class PDFBookLoader(BaseBookLoader):
             self._binding["pins_sha256"] = sha256_text(self._pins)
         if self.resume and resume_available(self.resume_path, self.pdf_name):
             with read_progress(self.resume_path) as state:
-                results = state["translated_batches"]
-                if (
-                    state["extraction"] != self._binding
-                    or not isinstance(results, dict)
-                    or len(results) > len(batches)
-                ):
-                    raise ValueError
-                saved = [results[str(index)] for index in range(len(results))]
-                if not all(usable_text(text) for text in saved):
-                    raise ValueError
-                self.p_to_save = saved
+                batches = self._restore_batches(state, batches)
                 digest = state.get("handoff_sha256")
-            if saved and self._session:
+            if self.p_to_save and self._session:
                 restore = getattr(self.translate_model, "restore_session_handoff", None)
                 if restore and digest and digest == self._snapshot_hash():
                     if restore(expected_sha256=digest):
                         self._snapshot_digest = digest
                 else:
                     print("No matching handoff; the resumed session starts fresh.")
+        self._batches = batches
+        restored = len(self.p_to_save)
         try:
             for index, text in enumerate(tqdm(batches, desc="Translating", unit="b")):
                 if index < len(self.p_to_save):
@@ -466,7 +506,8 @@ class PDFBookLoader(BaseBookLoader):
             )
 
         except (KeyboardInterrupt, Exception) as e:
-            self._save_progress()
+            if not restored or len(self.p_to_save) > restored:
+                self._save_progress()
             self._save_temp_book()
             if refused_by_provider(e):
                 raise
@@ -475,7 +516,7 @@ class PDFBookLoader(BaseBookLoader):
             sys.exit(130 if isinstance(e, KeyboardInterrupt) else 1)
 
     def _save_temp_book(self):
-        self.bilingual_temp_result = self._render_batches(self._source_batches())
+        self.bilingual_temp_result = self._render_batches(self._batches)
         self.save_file(
             f"{Path(self.pdf_name).parent}/{Path(self.pdf_name).stem}_bilingual_temp.txt",
             self.bilingual_temp_result,

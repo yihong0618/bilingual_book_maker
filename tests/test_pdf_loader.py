@@ -229,3 +229,75 @@ def test_exactly_ten_lines_make_one_sample_batch(tmp_path):
         str(path), DummyModel, "", False, "en", is_test=True, test_num=10
     )
     assert len(list(loader._source_batches())) == 1
+
+
+@pytest.mark.parametrize(
+    "limit,paid,expected",
+    [
+        (None, 2, []),
+        (None, 1, ["Third\nFourth"]),
+        (2, 2, []),
+        (2, 1, []),
+        (3, 1, ["Third"]),
+        (3, 2, []),
+    ],
+)
+def test_released_pdf_resume(tmp_path, limit, paid, expected, capsys):
+    import json
+    from book_maker.files import sha256_file, sha256_text
+    from book_maker.glossary import Glossary
+    from book_maker.loader.plain_progress import PlainCheckpointRefused
+    from pipeline_helpers import write_pdf
+
+    path = tmp_path / "book.pdf"
+    write_pdf(path, pages=["First\nSecond", "Third\nFourth"])
+    # With batch size two, both sample limits and a full run in 1.3.4
+    # recorded this partition at the same path, without a glossary field.
+    original = ["First\nSecond", "Third\nFourth"]
+    state = {
+        "extraction": {
+            "source_sha256": sha256_file(path),
+            "language": "en",
+            "prompt_sha256": sha256_text("{}"),
+            "batch_size": 2,
+            "partition_sha256": sha256_text(json.dumps(original)),
+        },
+        "translated_batches": {str(i): f"paid {i}" for i in range(paid)},
+    }
+    cache = tmp_path / ".book.pdf.temp.bin"
+    cache.write_text(json.dumps(state))
+    before = cache.read_bytes()
+    calls = []
+
+    def resume(term):
+        loader = PDFBookLoader(
+            str(path),
+            DummyModel,
+            "",
+            True,
+            "en",
+            is_test=limit is not None,
+            test_num=limit or 10,
+            glossary=Glossary.parse(f"First -> {term}"),
+        )
+        loader.batch_size = 2
+        loader.translate_model.translate = lambda text: calls.append(text) or "new"
+        loader.make_bilingual_book()
+
+    resume("One")
+    assert calls == expected
+    output = (tmp_path / "book_bilingual.txt").read_text()
+    assert output.startswith("First\nSecond\npaid 0")
+    if limit == 2:
+        assert "Third" not in output and "paid 1" not in output
+    elif expected:
+        assert output.endswith(expected[0] + "\nnew")
+    else:
+        assert output.endswith("Third\nFourth\npaid 1")
+    assert "cannot verify the original pinned terms" in capsys.readouterr().out
+    if limit:
+        assert cache.read_bytes() == before
+    if expected:
+        with pytest.raises(PlainCheckpointRefused):
+            resume("Changed")
+        assert calls == expected
