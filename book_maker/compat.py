@@ -200,11 +200,13 @@ PARALLEL_AWARE_BOOK_TYPES = ("epub", "md", "markdown")
 
 # Engines that detect the source language themselves, so `--source_lang`
 # reaches nothing they send.
-SOURCE_BLIND_FORMATS = ("google", "deepl", "deeplfree", "caiyun", "tencent")
+SOURCE_BLIND_FORMATS = ("google", "caiyun", "tencent")
+DEEPL_FORMATS = ("deepl", "deeplfree")
+FIXED_ADDRESS_FORMATS = SOURCE_BLIND_FORMATS + DEEPL_FORMATS
 
 
 # Formats that read `--source_lang` off the options and put it in the request.
-SOURCE_LANG_FORMATS = ("qwen", "customapi")
+SOURCE_LANG_FORMATS = ("qwen", "customapi") + DEEPL_FORMATS
 
 # The tag exclusion every run gets when the flag is untouched.
 DEFAULT_EXCLUDE_TRANSLATE_TAGS = "sup,code"
@@ -350,7 +352,7 @@ def _fixed_route_error(f):
         if not f.options.api_base:
             return "customapi needs an endpoint URL in --api_base."
         return None
-    if f.api_format not in SOURCE_BLIND_FORMATS:
+    if f.api_format not in FIXED_ADDRESS_FORMATS:
         return None
     if f.options.api_base:
         return f"{f.api_format} uses a fixed address; remove --api_base or choose another format."
@@ -857,9 +859,7 @@ COMPAT_RULES = (
         lambda f: f.source_language is not None
         and f.api_format in SOURCE_BLIND_FORMATS,
         lambda f: (
-            f"the {f.api_format} engine is sent English as the source; --source_lang is ignored."
-            if f.api_format in ("deepl", "deeplfree")
-            else f"the {f.api_format} engine detects the source language itself, "
+            f"the {f.api_format} engine detects the source language itself, "
             f"so --source_lang ({f.source_language}) reaches nothing on this "
             f"route."
         ),

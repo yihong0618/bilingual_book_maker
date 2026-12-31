@@ -88,13 +88,25 @@ def test_bad_prompt(tmp_path, monkeypatch):
             )
 
 
-def test_deepl_does_not_claim_detection(capsys):
-    opts = cli.parse_args(["--api_format", "deepl", "--source_lang", "fr"])
-    facts = compat.run_facts(
-        opts, compat.normalize_options(opts), book_type="txt", api_format="deepl"
-    )
-    compat.check_compatibility(facts)
-    assert "English" in capsys.readouterr().out
+@pytest.mark.parametrize("fmt", ["deepl", "deeplfree"])
+def test_deepl_accepts_source_and_still_checks_destination(fmt, capsys):
+    def check(*flags):
+        opts = cli.parse_args(["--api_format", fmt, "--source_lang", "fr", *flags])
+        facts = compat.run_facts(
+            opts, compat.normalize_options(opts), book_type="txt", api_format=fmt
+        )
+        compat.check_compatibility(facts)
+
+    check()
+    assert "--source_lang" not in capsys.readouterr().out
+    assert fmt in compat.SOURCE_LANG_FORMATS
+    for flags, reason in [
+        (["--api_base", "https://other.example"], "fixed address"),
+        (["--language", "invalid"], "do not support"),
+    ]:
+        with pytest.raises(SystemExit):
+            check(*flags)
+        assert reason in capsys.readouterr().out
 
 
 def test_extra_body_and_proxy_are_not_public(monkeypatch, tmp_path, capsys):
