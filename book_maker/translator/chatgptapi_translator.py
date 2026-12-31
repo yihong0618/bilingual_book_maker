@@ -1110,6 +1110,8 @@ class ChatGPTAPI(Base):
             if context is None:
                 source_texts = self.context_list
                 translated_texts = self.context_translated_list
+                if not source_texts:
+                    return messages
             else:
                 source_texts = context.source_texts
                 translated_texts = context.translated_texts
@@ -1429,6 +1431,7 @@ class ChatGPTAPI(Base):
         # reported pair is actually in the window being condensed.
         window = WindowText.from_messages(self.session.messages())
         messages = [
+            {"role": "system", "content": self.standing_instructions()},
             *self.session.messages(),
             {"role": "user", "content": prompt},
         ]
@@ -1490,7 +1493,7 @@ class ChatGPTAPI(Base):
         if batch is not None:
             messages = [
                 {"role": "system", "content": batch.system},
-                *batch.messages(self.session),
+                *batch.messages(self.create_context_messages()),
             ]
         plain_only = False
         for attempt in request_attempts():

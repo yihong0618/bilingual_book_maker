@@ -1,4 +1,5 @@
 import json
+from copy import copy
 import re
 import time
 from os import environ
@@ -170,8 +171,7 @@ class Gemini(Base):
 
     # Configuration constants
     DEFAULT_INTERVAL = 3
-    HISTORY_TRIM_THRESHOLD = 10
-    HISTORY_KEEP_SIZE = 8
+    DEFAULT_CONTEXT_PARAGRAPH_LIMIT = 5
 
     # `translate` and `translate_list` wait out their own failures
     # (`request_retry`) and return translations or raise, so no loader wraps
@@ -206,6 +206,7 @@ class Gemini(Base):
         prompt_template=None,
         prompt_sys_msg=None,
         context_flag=False,
+        context_paragraph_limit=0,
         temperature=1.0,
         style_note=None,
         **kwargs,
@@ -216,6 +217,11 @@ class Gemini(Base):
         # generativelanguage.googleapis.com regardless.
         self.api_base = api_base
         self.context_flag = context_flag
+        self.context_paragraph_limit = (
+            context_paragraph_limit
+            if context_paragraph_limit > 0
+            else self.DEFAULT_CONTEXT_PARAGRAPH_LIMIT
+        )
         self.prompt, self.prompt_sys_msg, _ = self.translation_prompt(
             prompt_template, prompt_sys_msg
         )
@@ -338,17 +344,27 @@ class Gemini(Base):
         self.client = self._new_client()
         self.create_convo()
 
-    def _manage_conversation_history(self) -> None:
-        """Manage conversation history to prevent memory bloat."""
-        if self.context_flag:
-            history = self.convo.get_history()
-            if len(history) > self.HISTORY_TRIM_THRESHOLD:
-                self.create_convo(history[-self.HISTORY_KEEP_SIZE :])
-        else:
-            # Clear history by creating new chat
-            self.create_convo()
+    def _manage_conversation_history(self, texts, result):
+        history = self.convo.get_history()
+        limit = 2 * self.context_paragraph_limit
+        if texts:
+            # One JSON exchange is several paragraphs. Keep aligned pairs so
+            # a later request can include the tail of this group alone.
+            history = history[:-2]
+            for source, target in zip(
+                texts[-self.context_paragraph_limit :],
+                result[-self.context_paragraph_limit :],
+            ):
+                history.extend(
+                    [
+                        types.UserContent(parts=self._user_content(source)),
+                        types.ModelContent(parts=target),
+                    ]
+                )
+        if texts or len(history) > limit:
+            self.create_convo(history[-limit:])
 
-    def _ask(self, message, read, config=None):
+    def _ask(self, message, read, config=None, texts=None):
         """`read(reply)` for one message sent in the chat, asked until answered.
 
         Every failure but a fatal one and a `BatchMismatch` is waited out
@@ -366,6 +382,11 @@ class Gemini(Base):
         and is refused when none is left. The count is this message's; the
         next one may use every model again.
         """
+        owner = self
+        if not self.context_flag:
+            # Only the SDK connection pool is shared, never a mutable chat.
+            self = copy(self)
+            self.create_convo()
         history = list(self.convo.get_history())
         blocked = set()
         while True:
@@ -374,7 +395,11 @@ class Gemini(Base):
                 break
             except _Blocked as block:
                 self._move_past_block(block, blocked, history)
-        self._manage_conversation_history()
+        if self.context_flag:
+            self._manage_conversation_history(texts, result)
+        else:
+            # Start later requests with the last successful fallback, not its history.
+            owner.model = self.model
         time.sleep(self.interval)
         return result
 
@@ -485,7 +510,7 @@ class Gemini(Base):
 
         t_text = self._ask(self._user_content(text), self._read_translation)
         # Restore paragraph number if present
-        if paragraph_num:
+        if paragraph_num and t_text.splitlines()[0].strip() != paragraph_num:
             t_text = f"{paragraph_num}\n{t_text}"
         return t_text
 
@@ -592,6 +617,7 @@ class Gemini(Base):
         return self._ask(
             prompt,
             lambda response: self._read_batch(response, texts),
+            texts=texts,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
                 response_schema=TranslationResponse,

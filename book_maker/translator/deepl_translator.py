@@ -72,6 +72,13 @@ DEEPL_SUPPORTED = (
 )
 
 
+def deepl_source(language):
+    source = (language or "auto").strip().lower()
+    if source == "auto":
+        return "auto"
+    return deepl_target(source).split("-")[0].upper()
+
+
 def deepl_supported_target(language):
     """`deepl_target`, refusing by name what DeepL does not translate into."""
     l = deepl_target(language)
@@ -92,7 +99,7 @@ class DeepL(Base):
     # wraps it in a second wait.
     owns_request_retries = True
 
-    def __init__(self, key, language, **kwargs) -> None:
+    def __init__(self, key, language, source_lang="auto", **kwargs) -> None:
         super().__init__(key, language)
         self.api_url = "https://dpl-translator.p.rapidapi.com/translate"
         self.headers = {
@@ -101,6 +108,7 @@ class DeepL(Base):
             "X-RapidAPI-Host": "dpl-translator.p.rapidapi.com",
         }
         self.language = deepl_supported_target(language)
+        self.source_lang = deepl_source(source_lang)
 
     def rotate_key(self):
         self.headers["X-RapidAPI-Key"] = f"{next(self.keys)}"
@@ -109,7 +117,7 @@ class DeepL(Base):
     def translate(self, text):
         """DeepL's translation of `text`; the shared policy owns every retry."""
         self.rotate_key()
-        payload = {"text": text, "source": "EN", "target": self.language}
+        payload = {"text": text, "source": self.source_lang, "target": self.language}
         response = requests.request(
             "POST",
             self.api_url,
@@ -121,7 +129,7 @@ class DeepL(Base):
         raise_if_refused("DeepL", response.status_code, response.text)
         response.raise_for_status()
         t_text = response.json().get("text")
-        if not isinstance(t_text, str) or not t_text:
+        if not isinstance(t_text, str) or not t_text.strip():
             raise ValueError(
                 f"DeepL's reply carries no translation: {redact(response.text)[:200]}"
             )

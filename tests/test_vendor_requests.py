@@ -652,8 +652,12 @@ def test_a_failed_gemini_request_leaves_nothing_in_the_chat(monkeypatch, waits):
     history = [
         "".join(part.text for part in turn.parts) for turn in model.convo.get_history()
     ]
-    reply = json.dumps({"translated_paragraphs": ["A", "B"]})
-    assert history == before + [batch_prompt, reply]
+    assert history == before + [
+        model._user_content("a"),
+        "A",
+        model._user_content("b"),
+        "B",
+    ]
 
 
 def test_a_misaligned_gemini_reply_is_raised_and_forgotten(monkeypatch, waits):

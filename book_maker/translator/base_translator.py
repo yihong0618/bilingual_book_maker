@@ -298,10 +298,7 @@ class DelimiterRequest:
     system: str
     record: str  # none, window (per paragraph), or session (one exchange)
 
-    def messages(self, session):
-        # Window context is recorded by paragraph after alignment, not sent
-        # with a joined group. A session always sends its existing prefix.
-        history = session.messages() if session is not None else []
+    def messages(self, history):
         return [*history, {"role": "user", "content": self.user_content}]
 
 

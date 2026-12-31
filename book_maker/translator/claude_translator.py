@@ -787,7 +787,7 @@ class Claude(Base):
             messages = self.create_messages(text, self.create_context_messages())
             system = self.standing_instructions()
         else:
-            messages = batch.messages(self.session)
+            messages = batch.messages(self.create_context_messages())
             system = batch.system
         params = dict(
             messages=messages,

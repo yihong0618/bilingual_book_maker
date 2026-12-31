@@ -61,7 +61,7 @@ class CustomAPI(Base):
         raise_if_refused("customapi", r.status_code, r.text)
         r.raise_for_status()
         t_text = json.loads(r.text).get("data")
-        if not isinstance(t_text, str) or not t_text:
+        if not isinstance(t_text, str) or not t_text.strip():
             raise ValueError(
                 f"the endpoint's reply carries no translation: {redact(r.text)[:200]}"
             )

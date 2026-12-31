@@ -991,7 +991,7 @@ def _prose_blocks(lines) -> list[str]:
     kept = [
         line
         for line in lines
-        if not _ARROW_SHAPED.search(line) and not _TAG_ONLY.match(line.strip())
+        if not _line_entries(line, strict=False) and not _TAG_ONLY.match(line.strip())
     ]
     blocks = [b.strip() for b in re.split(r"\n\s*\n", "\n".join(kept)) if b.strip()]
     return [b for b in blocks if _has_substance(b.split("\n"))]
@@ -1009,7 +1009,7 @@ def trim_handoff_prose(text: str) -> str:
     keyword list; matching the shape is the only version of this that works
     in every language. Four shapes go:
 
-    * lines carrying an arrow — the renderings, tagged or loose, which are
+    * lines shaped like rendering entries, tagged or loose, which are
       parsed into `glossary_lines` and would otherwise be recorded twice and
       sent again in the seed;
     * every markdown heading, whatever it says. A heading is navigation for
@@ -1027,7 +1027,7 @@ def trim_handoff_prose(text: str) -> str:
     kept = []
     for raw in text.split("\n"):
         stripped = raw.strip()
-        if _ARROW_SHAPED.search(raw):
+        if _line_entries(raw, strict=False):
             continue
         if _HEADING.match(raw) or _TAG_ONLY.match(stripped):
             continue

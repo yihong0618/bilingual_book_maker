@@ -166,11 +166,6 @@ class QwenTranslator(Base):
         if language_lower in self.LANGUAGE_MAP:
             return self.LANGUAGE_MAP[language_lower]
 
-        # Try partial matching for common variations
-        for key, value in self.LANGUAGE_MAP.items():
-            if language_lower in key or key in language_lower:
-                return value
-
         # Fallback to original language name with proper capitalization
         return language.title()
 

@@ -94,7 +94,7 @@ class TencentTranSmart(Base):
         )
         self._check(response)
         t_text = "".join(response.json().get("auto_translation") or [])
-        if not t_text:
+        if not t_text.strip():
             raise ValueError(
                 f"TranSmart's reply carries no translation: {redact(response.text)[:200]}"
             )

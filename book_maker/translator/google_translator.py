@@ -99,7 +99,7 @@ class Google(Base):
         t_text = "".join(
             sentence.get("trans", "") for sentence in r.json().get("sentences") or []
         )
-        if not t_text:
+        if not t_text.strip():
             raise ValueError(
                 f"Google's reply carries no translation: {redact(r.text)[:200]}"
             )

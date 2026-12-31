@@ -96,12 +96,12 @@ class Caiyun(Base):
         raise_if_refused("Caiyun", response.status_code, response.text)
         response.raise_for_status()
         t_text = response.json().get("target")
-        if not isinstance(t_text, str) or not t_text:
+        if not isinstance(t_text, str) or not t_text.strip():
             raise ValueError(
                 f"Caiyun's reply carries no translation: {redact(response.text)[:200]}"
             )
 
         # for issue #279
-        if num:
+        if num and t_text.splitlines()[0].strip() != num:
             t_text = str(num) + "\n" + t_text
         return t_text
