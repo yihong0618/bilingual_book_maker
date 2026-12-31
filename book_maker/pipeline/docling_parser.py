@@ -622,6 +622,18 @@ class StructureRequest:
         self.translator = translator
         self.pages = None
         self.verdict = None
+        self._build = None
+
+    def bind(self):
+        """Create the client only if we really need this extraction."""
+        if self._build is not None:
+            request = self._build()
+            self.ask, self.vision, self.translator = (
+                request.ask,
+                request.vision,
+                request.translator,
+            )
+            self._build = None
 
     def where(self):
         return public_address(self.base) or "the run's endpoint"
@@ -744,7 +756,7 @@ def _structure_ask(choice, options=None, *, translator=None):
     )
 
 
-def image_request(image_options, translation_options):
+def image_request(image_options, translation_options, *, defer=False):
     """The route's `StructureRequest`, or None when image steps are off.
 
     `image_options` carries `img_model`, `img_base_url`, `img_key`;
@@ -762,13 +774,38 @@ def image_request(image_options, translation_options):
     try:
         run = resolve_run_endpoint(options)
         provider = getattr(options, "provider_route", None)
-        if resolve_image_endpoint(image_options, run, provider, with_key=False) is None:
-            return None
-        run = run.bind_run_key(options.key)
-        choice = resolve_image_endpoint(image_options, run, provider)
+        identity = resolve_image_endpoint(image_options, run, provider, with_key=False)
     except SystemExit as err:
-        raise PipelineError(str(err), stage=STAGE)
-    return _structure_ask(choice, options)
+        raise PipelineError(str(err), stage=STAGE) from err
+    if identity is None:
+        return None
+
+    def build():
+        try:
+            bound = run
+            if not identity.own_base and not getattr(image_options, "img_key", None):
+                bound = run.bind_run_key(
+                    options.key, getattr(options, "_legacy_env_keys", ())
+                )
+            choice = resolve_image_endpoint(image_options, bound, provider)
+            return _structure_ask(choice, options)
+        except SystemExit as err:
+            raise PipelineError(str(err), stage=STAGE) from err
+
+    if not defer:
+        return build()
+    from . import decisions
+
+    request = StructureRequest(
+        identity.model,
+        None,
+        None,
+        f"{decisions.PROMPT_REV}/{decisions.POLICY_REV}",
+        base=identity.api_base or None,
+        source=identity.source,
+    )
+    request._build = build
+    return request
 
 
 def _structure_lines(model, summary, bundle):

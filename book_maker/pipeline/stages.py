@@ -74,25 +74,12 @@ def check_pdf_options(kind, options):
     `--ocr-replace-layer` replaces what the OCR engine reads, so without
     `--pdf-ocr` there is nothing to replace the layer with: refused too.
     An `--ocr-engine` other than auto is a PDF option like the others, and
-    with `--pdf-ocr` an engine this install cannot run is refused here,
-    before a page is read.
+    its availability is checked only when extraction is needed.
     """
     device = getattr(options, "device", None)
     pdf_ocr = getattr(options, "pdf_ocr", False)
     pages = getattr(options, "pages", None)
-    ocr_lang = getattr(options, "ocr_lang", None)
-    img_model = getattr(options, "img_model", None)
-    replace_layer = getattr(options, "ocr_replace_layer", False)
-    engine = getattr(options, "ocr_engine", None) or "auto"
-    if kind != "pdf" and (
-        device
-        or pdf_ocr
-        or pages
-        or ocr_lang
-        or img_model
-        or replace_layer
-        or engine != "auto"
-    ):
+    if kind != "pdf" and (pages or docling_only_flags(options)):
         raise PipelineError(PDF_OPTIONS_INERT)
     from book_maker.compat import pdf_route_stops
 
@@ -105,9 +92,16 @@ def check_pdf_options(kind, options):
         flags = docling_only_flags(options)
         if flags:
             raise PipelineError(PDF_PARSER_DOCLING_ONLY.format(flags=flags))
-    if pdf_ocr:
-        check_ocr_engine(engine)
+    if kind == "pdf" and not pdf_ocr:
+        warn_inert_ocr(options)
     return device_for(device)
+
+
+def warn_inert_ocr(options):
+    if getattr(options, "ocr_lang", None):
+        print("--ocr-lang has no effect without --pdf-ocr.")
+    if getattr(options, "ocr_engine", None) not in (None, "auto"):
+        print("--ocr-engine has no effect without --pdf-ocr.")
 
 
 def docling_only_flags(options):
@@ -374,6 +368,10 @@ def prepare(
         print(line)
     if kind == "markdown":
         return import_markdown(bundle, input_path, pandoc=pandoc, reason=reason)
+    if settings.ocr:
+        check_ocr_engine(settings.ocr_engine)
+    if structure is not None:
+        structure.bind()
     if before_extract is not None:
         before_extract()
     if parser == DATALAB_PARSER:

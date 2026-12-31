@@ -56,8 +56,8 @@ EXPORT_SAVED = (
 )
 EXPORT_UNOWNED = (
     "The translation is complete and saved, but the EPUB was not written: it would carry {entry}, "
-    "which is not one of the book's own files. Raw HTML in {bilingual} names a file outside the "
-    "book's folder; remove that reference, then rebuild with: "
+    "which is not one of the book's own files. Check the resources referenced by "
+    "{bilingual}, then rebuild with: "
 )
 EXPORT_LOCATION = "{kind} at {where} of {bilingual}"
 EXPORT_COMMAND = f"{COMMAND} export {{bundle}}"
@@ -149,7 +149,7 @@ DEVICE_CPU_FALLBACK = "PDF extraction device: cpu (no supported accelerator dete
 # accelerator and never will.
 DEVICE_NO_CUDA_BUILD = (
     "--device cuda was asked for, but the installed PyTorch is a CPU-only "
-    "build. Reinstall through the CUDA route; see docs/en/installation-pdf.md."
+    "build. Reinstall through the CUDA route; see https://github.com/yihong0618/bilingual_book_maker/blob/main/docs/en/installation-pdf.md."
 )
 DEVICE_UNAVAILABLE = (
     "--device {device} was asked for, but this machine has no {device} "
@@ -161,7 +161,7 @@ PDF_ROUTE_NOT_INSTALLED = (
     'checkout, run pip install ".[pdf]"; from PyPI, run pip install '
     '"bbook_maker[pdf]". On Linux without an NVIDIA GPU add '
     "--extra-index-url https://download.pytorch.org/whl/cpu to avoid "
-    "downloading the CUDA build. See docs/en/installation-pdf.md for "
+    "downloading the CUDA build. See https://github.com/yihong0618/bilingual_book_maker/blob/main/docs/en/installation-pdf.md for "
     "platform-specific instructions. Detail: {err}"
 )
 PDFIUM_UNUSABLE = (
@@ -246,7 +246,7 @@ OCR_ENGINE_MISSING = (
 OCR_ENGINE_INSTALL = {
     "rapidocr": (
         "The pdf extra brings it with onnxruntime; if it is missing here, "
-        'reinstall the extra (pip install ".[pdf]") or pip install rapidocr '
+        'reinstall the extra (pip install "bbook_maker[pdf]") or pip install rapidocr '
         "onnxruntime."
     ),
     "easyocr": (

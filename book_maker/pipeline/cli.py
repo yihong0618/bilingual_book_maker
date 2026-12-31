@@ -41,6 +41,7 @@ from .pdf_settings import OCR_ENGINES
 from .preflight import find_pandoc
 from .reading_edition import full_width_translations
 from .stages import (
+    DATALAB_PARSER,
     MARKDOWN_SUFFIXES,
     PDF_PARSER,
     PDF_PARSERS,
@@ -55,6 +56,7 @@ from .translate import (
     check_options,
     parse_bbm_options,
     translate_bundle,
+    translation_proxy,
 )
 from ..zh_punctuation import COMMA, PARENTHESIS, chinese_target
 
@@ -262,7 +264,7 @@ def structure_request(options, trailing):
         return {}
     from .docling_parser import image_request
 
-    request = image_request(options, translation)
+    request = image_request(options, translation, defer=True)
     return {"structure": request} if request is not None else {}
 
 
@@ -345,7 +347,14 @@ def _replace(path, data, *, like):
 @provider_notices()
 def main(argv=None):
     own, trailing = split_trailing(sys.argv[1:] if argv is None else list(argv))
-    options = build_parser().parse_args(own)
+    parser = build_parser()
+    options, unknown = parser.parse_known_args(own)
+    if unknown:
+        flag = unknown[0].partition("=")[0]
+        parser.error(
+            "unrecognized arguments: "
+            + (flag if flag.startswith("--") else "<argument>")
+        )
     command = options.command
     if trailing and command not in ("translate", "run"):
         print(
@@ -359,7 +368,11 @@ def main(argv=None):
     try:
         # Resolved first, every time: the EPUB dependency must fail before
         # a PDF is submitted or a model is called, not after.
-        pandoc = options.pandoc if command == "export" else find_pandoc(options.pandoc)
+        pandoc = (
+            options.pandoc
+            if command in ("export", "punctuation")
+            else find_pandoc(options.pandoc)
+        )
 
         if command == "import":
             if source_kind(options.input) != "markdown":
@@ -424,29 +437,38 @@ def main(argv=None):
             # not pay for an extraction and then refuse the options that
             # were going to translate it.
             bbm_options = check_options(trailing)
+            translation = parse_bbm_options(bbm_options)
             device = check_pdf_options(source_kind(options.input), options)
             structure = structure_request(options, trailing)
             bundle = Bundle(options.output)
             guard_bilingual(bundle)
-            prepare(
-                bundle,
-                options.input,
-                pandoc=pandoc,
-                device=device,
-                pages=options.pages,
-                ocr=options.pdf_ocr,
-                ocr_lang=options.ocr_lang,
-                formula_images=options.formula_images,
-                ocr_replace_layer=options.ocr_replace_layer,
-                ocr_engine=options.ocr_engine,
-                parser=options.pdf_parser,
-                before_extract=lambda: parse_bbm_options(bbm_options, require_key=True),
-                **structure,
-            )
+            with translation_proxy(translation):
+                prepare(
+                    bundle,
+                    options.input,
+                    pandoc=pandoc,
+                    device=device,
+                    pages=options.pages,
+                    ocr=options.pdf_ocr,
+                    ocr_lang=options.ocr_lang,
+                    formula_images=options.formula_images,
+                    ocr_replace_layer=options.ocr_replace_layer,
+                    ocr_engine=options.ocr_engine,
+                    parser=options.pdf_parser,
+                    before_extract=lambda: parse_bbm_options(
+                        bbm_options,
+                        require_key=True,
+                        require_language=not options.language,
+                        paid_extraction=options.pdf_parser == DATALAB_PARSER
+                        or bool(structure),
+                    ),
+                    **structure,
+                )
             render_figures(bundle, options.input, options.figure_policy)
             translate_bundle(
                 bundle,
                 bbm_options,
+                require_language=not options.language,
                 pandoc=pandoc,
                 zh_punctuation=options.zh_punctuation,
             )

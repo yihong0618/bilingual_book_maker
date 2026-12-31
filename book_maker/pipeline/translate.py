@@ -80,6 +80,7 @@ COMPATIBLE_PROMPT_VERSIONS = {2: frozenset({1})}
 # Owned by the harness: the book is the bundle's, the resume decision is
 # made from the bundle's state, and the deliverable is bilingual.
 FORBIDDEN_OPTIONS = {
+    "to_epub": ("--to-epub", "the bundle already owns the EPUB route"),
     "book_name": ("--book_name", "the bundle names its own source file"),
     "resume": ("--resume", "the bundle decides whether its saved state can be resumed"),
     "single_translate": (
@@ -134,7 +135,7 @@ ROUTE_FIELDS = ("figure_policy", "pdf_image_dpi")
 # bundle translated one way resumes the other (261026).
 EXECUTION_FIELDS = ("batch_api",)
 IGNORED_FIELDS = (
-    ("book_name", "resume", "glossary_flag", "quiet")
+    ("book_name", "resume", "glossary_flag", "quiet", "_legacy_env_keys")
     + SIDECAR_FIELDS
     + ROUTE_FIELDS
     + EXECUTION_FIELDS
@@ -180,7 +181,9 @@ def _parser_defaults():
     return _DEFAULTS
 
 
-def parse_bbm_options(bbm_options, *, require_key=False):
+def parse_bbm_options(
+    bbm_options, *, require_key=False, paid_extraction=False, require_language=False
+):
     """The trailing options as the real CLI parses them.
 
     Everything this module needs to know -- which language, which endpoint,
@@ -204,14 +207,48 @@ def parse_bbm_options(bbm_options, *, require_key=False):
             stage=STAGE,
         )
 
+    options._legacy_env_keys = legacy.env_keys
+    if require_language:
+        require_export_language(options)
     if require_key:
         from book_maker.endpoints import resolve_run_endpoint
 
         try:
-            resolve_run_endpoint(options).bind_run_key(options.key, legacy.env_keys)
+            run = resolve_run_endpoint(options).bind_run_key(
+                options.key, legacy.env_keys
+            )
         except SystemExit as err:
             raise PipelineError(str(err), stage=STAGE) from err
+        if paid_extraction and run.api_format == "codex":
+            from book_maker.translator import Codex
+
+            client = Codex("", options.language)
+            try:
+                client.preflight()
+            except Exception as err:
+                raise PipelineError(redact(err), stage=STAGE) from None
+            finally:
+                client.close()
     return options
+
+
+@contextlib.contextmanager
+def translation_proxy(options):
+    """Set the proxy before constructing clients, then undo even CLI writes."""
+    if not options.proxy:
+        yield
+        return
+    names = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")
+    saved = {key: os.environ.get(key) for key in names}
+    try:
+        os.environ.update(dict.fromkeys(names, options.proxy))
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def check_options(bbm_options):
@@ -232,6 +269,10 @@ def check_options(bbm_options):
     from book_maker.compat import compat_stops
 
     options = parse_bbm_options(bbm_options)
+    if not options.zh_punctuation:
+        raise PipelineError(
+            "Pass --no-zh-punctuation before the -- separator.", stage=STAGE
+        )
     for field, (flag, why) in FORBIDDEN_OPTIONS.items():
         if getattr(options, field, None):
             raise PipelineError(f"{flag} cannot be passed through: {why}", stage=STAGE)
@@ -430,6 +471,14 @@ def _translated_assets(bundle, files=None):
     }
 
 
+def require_export_language(options):
+    if not language_tag(options):
+        raise PipelineError(
+            "The target language tag is unknown. Use a language code for --language "
+            "or provide an EPUB --language before -- on the staged run command."
+        )
+
+
 def language_tag(options):
     """The normalized target tag, resolved by the CLI's own parser."""
     from book_maker.utils import parse_language_spec
@@ -441,7 +490,15 @@ def language_tag(options):
 
 
 @provider_notices()
-def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=True):
+def translate_bundle(
+    bundle,
+    bbm_options,
+    *,
+    pandoc,
+    main=None,
+    zh_punctuation=True,
+    require_language=False,
+):
     """Translate `source.md` into `book_bilingual.md`. Returns its path.
 
     `zh_punctuation` False keeps a Chinese translation's punctuation as the
@@ -547,6 +604,8 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         print(message.format(models=redact(models)))
         return bundle.bilingual_markdown
 
+    if require_language:
+        require_export_language(options)
     tag = language_tag(options)
     sample = bool(options.test)
     translation = {
@@ -614,7 +673,8 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         from book_maker.cli import main as runner
 
     try:
-        runner(argv, markdown_loader_class=loader, propagate_refusal=True)
+        with translation_proxy(options):
+            runner(argv, markdown_loader_class=loader, propagate_refusal=True)
     except MarkdownCheckpointRefused as err:
         bundle.set_stage(STAGE, "failed")
         raise PipelineError(str(err), stage=STAGE) from err

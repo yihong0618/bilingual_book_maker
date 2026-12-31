@@ -16,6 +16,7 @@ the file next to the PDF is never a half-built one.
 """
 
 import shutil
+from functools import partial
 from book_maker.files import replacement_for
 from book_maker.provider_loader import provider_notices
 from pathlib import Path
@@ -33,7 +34,6 @@ from .messages import (
     TO_EPUB_COPY,
 )
 from .pdf_figures import FIGURE_POLICY_DEFAULT, render_figures
-from .pdf_settings import check_ocr_engine
 from .preflight import find_pandoc
 from .stages import (
     DATALAB_PARSER,
@@ -42,6 +42,7 @@ from .stages import (
     docling_only_flags,
     prepare,
     source_kind,
+    warn_inert_ocr,
 )
 from .translate import (
     BilingualEdited,
@@ -49,6 +50,7 @@ from .translate import (
     guard_bilingual,
     parse_bbm_options,
     translate_bundle,
+    translation_proxy,
 )
 
 BUNDLE_SUFFIX = "_book"
@@ -179,7 +181,7 @@ def pdf_to_epub(
     zh_punctuation=True,
     prepare_stage=prepare,
     figure_stage=render_figures,
-    translate_stage=translate_bundle,
+    translate_stage=partial(translate_bundle, require_language=True),
     export_stage=export_epub,
 ):
     """Extract, translate and export one PDF. Returns the EPUB beside it.
@@ -228,15 +230,13 @@ def pdf_to_epub(
     options = check_options(translation_argv(argv))
     parse_pages(pages)  # a selection that does not parse is refused here too
     parse_ocr_lang(ocr_lang)  # and an empty language list
-    if pdf_ocr and docling:
-        # and an OCR engine this install cannot run (auto never is)
-        check_ocr_engine(ocr_engine)
+    if docling and not pdf_ocr:
+        warn_inert_ocr(typed)
     # The image model (`--img-model`, else the provider entry's img_model,
-    # else off) is resolved here, before a page is read: an endpoint that
-    # cannot take it, or one with no key, is refused now. Nothing of the
-    # pass is imported, built or probed when there is no choice.
+    # else off) contributes to reuse. Bind keys and build the client only
+    # after the extraction stage knows it needs a new conversion.
     structure = None
-    translation = parse_bbm_options(translation_argv(argv))
+    translation = parse_bbm_options(options)
     image = SimpleNamespace(
         img_model=img_model, img_base_url=img_base_url, img_key=img_key
     )
@@ -247,7 +247,7 @@ def pdf_to_epub(
     ):
         from .docling_parser import image_request
 
-        structure = image_request(image, translation)
+        structure = image_request(image, translation, defer=True)
 
     bundle = Bundle(bundle_path(pdf, pages))
     try:
@@ -255,23 +255,29 @@ def pdf_to_epub(
     except BilingualEdited as edited:
         raise edited.naming_copy(epub_path(pdf, pages)) from None
     print(TO_EPUB_BUNDLE.format(path=bundle.root))
-    prepare_stage(
-        bundle,
-        pdf,
-        pandoc=executable,
-        device=device_for(device),
-        pages=pages,
-        ocr=pdf_ocr,
-        ocr_lang=ocr_lang,
-        formula_images=formula_images,
-        progress=not quiet,
-        structure=structure,
-        before_extract=lambda: parse_bbm_options(options, require_key=True),
-        # Handed on only when asked for, as the stage's seams take it.
-        **({"parser": parser} if parser != PDF_PARSER else {}),
-        **({"ocr_replace_layer": True} if ocr_replace_layer else {}),
-        **({"ocr_engine": ocr_engine} if (ocr_engine or "auto") != "auto" else {}),
-    )
+    with translation_proxy(translation):
+        prepare_stage(
+            bundle,
+            pdf,
+            pandoc=executable,
+            device=device_for(device),
+            pages=pages,
+            ocr=pdf_ocr,
+            ocr_lang=ocr_lang,
+            formula_images=formula_images,
+            progress=not quiet,
+            structure=structure,
+            before_extract=lambda: parse_bbm_options(
+                options,
+                require_key=True,
+                require_language=True,
+                paid_extraction=parser == DATALAB_PARSER or structure is not None,
+            ),
+            # Handed on only when asked for, as the stage's seams take it.
+            **({"parser": parser} if parser != PDF_PARSER else {}),
+            **({"ocr_replace_layer": True} if ocr_replace_layer else {}),
+            **({"ocr_engine": ocr_engine} if (ocr_engine or "auto") != "auto" else {}),
+        )
     if structure is not None and structure.translator is not None:
         _print_image_usage(structure)
     # The figures, drawn at the policy asked for: after an extraction, and
