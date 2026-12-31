@@ -167,8 +167,10 @@ class EndpointChoice:
         return self.named_route or FORMAT_DICT.get(self.api_format)
 
     def bind_run_key(self, explicit, legacy_keys=()):
+        # All old aliases already have their vendor variable in FORMAT_ENV_KEYS.
+        # Do not promote it ahead of BBM_API_KEY or bypass address checks.
         key = resolve_api_key(
-            self.api_format, explicit, self.api_base, self.provider_keys + legacy_keys
+            self.api_format, explicit, self.api_base, self.provider_keys
         )
         return replace(self, key=key)
 
@@ -389,29 +391,48 @@ def _format_env_keys(api_format):
     return FORMAT_ENV_KEYS.get(api_format, ("BBM_API_KEY",))
 
 
-def resolve_api_key(api_format, explicit_key, api_base, extra_env_keys=()):
-    """The key to use, or a loud failure naming where one was looked for.
+# SDK defaults aren't necessarily written on the command line. Keep the
+# stored identity of an omitted base unchanged, but compare actual destinations.
+_VENDOR_BASES = {
+    **FORMAT_DEFAULT_BASES,
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com",
+    "gemini": "https://generativelanguage.googleapis.com",
+    "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+}
 
-    `extra_env_keys` carries the variables an old command line implies — a
-    translated `--model groq` still authenticates from BBM_GROQ_API_KEY.
-    They come first: they name the endpoint being called, so with both
-    OPENAI_API_KEY and BBM_GROQ_API_KEY exported, a groq command must not
-    hand the OpenAI key to Groq.
-    """
-    env_names = tuple(extra_env_keys) + _format_env_keys(api_format)
-    key = explicit_key or next((env[n] for n in env_names if env.get(n)), "")
-    if key:
-        return key
 
-    # A server on this machine is not authenticating anyone, but the OpenAI
-    # SDK refuses to construct without some string.
+def _vendor_keys(api_format, api_base):
+    if is_local_endpoint(api_base):
+        return ()
+    default = _VENDOR_BASES.get(api_format)
+    if api_base and not _same_address(api_base, api_format, default, api_format):
+        return ()
+    return tuple(name for name in _format_env_keys(api_format) if name != "BBM_API_KEY")
+
+
+def resolve_api_key(
+    api_format, explicit_key, api_base, extra_env_keys=(), *, flag="--key"
+):
+    """Only entry variables already paired with this address may be supplied as extras."""
+    if explicit_key:
+        return explicit_key
+    if api_format not in FORMAT_ENV_KEYS:
+        return ""
+    names = tuple(extra_env_keys)
+    if flag == "--key":
+        names += ("BBM_API_KEY",)
+    names += _vendor_keys(api_format, api_base)
+    for name in names:
+        if env.get(name):
+            return env[name]
     if is_local_endpoint(api_base):
         return "local"
-
     if api_format in FORMATS_REQUIRING_KEY:
+        address = public_address(_entry_address(api_base, api_format))
+        hint = f" or set {', '.join(names)}" if names else ""
         raise SystemExit(
-            f"No API key for the {api_format} endpoint. Pass --key, or set "
-            f"one of: {', '.join(env_names)}."
+            f"No API key for the {api_format} endpoint. At {address}, pass {flag}{hint}."
         )
     return ""
 
@@ -419,14 +440,10 @@ def resolve_api_key(api_format, explicit_key, api_base, extra_env_keys=()):
 def _entry_address(api_base, api_format):
     """The host a (base, format) pair actually calls, for comparing two of them.
 
-    An empty base means the format's own address — which for the vendor
-    formats is a real URL. `openai` and `anthropic` have none written down
-    here (their SDK holds the vendor host), so the format itself stands in:
-    two formats with no address are two different hosts, not one empty one,
-    and an openai entry asked for the anthropic format is calling Anthropic.
+    An omitted base names the format’s own address, not any other empty base.
     Trailing slashes are noise here: `.../v1` and `.../v1/` are one host.
     """
-    base = (api_base or FORMAT_DEFAULT_BASES.get(api_format, "")).rstrip("/")
+    base = (api_base or _VENDOR_BASES.get(api_format, "")).rstrip("/")
     return base or f"the {api_format} endpoint's own host"
 
 
@@ -469,13 +486,7 @@ def apply_provider(options):
     entry_endpoint_kept = run_address == entry_address
     options.api_format = options.api_format or route.api_format
     if not entry_endpoint_kept:
-        if route.env_key in _format_env_keys(options.api_format):
-            warning = (
-                f"its entry-specific key selection does not apply. {route.env_key} "
-                f"is still read as a fallback for the {options.api_format} format."
-            )
-        else:
-            warning = "its key variable is not read for another endpoint."
+        warning = "its key variable is not read for another endpoint."
         endpoint_notice(
             f"[bold yellow]Warning:[/bold yellow] provider "
             f"{options.provider} names {public_address(entry_address)}, but this run calls "
@@ -544,7 +555,19 @@ def resolve_run_endpoint(options):
     # smart-routing model, and the key comes from BBM_ORCAROUTER_API_KEY.
     if _named_base(model_names):
         return _run_endpoint(
-            options, [model_names[0].lower()], "openai", ("BBM_ORCAROUTER_API_KEY",)
+            options,
+            [model_names[0].lower()],
+            "openai",
+            (
+                ("BBM_ORCAROUTER_API_KEY",)
+                if _same_address(
+                    options.api_base or ORCAROUTER_API_BASE,
+                    "openai",
+                    ORCAROUTER_API_BASE,
+                    "openai",
+                )
+                else ()
+            ),
         )
     # `--model codex` is rewritten to `--api_format codex` by the legacy shim;
     # `--model_list` is not, so a bare `codex` here came from --model_list and
@@ -688,17 +711,13 @@ def _key(explicit, bound, choice, run, with_key, flag):
         choice.api_base, choice.api_format, run.api_base, run.api_format
     ):
         return run.key
-    try:
-        return resolve_api_key(
-            choice.api_format,
-            None,
-            choice.api_base,
-            (bound[0],) if bound_here else (),
-        )
-    except SystemExit as err:
-        raise SystemExit(
-            f"{err} For {choice.model} at {choice.where()}, pass {flag}."
-        ) from None
+    return resolve_api_key(
+        choice.api_format,
+        None,
+        choice.api_base,
+        (bound[0],) if bound_here else (),
+        flag=flag,
+    )
 
 
 def _choose(model, base, run, source, *, image):

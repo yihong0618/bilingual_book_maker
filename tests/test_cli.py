@@ -311,7 +311,9 @@ def test_an_abbreviated_key_flag_is_a_parse_error(tmp_path, capsys, spelling):
     with pytest.raises(SystemExit) as err:
         main(["--book_name", str(book), "--plan-dry-run", *spelling])
     assert err.value.code == 2
-    assert f"unrecognized arguments: {spelling[0]}" in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert f"unrecognized arguments: {spelling[0].partition('=')[0]}" in message
+    assert "a-value" not in message
 
 
 def test_agent_mode_accepts_a_classifier_model(tmp_path):
@@ -353,13 +355,12 @@ def test_classify_model_flag_implies_model_mode(tmp_path):
 
 def _fixed_engine_with_a_provider_classifier(tmp_path, *extra):
     """A google run whose provider entry supplies the classifier (Codex
-    finding 4): the entry is an OpenAI gateway with a classify_model at an
+    finding 4): the entry has a classify_model at an
     address of its own, and the run's --api_format moves translation to the
     fixed engine."""
     src = _provider_book(
         tmp_path,
         api_style="openai",
-        base_url="https://gw.example/v1",
         classify_model="cls-model",
         classify_base_url="https://cls.example/v1",
         classify_env_key="BBM_TEST_CLS_KEY",
@@ -888,7 +889,7 @@ def test_orcarouter_clients_bind_keys_after_resolving_the_address(
     if run_override:
         args += ["--api_base", run_override]
     if classify_override:
-        args += ["--classify-base-url", classify_override]
+        args += ["--classify-base-url", classify_override, "--classify-key", "side-key"]
     main([*args, "--plan-dry-run"])
     assert not clients
     main(args)
@@ -1200,14 +1201,10 @@ class TestProviderPrecedence:
         options = _options(provider="p", api_base="https://elsewhere.example/v1")
         _, fmt, names = resolve_endpoint(options)
         assert names == ()
-        assert resolve_api_key(fmt, None, options.api_base, names) == "format-value"
+        with pytest.raises(SystemExit, match="elsewhere.example"):
+            resolve_api_key(fmt, None, options.api_base, names)
         warning = " ".join(capsys.readouterr().out.split())
-        expected = (
-            "OPENAI_API_KEY is still read as a fallback"
-            if conventional
-            else "its key variable is not read for another endpoint."
-        )
-        assert expected in warning
+        assert "its key variable is not read for another endpoint." in warning
 
     def test_a_provider_alone_supplies_format_base_and_models(self, provider_entry):
         from book_maker.cli import resolve_endpoint

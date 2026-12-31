@@ -98,7 +98,7 @@ def provider_files(monkeypatch, tmp_path):
                 "openai",
                 "https://override.example",
                 ["model-2", "second"],
-                "OPENAI_API_KEY",
+                "BBM_API_KEY",
                 [],
                 "7ff737b461a2f4e3b5d2b65b7a1dcdda48d13f786b3d0fcc0fad7e2d5378480d",
             ),
@@ -120,7 +120,7 @@ def provider_files(monkeypatch, tmp_path):
                 "xai",
                 "https://api.x.ai/v1",
                 ["grok-4.3"],
-                "BBM_XAI_API_KEY",
+                "BBM_API_KEY",
                 [],
                 "7ddf997b275bf9ffe9f182e5804620e6de0b8130892cba1275d63d70c302a94c",
             ),
@@ -192,13 +192,13 @@ def provider_files(monkeypatch, tmp_path):
             ),
         ),
         (
-            "--provider project --classify-model side --classify-base-url https://elsewhere.example/v1",
+            "--provider project --classify-model side --classify-base-url https://elsewhere.example/v1 --classify-key paired",
             (
                 "openai",
                 "https://project.example/v1",
                 ["model-2", "second"],
                 "KEY_2",
-                [("openai", "https://elsewhere.example/v1", "side", "OPENAI_API_KEY")],
+                [("openai", "https://elsewhere.example/v1", "side", "paired")],
                 "ae5e404913bcebcc30b18fc6f87ca6404e2f3eec15df63f3ffc7498e2c3e941c",
             ),
         ),
@@ -214,13 +214,13 @@ def provider_files(monkeypatch, tmp_path):
             ),
         ),
         (
-            "--provider project --img-model side --img-base-url https://elsewhere.example/v1",
+            "--provider project --img-model side --img-base-url https://elsewhere.example/v1 --img-key paired",
             (
                 "openai",
                 "https://project.example/v1",
                 ["model-2", "second"],
                 "KEY_2",
-                [("openai", "https://elsewhere.example/v1", "side", "OPENAI_API_KEY")],
+                [("openai", "https://elsewhere.example/v1", "side", "paired")],
                 "ae5e404913bcebcc30b18fc6f87ca6404e2f3eec15df63f3ffc7498e2c3e941c",
             ),
         ),
@@ -274,7 +274,7 @@ def test_existing_endpoint(command, expected, provider_files):
             "BBM_ORCAROUTER_API_KEY",
         )
     }
-    if command == "--model xai":
+    if command == "--model xai" or "override.example" in command:
         variables["BBM_API_KEY"] = "BBM_API_KEY"
     if "localhost" in command:
         variables.clear()
@@ -293,9 +293,7 @@ def test_existing_endpoint(command, expected, provider_files):
             bound.key,
         ) == expected[:4]
         models, fmt, names = cli.resolve_endpoint(options)
-        source = cli.resolve_api_key(
-            fmt, options.key, options.api_base, names + legacy.env_keys
-        )
+        source = cli.resolve_api_key(fmt, options.key, options.api_base, names)
         run = endpoints.run_choice(
             next(iter(models), ""), options.api_base, source, fmt
         )
