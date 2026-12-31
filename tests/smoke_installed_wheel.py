@@ -2,7 +2,7 @@
 
 from importlib.metadata import metadata
 from pathlib import Path
-import shutil
+from shutil import which
 import subprocess
 import sys
 import tempfile
@@ -40,9 +40,8 @@ def main():
             "utf-8"
         )
 
-        if not shutil.which("pandoc"):
-            print("Skipped EPUB export: Pandoc is not installed.")
-            return
+        if not which("pandoc"):
+            raise SystemExit("Pandoc is required to smoke the installed exporter.")
         source = root / "book.md"
         source.write_text("# Chapter One\n\nA saved passage.\n", encoding="utf-8")
         bundle = Bundle(root / "book bundle")
@@ -53,11 +52,18 @@ def main():
             check=True,
         )
         with ZipFile(bundle.epub) as epub:
-            assert any(
-                b"A saved passage." in epub.read(name)
+            from bs4 import BeautifulSoup
+
+            pages = [
+                BeautifulSoup(epub.read(name), "xml")
                 for name in epub.namelist()
                 if name.endswith(".xhtml")
-            )
+            ]
+            assert any(
+                "译：A saved passage." in block.get_text()
+                for page in pages
+                for block in page.select(".bbm-translation")
+            ), "no translated passage in the EPUB"
         print("Installed wheel exported the translated bundle.")
 
 
