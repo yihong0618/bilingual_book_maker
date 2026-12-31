@@ -64,3 +64,14 @@ def test_local_link_is_not_silently_broken(tmp_path):
     (tmp_path / "notes.html").write_text("note")
     report = inspect("[notes](notes.html#part)", root=tmp_path, pandoc=pandoc_or_skip())
     assert any("notes.html#part" in problem.kind for problem in report.problems)
+
+
+def test_outside_reference_is_not_reactivated(tmp_path):
+    source = tmp_path / "src"
+    source.mkdir()
+    escaped, _ = _relocate_assets(
+        "![[alt]](../unrelated.bin)", source, Bundle(tmp_path / "bundle")
+    )
+    protected, refs = ReadingEditionMarkdownLoader._protect_inline_markdown(escaped)
+    assert list(refs.values()) == [escaped]
+    assert "alt" not in protected

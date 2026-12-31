@@ -270,7 +270,7 @@ class _GoodLinkTranslator(FakeTranslator):
         return super()._answer(text)
 
 
-def test_a_link_a_translation_makes_that_resolves_is_left_alone(
+def test_an_image_file_link_is_refused_but_a_web_link_is_left_alone(
     tmp_path, pandoc, monkeypatch
 ):
     register_fake_format(monkeypatch, cls=_GoodLinkTranslator)
@@ -283,12 +283,21 @@ def test_a_link_a_translation_makes_that_resolves_is_left_alone(
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     written = bundle.bilingual_markdown.read_bytes()
 
-    export_epub(bundle, pandoc=pandoc)
+    # Pandoc moves the plate to media/fileN.png, but leaves the
+    # hyperlink at assets/plate.png. The original file existing on disk
+    # does not make the link usable inside an EPUB.
+    with pytest.raises(BilingualUnsupported, match="assets/plate.png"):
+        export_epub(bundle, pandoc=pandoc)
+    assert not bundle.epub.exists()
 
     assert bundle.bilingual_markdown.read_bytes() == written
     text = written.decode("utf-8")
     assert "[官网](https://example.com/peaa)" in text
     assert "[插图](assets/plate.png)" in text
+    bundle.bilingual_markdown.write_text(
+        text.replace("[插图](assets/plate.png)", "插图")
+    )
+    export_epub(bundle, pandoc=pandoc)
     with zipfile.ZipFile(bundle.epub) as archive:
         body = "".join(
             archive.read(name).decode("utf-8")

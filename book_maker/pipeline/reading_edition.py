@@ -66,6 +66,12 @@ HEADING_ATTRIBUTES = re.compile(r"\s+\{((?:[#.][^\s{}]+|[\w-]+=)[^{}]*)\}\s*$")
 # (`markdown_spans.MATH_SPANS`, display forms first) and footnote references.
 NOTE_MARK = r"<(?P<mark>sup|sub)>[^<>\n]{1,4}</(?P=mark)>"
 EXTRA_PROTECTED = [
+    # The importer escaped every punctuation mark on an outside reference.
+    # Keep label and destination together, before math consumes the latter.
+    (
+        r"(?:\\!)?\\\[(?:[^\[\]\n]|\\\[[^\[\]\n]*\\\])*\\\]\\\((?:[^()\n]|\\\([^()\n]*\\\))*\\\)",
+        0,
+    ),
     *MATH_SPANS,
     (r"\[\^[^\]\s]+\]", 0),
     # A short superscript or subscript is a note mark or an index (`<sup>†</sup>`,

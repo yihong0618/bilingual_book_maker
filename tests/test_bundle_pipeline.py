@@ -700,7 +700,7 @@ def test_a_hard_kill_repays_only_the_bounded_tail(
         reader.close()
     assert child.exitcode not in (None, 0)
     assert paid == all_calls[:36]
-    cli.main(argv if bundle_sample else [*argv,"--resume"])
+    cli.main(argv if bundle_sample else [*argv, "--resume"])
 
     requested = FakeTranslator.instances[-1].translated
     start = len(all_calls) - len(requested)
