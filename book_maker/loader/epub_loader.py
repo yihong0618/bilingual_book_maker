@@ -517,8 +517,8 @@ class EPUBBookLoader(BaseBookLoader):
             # not. A run that meant to continue has one flag to add. Worded
             # as a prospect: a plan gate or a filter typo may still end the
             # run before the first save touches the file.
-            print(
-                f"[yellow]existing progress cache {self.bin_path} is ignored "
+            _print_whole_line(
+                f"[yellow]existing progress cache {escape(redact(self.bin_path))} is ignored "
                 f"and will be overwritten once translation starts; pass "
                 f"--resume to continue it instead[/yellow]"
             )
@@ -1455,21 +1455,22 @@ class EPUBBookLoader(BaseBookLoader):
         self._run_fingerprint()
         if not self.resume or not self.p_to_save:
             return
+        path = escape(redact(self.bin_path))
         if self._resume_run_fingerprint is None:
-            print(
+            _print_whole_line(
                 f"[bold yellow]Warning:[/bold yellow] the resume cache "
-                f"{self.bin_path} was written before runs recorded their "
+                f"{path} was written before runs recorded their "
                 f"language, prompt and model, so none of them can be "
                 f"checked. If this command differs from the one that wrote "
-                f"it, delete the cache instead of resuming."
+                f"it, set the cache aside and omit --resume."
             )
             return
         if self._resume_run_fingerprint != self._run_fingerprint():
-            print(
-                f"[bold red]The resume cache {self.bin_path} was written by a "
+            _print_whole_line(
+                f"[bold red]The resume cache {path} was written by a "
                 f"run with a different language, prompt or model, or different glossary; continuing "
                 f"it would splice two translations into one book. Delete "
-                f"{self.bin_path} to start over, or rerun with the original "
+                f"{path} to start over, or rerun with the original "
                 f"--language / --prompt / --model / --glossary. For a changed built-in prompt, supply the previous pair in a file.[/bold red]"
             )
             raise SystemExit(1)
@@ -1550,15 +1551,17 @@ class EPUBBookLoader(BaseBookLoader):
         ).hexdigest()
 
     def _refuse_changed_plan(self):
-        print(RESUME_CHANGED_PLAN.format(path=self.bin_path))
+        _print_whole_line(
+            RESUME_CHANGED_PLAN.format(path=escape(redact(self.bin_path)))
+        )
         raise SystemExit(1)
 
     def _refuse_tag_checkpoint_in_plan(self):
-        print(
-            f"[bold red]The resume cache {self.bin_path} was written by a "
-            f"tag-mode run and carries no plan fingerprint; its slots do "
-            f"not correspond to plan units. Delete it to start "
-            f"over.[/bold red]"
+        _print_whole_line(
+            f"[bold red]The resume cache {escape(redact(self.bin_path))} was written by a "
+            "tag-mode run and carries no plan fingerprint; its slots do "
+            "not correspond to plan units. Resume with the original tags "
+            "or omit --resume to start over.[/bold red]"
         )
         raise SystemExit(1)
 
@@ -3544,6 +3547,14 @@ class EPUBBookLoader(BaseBookLoader):
         # batches record completed units just like ungrouped jobs.
         return self.accumulated_num == 1 or self.plan_mode
 
+    def _has_recovery_progress(self):
+        if not self._failure_keeps_progress():
+            return False
+        if not self.p_to_save:
+            print("No new EPUB progress was saved. Any previous checkpoint was kept.")
+            return False
+        return True
+
     def _abort_book(self, message):
         # Only completed slots past the last checkpoint are worth a save: a
         # run that translated nothing creates no checkpoint, and the one it
@@ -3781,7 +3792,7 @@ class EPUBBookLoader(BaseBookLoader):
                 self.announce_saved_book(f"{name}_bilingual.epub")
         except KeyboardInterrupt as e:
             print(e)
-            if self._failure_keeps_progress() and self.p_to_save:
+            if self._has_recovery_progress():
                 print("you can resume it next time")
                 try:
                     self._save_progress()
@@ -3817,7 +3828,7 @@ class EPUBBookLoader(BaseBookLoader):
                 print("Please check your network connection or API server status.")
             else:
                 traceback.print_exc()
-            if self._failure_keeps_progress() and self.p_to_save:
+            if self._has_recovery_progress():
                 print("Saving progress...")
                 try:
                     self._save_progress()
@@ -3965,7 +3976,7 @@ class EPUBBookLoader(BaseBookLoader):
             # out at the next --resume, with no temp book to show.
             print(
                 f"[bold red]could not write the recovery book "
-                f"{escape(str(temp_path))}: {escape(redact(e))}[/bold red]"
+                f"{escape(redact(temp_path))}: {escape(redact(e))}[/bold red]"
             )
             raise
 

@@ -197,12 +197,14 @@ def test_no_jobs(tmp_path, monkeypatch):
     assert output.read_bytes() == b"previous"
 
 
-@pytest.mark.parametrize("answer", ["empty", "exception"])
-def test_no_result_keeps_progress(tmp_path, monkeypatch, answer):
+@pytest.mark.parametrize("answer", ["empty", "exception", "interrupt"])
+def test_no_result_keeps_progress(tmp_path, monkeypatch, answer, capsys):
     class Failed(RecordingModel):
         def translate(self, text):
             if answer == "empty":
                 return "  "
+            if answer == "interrupt":
+                raise KeyboardInterrupt
             raise RuntimeError("offline")
 
     loader, output = _make_loader(
@@ -213,6 +215,7 @@ def test_no_result_keeps_progress(tmp_path, monkeypatch, answer):
         loader.make_bilingual_book()
     assert not output.exists()
     assert Path(loader.bin_path).read_bytes() == b"prior"
+    assert "No new EPUB progress" in capsys.readouterr().out
 
 
 def test_checkpoint_data_only(tmp_path, monkeypatch):
@@ -366,3 +369,19 @@ def test_session_report_follows_checkpoint(tmp_path, monkeypatch, plan):
     del saved["handoff_sha256"]
     cache.write_bytes(pickle.dumps(saved))
     assert not run(True).translate_model.session.messages()
+
+
+def test_incompatible_resume_displays_literal_path(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "[bold]books"
+    folder.mkdir()
+    loader, _ = _make_loader(folder, monkeypatch, [("a.xhtml", ["First"])])
+    loader.make_bilingual_book()
+    resumed, _ = _make_loader(folder, monkeypatch, [], resume=True)
+    resumed.language = "French"
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        resumed.make_bilingual_book()
+    message = capsys.readouterr().out
+    assert f"The resume cache {loader.bin_path} was written" in message
+    assert "--glossary" in message
+    assert not resumed.translate_model.calls
