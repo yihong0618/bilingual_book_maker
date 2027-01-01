@@ -41,7 +41,7 @@ def numbered_pages(markdown_text):
 
 
 COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
-IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)(?:\{[^}\n]*\})?")
 
 # More prose than a printed page can show. A dense two-column page at nine
 # points holds six or seven thousand characters; the measured failure
@@ -226,6 +226,15 @@ def picture_share(page):
     return min(1.0, covered / total)
 
 
+def check_page_end(page_range, count):
+    ranges = parse_pages(page_range)
+    if ranges and ranges[-1][1] > count:
+        raise PipelineError(
+            f"Requested page {ranges[-1][1]} exceeds the last page ({count}).",
+            stage=STAGE,
+        )
+
+
 def text_layer_report(pdf_path, page_range=None):
     """`(pages the text layer does not spell out, pages examined)`, from 1.
 
@@ -263,6 +272,7 @@ def text_layer_report(pdf_path, page_range=None):
             stage=STAGE,
         )
     try:
+        check_page_end(page_range, len(document))
         for number in range(1, len(document) + 1):
             if ranges and not any(start <= number <= end for start, end in ranges):
                 continue

@@ -154,3 +154,150 @@ def test_resolved_prompt_change_refuses_the_saved_prefix(tmp_path, monkeypatch):
         main(argv + ["--source_lang", "fr", "--resume"])
     assert refused.value.code == 1 and not PromptAware.instances[-1].translated
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("suffix", ["srt", "pdf", "txt"])
+def test_sample_preserves_full_resume(tmp_path, monkeypatch, suffix):
+    source = tmp_path / f"book.{suffix}"
+    timeline = "00:00:01,000 --> 00:00:02,000"
+    if suffix == "srt":
+        source.write_text("\n\n".join(f"{i}\n{timeline}\nText." for i in range(1, 5)))
+    else:
+        write_source(source, "First\nSecond\nThird\nFourth")
+    fmt = register_fake_format(monkeypatch)
+    args = ["--book_name", str(source), "--api_format", fmt]
+    if suffix != "srt":
+        args += ["--batch_size", "1"]
+    main(args)
+    path = tmp_path / f".book.{suffix}.temp.bin"
+    saved = path.read_bytes()
+    sample = [*args, "--test", "--test_num", "1"]
+    main(sample)
+    assert len(FakeTranslator.instances[-1].translated) == 1
+    assert path.read_bytes() == saved
+    main([*sample, "--resume"])
+    main([*args, "--resume"])
+    assert all(not model.translated for model in FakeTranslator.instances[-2:])
+
+
+@pytest.mark.parametrize("suffix", ["txt", "pdf"])
+def test_empty_reply_retried_and_bad_cache_refused(tmp_path, monkeypatch, suffix):
+    import json
+    from book_maker import request_retry
+
+    monkeypatch.setattr(request_retry, "_sleep", lambda seconds: None)
+
+    class EmptyFirst(FakeTranslator):
+        def _answer(self, text):
+            return " " if len(self.translated) == 1 else "Valid"
+
+    source = tmp_path / f"book.{suffix}"
+    write_source(source, "Source")
+    args = [
+        "--book_name",
+        str(source),
+        "--api_format",
+        register_fake_format(monkeypatch, cls=EmptyFirst),
+    ]
+    main(args)
+    assert "Valid" in (tmp_path / "book_bilingual.txt").read_text()
+    path = tmp_path / f".book.{suffix}.temp.bin"
+    state = json.loads(path.read_text())
+    if suffix == "pdf":
+        state["translated_batches"]["0"] = ""
+    else:
+        state["paragraph_batches"] = [" "]
+    path.write_text(json.dumps(state))
+    with pytest.raises(SystemExit):
+        main([*args, "--resume"])
+
+
+@pytest.mark.parametrize("suffix", ["txt", "srt", "pdf"])
+def test_an_interrupted_repeat_of_the_same_sample_keeps_longer_progress(
+    tmp_path, monkeypatch, suffix
+):
+    source = tmp_path / f"book.{suffix}"
+    if suffix == "srt":
+        source.write_text(
+            "1\n00:00:01,000 --> 00:00:02,000\nFirst.\n\n2\n00:00:02,000 --> 00:00:03,000\nSecond."
+        )
+    else:
+        write_source(source, "First\nSecond")
+    args = [
+        "--book_name",
+        str(source),
+        "--api_format",
+        register_fake_format(monkeypatch),
+        "--test",
+        "--test_num",
+        "2",
+    ]
+    if suffix != "srt":
+        args += ["--batch_size", "1"]
+    main(args)
+    FakeTranslator.instances.clear()
+    monkeypatch.setattr(FakeTranslator, "fail_after", 1)
+    with pytest.raises(SystemExit):
+        main(args)
+    monkeypatch.setattr(FakeTranslator, "fail_after", None)
+    main([*args, "--resume"])
+    assert not FakeTranslator.instances[-1].translated
+
+
+@pytest.mark.parametrize("suffix", ["txt", "srt", "pdf"])
+def test_failed_text_publication_keeps_earlier_output(
+    tmp_path, monkeypatch, capsys, suffix
+):
+    from pathlib import Path
+    from book_maker.loader.base_loader import BaseBookLoader
+
+    book = tmp_path / f"book.{suffix}"
+    write_source(book, "A source line.")
+    output = tmp_path / (
+        "book_bilingual.srt" if suffix == "srt" else "book_bilingual.txt"
+    )
+    output.write_bytes(b"earlier book")
+    save = BaseBookLoader.save_file
+
+    def broken(self, path, content):
+        monkeypatch.setattr(BaseBookLoader, "save_file", save)
+        Path(path).write_bytes(b"partial")
+        raise OSError("write failed")
+
+    monkeypatch.setattr(BaseBookLoader, "save_file", broken)
+    with pytest.raises((OSError, SystemExit)):
+        main(
+            [
+                "--book_name",
+                str(book),
+                "--api_format",
+                register_fake_format(monkeypatch),
+            ]
+        )
+    assert output.read_bytes() == b"earlier book"
+    assert "Bilingual book saved:" not in capsys.readouterr().out
+    assert (tmp_path / f".book.{suffix}.temp.bin").exists()
+
+
+def test_failed_pdf_epub_announces_only_the_written_fallback(
+    tmp_path, monkeypatch, capsys
+):
+    from pathlib import Path
+    from ebooklib import epub
+
+    book = tmp_path / "book.pdf"
+    write_source(book, "A source line.")
+    output = tmp_path / "book_bilingual.epub"
+    output.write_bytes(b"earlier book")
+
+    def broken(path, book):
+        Path(path).write_bytes(b"partial")
+        return False
+
+    monkeypatch.setattr(epub, "write_epub", broken)
+    main(["--book_name", str(book), "--api_format", register_fake_format(monkeypatch)])
+    log = capsys.readouterr().out
+    assert "created epub:" not in log and "book_bilingual.epub" not in log
+    fallback = tmp_path / "book_bilingual.txt"
+    assert fallback.is_file() and f"Bilingual book saved: {fallback}" in log
+    assert output.read_bytes() == b"earlier book"

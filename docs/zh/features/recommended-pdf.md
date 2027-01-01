@@ -12,7 +12,7 @@ python make_book.py \
 
 它只提取这两页，几乎不花钱。打开 `book_pages-1-2_book/source.md`，至少读一遍标题：它们会成为目录。一页的 Markdown 长达几千行，那是某张插图带出来的垃圾，不是长页面。看起来没问题，就运行下面与你的文档对应的命令。如果有不对的地方，在 `source.md` 里改好再重跑；提取结果会被复用。
 
-这条路线需要 [PDF 扩展](../installation-pdf.md)和 Pandoc 3.1.12 或更新版本。每个参数的作用见 [PDF 转双语 EPUB](pdf-to-epub.md)。
+这条路线需要 [PDF 扩展](../installation-pdf.md)和 Pandoc 3.11 或更新版本。每个参数的作用见 [PDF 转双语 EPUB](pdf-to-epub.md)。
 
 ## 需要什么，就传什么
 

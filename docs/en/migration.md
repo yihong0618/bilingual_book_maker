@@ -31,7 +31,8 @@ Notes:
 
 - The old key variables still work for the route that used them:
   `BBM_GROQ_API_KEY` for a rewritten `--model groq`, `BBM_GOOGLE_GEMINI_KEY`
-  for a rewritten `--model gemini`, and so on.
+  for a rewritten `--model gemini`, and so on. They are read after
+  `BBM_API_KEY`, and only at that vendor's own address.
 - Flags you pass yourself win. `--model gemini --api_base https://my-gateway/v1`
   keeps your gateway.
 - Several key flags in one command: a `--key` (or `--api_key`) you pass wins

@@ -110,6 +110,10 @@ class CodexError(Exception):
     """Anything that went wrong talking to the app-server."""
 
 
+class CodexReadTimeout(CodexError):
+    """No answer from the local sidecar; only safe reads can be repeated."""
+
+
 class CodexUnavailable(CodexError):
     """The `codex` binary is missing, too old, or would not start.
 
@@ -190,11 +194,13 @@ class RateLimits:
 
     @property
     def remaining_percent(self) -> float:
-        return max(0.0, 100.0 - self.used_percent)
+        return max(
+            0.0, 100.0 - max(self.used_percent, self.secondary_used_percent or 0)
+        )
 
     @property
     def depleted(self) -> bool:
-        return self.reached_type is not None or self.used_percent >= 100
+        return self.reached_type is not None or not self.remaining_percent
 
     @property
     def waitable(self) -> bool:
@@ -615,7 +621,9 @@ class CodexAppServer:
             if not self._cond.wait_for(
                 lambda: request_id in self._replies or self._stopped, timeout=timeout
             ):
-                raise CodexError(f"codex did not answer {method} within {timeout}s")
+                raise CodexReadTimeout(
+                    f"codex did not answer {method} within {timeout}s"
+                )
             message = self._replies.pop(request_id, None)
         if message is None:
             raise CodexError(f"codex app-server stopped before answering {method}")
@@ -629,7 +637,15 @@ class CodexAppServer:
 
     def rate_limits(self):
         """Current quota, or None when the server reports none."""
-        result = self.request("account/rateLimits/read")
+        from .request_retry import request_attempts
+
+        for attempt in request_attempts():
+            try:
+                result = self.request("account/rateLimits/read")
+                break
+            except CodexReadTimeout:
+                with attempt:
+                    raise
         snapshot = result.get("rateLimits")
         if not snapshot:
             return None
@@ -643,11 +659,17 @@ class CodexAppServer:
         """Confirm a usable session, or say exactly how to get one.
 
         Reading the quota is the cheapest call that needs an account, so an
-        error here is the login signal.
+        explicit account error here is the login signal.
         """
         try:
             return self.rate_limits()
         except CodexError as e:
+            if not re.search(
+                r"not (logged|signed) in|login|authentication|unauthori[sz]ed|sign in|requires .*account",
+                str(e),
+                re.I,
+            ):
+                raise
             raise CodexLoginRequired(
                 f"codex is not signed in to ChatGPT ({e}). Sign in with "
                 f"`codex login`, then run this again."

@@ -183,9 +183,11 @@ def test_explicit_tag_list_loses_to_the_classify_flag(tmp_path):
 def test_translate_tags_auto_is_an_ordinary_tag(tmp_path):
     # review finding: the loader used to key plan mode off the literal tag
     # string, so `--translate-tags auto` was an undocumented backdoor into
-    # plan mode. It is now just a tag name that matches nothing.
+    # plan mode. It is now just a tag name that matches nothing, and a run
+    # that selects nothing stops instead of writing an untranslated book.
     proc, plan = _run(tmp_path, "--translate-tags", "auto", "--test", "--test_num", "1")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "No EPUB text selected for translation" in " ".join(proc.stderr.split())
     assert not plan.exists()
     assert "Translation plan" not in proc.stdout
 
@@ -311,7 +313,9 @@ def test_an_abbreviated_key_flag_is_a_parse_error(tmp_path, capsys, spelling):
     with pytest.raises(SystemExit) as err:
         main(["--book_name", str(book), "--plan-dry-run", *spelling])
     assert err.value.code == 2
-    assert f"unrecognized arguments: {spelling[0]}" in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert f"unrecognized arguments: {spelling[0].partition('=')[0]}" in message
+    assert "a-value" not in message
 
 
 def test_agent_mode_accepts_a_classifier_model(tmp_path):
@@ -353,13 +357,12 @@ def test_classify_model_flag_implies_model_mode(tmp_path):
 
 def _fixed_engine_with_a_provider_classifier(tmp_path, *extra):
     """A google run whose provider entry supplies the classifier (Codex
-    finding 4): the entry is an OpenAI gateway with a classify_model at an
+    finding 4): the entry has a classify_model at an
     address of its own, and the run's --api_format moves translation to the
     fixed engine."""
     src = _provider_book(
         tmp_path,
         api_style="openai",
-        base_url="https://gw.example/v1",
         classify_model="cls-model",
         classify_base_url="https://cls.example/v1",
         classify_env_key="BBM_TEST_CLS_KEY",
@@ -632,8 +635,17 @@ def test_parallel_workers_with_session_context_is_refused(tmp_path):
 
 def test_parallel_workers_still_runs_with_window_context(tmp_path):
     # only the two pairings are refused; the openai window route is untouched
-    proc, _ = _run(
-        tmp_path,
+    src = tmp_path / BOOK.name
+    src.write_bytes(BOOK.read_bytes())
+    proc = _cli(
+        "--book_name",
+        str(src),
+        "--api_format",
+        "openai",
+        "--key",
+        "fixture",
+        "--translate-tags",
+        "p",
         "--use_context",
         "--parallel-workers",
         "4",
@@ -845,7 +857,9 @@ def test_orcarouter_clients_bind_keys_after_resolving_the_address(
     models = []
 
     def capture(loader):
-        models.extend([loader.translate_model.model, loader.classify_translator.model])
+        models.extend(
+            [loader.translate_model.model, loader.classify_translator.resolve().model]
+        )
 
     monkeypatch.setattr(cli.BOOK_LOADER_DICT["epub"], "make_bilingual_book", capture)
     book = tmp_path / BOOK.name
@@ -888,7 +902,7 @@ def test_orcarouter_clients_bind_keys_after_resolving_the_address(
     if run_override:
         args += ["--api_base", run_override]
     if classify_override:
-        args += ["--classify-base-url", classify_override]
+        args += ["--classify-base-url", classify_override, "--classify-key", "side-key"]
     main([*args, "--plan-dry-run"])
     assert not clients
     main(args)
@@ -929,6 +943,8 @@ def _options(**kwargs):
 @pytest.fixture
 def provider_entry(tmp_path, monkeypatch):
     """Write a `p` provider entry and run from a directory that sees it."""
+    # an exported address moves a base-less entry, and its key stays behind
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
 
     def write(**entry):
         (tmp_path / "bbm_providers.json").write_text(
@@ -1200,14 +1216,10 @@ class TestProviderPrecedence:
         options = _options(provider="p", api_base="https://elsewhere.example/v1")
         _, fmt, names = resolve_endpoint(options)
         assert names == ()
-        assert resolve_api_key(fmt, None, options.api_base, names) == "format-value"
+        with pytest.raises(SystemExit, match="elsewhere.example"):
+            resolve_api_key(fmt, None, options.api_base, names)
         warning = " ".join(capsys.readouterr().out.split())
-        expected = (
-            "OPENAI_API_KEY is still read as a fallback"
-            if conventional
-            else "its key variable is not read for another endpoint."
-        )
-        assert expected in warning
+        assert "its key variable is not read for another endpoint." in warning
 
     def test_a_provider_alone_supplies_format_base_and_models(self, provider_entry):
         from book_maker.cli import resolve_endpoint
@@ -1591,11 +1603,11 @@ def test_session_context_is_refused_on_a_format_that_has_none(tmp_path):
     assert "deepl" in flat
 
 
-def test_bare_window_context_is_not_refused_anywhere(tmp_path):
-    # window mode is what those formats do have; only session is refused
+def test_bare_window_context_stops_before_google_translation(tmp_path):
     proc, _ = _run(tmp_path, "--use_context", "--test", "--test_num", "1")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "--use_context session" not in proc.stdout
+    assert proc.returncode == 1
+    assert "--use_context window" in proc.stdout and "google" in proc.stdout
+    assert not list(tmp_path.glob("*_bilingual.epub"))
 
 
 def test_session_context_is_accepted_on_the_formats_that_implement_it():
@@ -1626,8 +1638,8 @@ def test_parallel_workers_with_context_is_refused_where_it_breaks(tmp_path):
     )
     assert proc.returncode == 1
     flat = " ".join(proc.stdout.split())
-    assert "--parallel-workers" in flat
-    assert "--use_context" in flat
+    assert "deepl" in flat
+    assert "--use_context window" in flat
 
 
 def test_parallel_workers_without_context_is_left_alone(tmp_path):
@@ -1699,6 +1711,9 @@ def test_the_agent_handoff_makes_no_model_verification_call(tmp_path, monkeypatc
         anything."""
 
     class NoNetwork:
+        # Read, not called, when the client's address is guarded: no request.
+        _client = None
+
         def __getattr__(self, name):
             raise NetworkUsed(f"the run used the network: openai_client.{name}")
 
@@ -2390,3 +2405,115 @@ def test_jev_missing_key_does_not_print_url_credentials(tmp_path, capsys, monkey
     assert "No API key for the jev classifier" in output and "other.example" in output
     assert "password-sentinel" not in output and "query-sentinel" not in output
     assert sidecar_calls == []
+
+
+@pytest.mark.parametrize(
+    "mode", [["--plan-classify", "none"], ["--translate-tags", "p"]]
+)
+def test_provider_classifier_is_unused_in_tag_mode(tmp_path, mode):
+    src = _provider_book(
+        tmp_path,
+        api_style="openai",
+        classify_model="jev",
+        classify_base_url="https://unused.example",
+    )
+    proc = _cli_in(
+        tmp_path,
+        "--book_name",
+        str(src),
+        "--provider",
+        "p",
+        "--key",
+        "run",
+        "--test",
+        "--test_num",
+        "1",
+        *mode,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "unused.example" not in proc.stdout
+
+
+def test_auto_resume_uses_the_saved_plan_without_another_classifier(tmp_path):
+    proc = _fixed_engine_with_a_provider_classifier(
+        tmp_path, "--accumulated_num", "100", "--parallel-workers", "2"
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for extras in [[], ["--parallel-workers", "2"]]:
+        proc = _cli_in(
+            tmp_path,
+            "--book_name",
+            str(tmp_path / BOOK.name),
+            "--provider",
+            "p",
+            "--api_format",
+            "google",
+            "--resume",
+            "--test",
+            "--test_num",
+            "1",
+            "--accumulated_num",
+            "100",
+            *extras,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "llm classification:" not in proc.stdout
+
+
+def test_sequential_tag_resume_refuses_accumulation(tmp_path):
+    src = tmp_path / BOOK.name
+    src.write_bytes(BOOK.read_bytes())
+    args = [
+        "--book_name",
+        str(src),
+        "--api_format",
+        "google",
+        "--test",
+        "--test_num",
+        "2",
+    ]
+    proc = _cli_in(tmp_path, *args)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    proc = _cli_in(tmp_path, *args, "--resume", "--accumulated_num", "100")
+    assert (
+        proc.returncode == 1
+        and "tag" in proc.stdout
+        and "--accumulated_num" in proc.stdout
+    ), (proc.stdout + proc.stderr)
+
+
+def test_preview_refuses_unresolved_and_skips_unused_endpoints(tmp_path, monkeypatch):
+    from book_maker import cli
+
+    monkeypatch.chdir(tmp_path)
+    args = cli.parse_args(["--provider", "missing"])
+    lines = cli.endpoint_preview_lines(args)
+    assert (
+        "missing" in str(lines)
+        and "openai" not in str(lines).split("Providers defined")[0]
+    )
+    args = cli.parse_args(["--provider", "openai-jev", "--plan-classify", "none"])
+    assert "Classifier: none" in str(cli.endpoint_preview_lines(args))
+
+
+def test_fixed_classifier_preview_and_compaction_follow_plan(tmp_path):
+    src = tmp_path / BOOK.name
+    src.write_bytes(BOOK.read_bytes())
+    args = [
+        "--book_name",
+        str(src),
+        "--api_format",
+        "google",
+        "--classify-model",
+        "judge",
+        "--classify-key",
+        "fake",
+        "--context-compact-at",
+        "4000",
+    ]
+    preview = _cli_in(tmp_path, *args, "--plan-dry-run")
+    assert preview.returncode == 0, preview.stderr
+    assert "each turn plan mode off" not in " ".join(preview.stdout.split())
+    actual = _cli_in(tmp_path, *args, "--test", "--test_num", "1")
+    assert actual.returncode == 0, actual.stdout + actual.stderr
+    assert "--context-compact-at only applies" not in " ".join(actual.stdout.split())

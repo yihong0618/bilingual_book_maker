@@ -22,15 +22,18 @@ python make_book.py --book_name "$BOOK" "${ROUTE[@]}" --language "$LANG" --batch
 
 What does not apply, so do not pass it:
 
-- **TXT and SRT carry no context**: `--use_context` (either mode),
-  `--context-compact-at`, `--glossary` are ignored with a warning. Only
+- **TXT and SRT carry no context**: bare `--use_context` stops the run;
+  `--use_context session`, `--context-compact-at` and `--glossary` are
+  ignored with a warning. Only
   Markdown and the PDF text route take the `CONTEXT` array and `--glossary`.
 - `--quiet` works on Markdown, TXT and SRT (and EPUB); on the PDF text route
   the run warns. Keep the log redirect either way.
 - `--batch-api` (anthropic route, Markdown here; EPUB too): Anthropic's Message
   Batches at half the price, without `CONTEXT` (refused with
   `--use_context`). The run waits for the batch (status every 30 s) and a
-  rerun polls it rather than paying again; the details and its failure
+  rerun polls it rather than paying again. The rerun needs `--batch-api` too:
+  without it the run stops, because the batch may already be paid for. The
+  details and its failure
   lines are in `references/pdf-route.md`.
 - `--parallel-workers` works on Markdown only (not with a session); TXT and
   SRT stay serial.
@@ -42,8 +45,9 @@ A run can be tried on the first few lines with `--test --test_num 8`. The
 full run is then started without `--resume`, from the beginning. `--resume` is for a run that stopped (a refusal, Ctrl-C, a crash):
 TXT, SRT and the legacy PDF route save what was translated, and the same
 command with `--resume` added continues it. The saved progress belongs to
-that file, batch size, language and prompt; another model or key may finish
-it.
+that file, batch size, language and prompt, on Markdown also to
+`--source_lang` and `--glossary`, on the PDF text route also to `--glossary`;
+another model or key may finish it.
 
 ## Deliver
 
@@ -63,7 +67,8 @@ Read the output back before handing it over: `<name>_bilingual.txt`,
 | `--use_context session is not supported for txt books; it will be ignored.` (or srt) | these loaders never hand context to the model; drop the flag |
 | `--use_context session outside plan mode leaves grouping off, …` | a Markdown session: raise `--batch_size` so fewer requests re-read the history |
 | a warning naming `--accumulated_num` on a TXT or Markdown book | not read there; group with `--batch_size` |
-| `No saved progress for …; starting from the beginning.` | `--resume` with nothing saved; informational, the run translates everything |
+| `No saved progress for …; starting from the beginning.` | TXT, SRT and the PDF text route: `--resume` with nothing saved; informational, the run translates everything |
+| `Cannot resume from ….temp.bin: invalid checkpoint or different source, settings or batching. …` | Markdown: nothing is saved there, or it was saved for other settings or by version 1.3.4 or older. If the file does not exist, drop `--resume`. If it does, rerun with the original settings (or finish with the older version); moving it aside pays for the whole book again, so tell the user first |
 | `The saved progress in … was made for another source, batch size, language or prompt, or by an older version, so it is not used. …` | the file, `--batch_size`, language or prompt changed since the stopped run. Rerun with the original ones to continue; to start over, move the named file aside and drop `--resume`. Tell the user what gets paid again |
 | `… cannot be checked against …: it was saved by an older version, or it belongs to another book of the same name. …` | leave that file alone (it may be an EPUB's or a Markdown book's progress); drop `--resume` |
 | `--batch / --batch-use do not translate a … book through the OpenAI Batch API. …` | drop the flag; on these formats the book is translated live |

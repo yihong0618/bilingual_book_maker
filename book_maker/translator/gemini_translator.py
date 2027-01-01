@@ -1,4 +1,5 @@
 import json
+from copy import copy
 import re
 import time
 from os import environ
@@ -12,6 +13,7 @@ from rich import print
 # TypedDict before Python 3.12.
 from typing_extensions import TypedDict
 
+from .destination import check_destination
 from .contributions import record_model
 from .base_translator import BUILTIN_PROMPT, Base, BatchMismatch, resolve_prompt
 from ..request_retry import (
@@ -169,8 +171,7 @@ class Gemini(Base):
 
     # Configuration constants
     DEFAULT_INTERVAL = 3
-    HISTORY_TRIM_THRESHOLD = 10
-    HISTORY_KEEP_SIZE = 8
+    DEFAULT_CONTEXT_PARAGRAPH_LIMIT = 5
 
     # `translate` and `translate_list` wait out their own failures
     # (`request_retry`) and return translations or raise, so no loader wraps
@@ -205,6 +206,7 @@ class Gemini(Base):
         prompt_template=None,
         prompt_sys_msg=None,
         context_flag=False,
+        context_paragraph_limit=0,
         temperature=1.0,
         style_note=None,
         **kwargs,
@@ -215,6 +217,11 @@ class Gemini(Base):
         # generativelanguage.googleapis.com regardless.
         self.api_base = api_base
         self.context_flag = context_flag
+        self.context_paragraph_limit = (
+            context_paragraph_limit
+            if context_paragraph_limit > 0
+            else self.DEFAULT_CONTEXT_PARAGRAPH_LIMIT
+        )
         self.prompt, self.prompt_sys_msg, _ = self.translation_prompt(
             prompt_template, prompt_sys_msg
         )
@@ -230,8 +237,19 @@ class Gemini(Base):
         # policy's, with its one line per wait.
         # The CLI passes "" for no --api_base; the SDK takes only None as
         # "use the default address".
+        origin = (
+            self.api_base
+            or environ.get("GOOGLE_GEMINI_BASE_URL")
+            or "https://generativelanguage.googleapis.com"
+        )
+
+        def check(request):
+            check_destination(origin, request.url)
+
         http_options = types.HttpOptions(
-            base_url=self.api_base or None, timeout=REQUEST_TIMEOUT_MS
+            client_args={"event_hooks": {"request": [check]}},
+            base_url=self.api_base or None,
+            timeout=REQUEST_TIMEOUT_MS,
         )
         return genai.Client(api_key=next(self.keys), http_options=http_options)
 
@@ -326,17 +344,27 @@ class Gemini(Base):
         self.client = self._new_client()
         self.create_convo()
 
-    def _manage_conversation_history(self) -> None:
-        """Manage conversation history to prevent memory bloat."""
-        if self.context_flag:
-            history = self.convo.get_history()
-            if len(history) > self.HISTORY_TRIM_THRESHOLD:
-                self.create_convo(history[-self.HISTORY_KEEP_SIZE :])
-        else:
-            # Clear history by creating new chat
-            self.create_convo()
+    def _manage_conversation_history(self, texts, result):
+        history = self.convo.get_history()
+        limit = 2 * self.context_paragraph_limit
+        if texts:
+            # One JSON exchange is several paragraphs. Keep aligned pairs so
+            # a later request can include the tail of this group alone.
+            history = history[:-2]
+            for source, target in zip(
+                texts[-self.context_paragraph_limit :],
+                result[-self.context_paragraph_limit :],
+            ):
+                history.extend(
+                    [
+                        types.UserContent(parts=self._user_content(source)),
+                        types.ModelContent(parts=target),
+                    ]
+                )
+        if texts or len(history) > limit:
+            self.create_convo(history[-limit:])
 
-    def _ask(self, message, read, config=None):
+    def _ask(self, message, read, config=None, texts=None):
         """`read(reply)` for one message sent in the chat, asked until answered.
 
         Every failure but a fatal one and a `BatchMismatch` is waited out
@@ -354,6 +382,11 @@ class Gemini(Base):
         and is refused when none is left. The count is this message's; the
         next one may use every model again.
         """
+        owner = self
+        if not self.context_flag:
+            # Only the SDK connection pool is shared, never a mutable chat.
+            self = copy(self)
+            self.create_convo()
         history = list(self.convo.get_history())
         blocked = set()
         while True:
@@ -362,7 +395,11 @@ class Gemini(Base):
                 break
             except _Blocked as block:
                 self._move_past_block(block, blocked, history)
-        self._manage_conversation_history()
+        if self.context_flag:
+            self._manage_conversation_history(texts, result)
+        else:
+            # Start later requests with the last successful fallback, not its history.
+            owner.model = self.model
         time.sleep(self.interval)
         return result
 
@@ -454,9 +491,9 @@ class Gemini(Base):
         text is kept whatever its finish reason, as before.
         """
         t_text = self._extract_translation_text(response.text or "")
-        if t_text:
-            return t_text
         reason = _block_reason(response)
+        if t_text:
+            return t_text, reason
         if reason:
             raise _Blocked(reason)
         raise ValueError(
@@ -471,11 +508,14 @@ class Gemini(Base):
         if len(text_list) > 1 and text_list[0].isdigit():
             paragraph_num = text_list[0]
 
-        t_text = self._ask(self._user_content(text), self._read_translation)
+        t_text, blocked = self._ask(self._user_content(text), self._read_translation)
         # Restore paragraph number if present
-        if paragraph_num:
+        if paragraph_num and t_text.splitlines()[0].strip() != paragraph_num:
             t_text = f"{paragraph_num}\n{t_text}"
-        return t_text
+        if blocked:
+            self._warn_translation(text, f"Gemini {blocked} fragment")
+            return t_text
+        return self._checked_translation(text, t_text)
 
     # ------------------------------------------------- plan classification
 
@@ -486,19 +526,31 @@ class Gemini(Base):
         question and answer would become context for the paragraphs that
         follow it.
         """
+        config = types.GenerateContentConfig(
+            safety_settings=safety_settings, **config_kwargs
+        )
         try:
-            response = self.client.models.generate_content(
+            response = request_attempts()(
+                self.client.models.generate_content,
                 model=model or getattr(self, "model", None),
                 contents=prompt,
-                config=types.GenerateContentConfig(
-                    safety_settings=safety_settings, **config_kwargs
-                ),
+                config=config,
             )
         except errors.ClientError as e:
-            # 400/422 is "I will not take this request shape"; 401/403/404 are
-            # permanent answers about the endpoint, which a lower rung cannot
-            # fix, so those propagate.
-            if getattr(e, "code", None) in (400, 422):
+            detail = str(e).lower()
+            if (
+                e.code in (400, 422)
+                and "response_schema" in config_kwargs
+                and any(
+                    field in detail
+                    for field in (
+                        "schema",
+                        "response_mime_type",
+                        "responsemimetype",
+                        "application/json",
+                    )
+                )
+            ):
                 raise RungRejected(e) from e
             raise
         self._note_usage(response, model=model or getattr(self, "model", None))
@@ -580,6 +632,7 @@ class Gemini(Base):
         return self._ask(
             prompt,
             lambda response: self._read_batch(response, texts),
+            texts=texts,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
                 response_schema=TranslationResponse,

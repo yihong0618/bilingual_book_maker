@@ -56,8 +56,8 @@ EXPORT_SAVED = (
 )
 EXPORT_UNOWNED = (
     "The translation is complete and saved, but the EPUB was not written: it would carry {entry}, "
-    "which is not one of the book's own files. Raw HTML in {bilingual} names a file outside the "
-    "book's folder; remove that reference, then rebuild with: "
+    "which is not one of the book's own files. Check the resources referenced by "
+    "{bilingual}, then rebuild with: "
 )
 EXPORT_LOCATION = "{kind} at {where} of {bilingual}"
 EXPORT_COMMAND = f"{COMMAND} export {{bundle}}"
@@ -126,17 +126,13 @@ ECHO_UNRESOLVED = (
 PANDOC_REQUIRED = (
     "Pandoc is required for EPUB export. Install it or provide --pandoc PATH."
 )
-# Pandoc 3.1.12 (February 2024) is the first release whose EPUB contents
-# point at the headings (text/ch001.xhtml#chapter-one); earlier ones point
-# at the files, which the navigation check refuses after the translation
-# was paid for. Ubuntu 24.04 and Debian 13 apt ship older releases, so the
-# message names the download page rather than the package manager.
-PANDOC_MIN_VERSION = (3, 1, 12)
+# Through 3.10.2 a formula in a heading can change its navigation label.
+PANDOC_MIN_VERSION = (3, 11)
 PANDOC_TOO_OLD = (
-    "{found} is too old for EPUB export; Pandoc 3.1.12 or newer is required "
-    "(its table of contents points at headings, older releases point at "
-    "files). Install a current release from https://pandoc.org/installing.html "
-    "and put a Pandoc ≥ 3.1.12 first on PATH (or pass --pandoc PATH before "
+    "{found} is too old for EPUB export; Pandoc 3.11 or newer is required "
+    "for a correct table of contents with formulas in headings. "
+    "Install a current release from https://pandoc.org/installing.html "
+    "and put a Pandoc ≥ 3.11 first on PATH (or pass --pandoc PATH before "
     f"the subcommand in {COMMAND})."
 )
 NAV_INVALID = "EPUB navigation is invalid: "
@@ -153,7 +149,7 @@ DEVICE_CPU_FALLBACK = "PDF extraction device: cpu (no supported accelerator dete
 # accelerator and never will.
 DEVICE_NO_CUDA_BUILD = (
     "--device cuda was asked for, but the installed PyTorch is a CPU-only "
-    "build. Reinstall through the CUDA route; see docs/en/installation-pdf.md."
+    "build. Reinstall through the CUDA route; see https://github.com/yihong0618/bilingual_book_maker/blob/main/docs/en/installation-pdf.md."
 )
 DEVICE_UNAVAILABLE = (
     "--device {device} was asked for, but this machine has no {device} "
@@ -165,7 +161,7 @@ PDF_ROUTE_NOT_INSTALLED = (
     'checkout, run pip install ".[pdf]"; from PyPI, run pip install '
     '"bbook_maker[pdf]". On Linux without an NVIDIA GPU add '
     "--extra-index-url https://download.pytorch.org/whl/cpu to avoid "
-    "downloading the CUDA build. See docs/en/installation-pdf.md for "
+    "downloading the CUDA build. See https://github.com/yihong0618/bilingual_book_maker/blob/main/docs/en/installation-pdf.md for "
     "platform-specific instructions. Detail: {err}"
 )
 PDFIUM_UNUSABLE = (
@@ -250,7 +246,7 @@ OCR_ENGINE_MISSING = (
 OCR_ENGINE_INSTALL = {
     "rapidocr": (
         "The pdf extra brings it with onnxruntime; if it is missing here, "
-        'reinstall the extra (pip install ".[pdf]") or pip install rapidocr '
+        'reinstall the extra (pip install "bbook_maker[pdf]") or pip install rapidocr '
         "onnxruntime."
     ),
     "easyocr": (

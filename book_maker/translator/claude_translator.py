@@ -7,12 +7,14 @@ import httpx
 from rich import print
 from anthropic import (
     Anthropic,
+    omit,
     APIStatusError,
     BadRequestError,
     UnprocessableEntityError,
 )
 
 from . import reasoning
+from .destination import guard_client
 from .base_translator import BUILTIN_PROMPT, HANDOFF_DECLINED, Base, BatchMismatch
 from .capabilities import REASONING_ALLOWANCE_TOKENS
 from .claude_batch import usable_reply
@@ -103,7 +105,9 @@ def _sdk_base_url(api_base):
         base = base[: -len("/v1")]
         trimmed = True
     if trimmed:
-        print(f"[dim]using anthropic base_url {base} (the SDK adds /v1)[/dim]")
+        print(
+            f"[dim]using anthropic base_url {public_address(base)} (the SDK adds /v1)[/dim]"
+        )
     return base
 
 
@@ -196,7 +200,7 @@ def _empty_handoff_reason(message, cap):
 def _reply_text(message):
     """`_text_blocks`, but a reply with no text at all is an error, not ""."""
     text = _text_blocks(message)
-    if not text:
+    if not text.strip():
         kinds = ", ".join(getattr(b, "type", "?") for b in message.content) or "none"
         raise ValueError(f"the reply carried no text block (blocks: {kinds})")
     return text
@@ -251,11 +255,14 @@ class Claude(Base):
         base_url = _sdk_base_url(api_base)
         self.api_url = base_url or "https://api.anthropic.com"
         # One key, not the whole comma-separated list; rotate_key advances it.
-        self.client = Anthropic(
-            base_url=base_url,
-            api_key=next(self.keys),
-            timeout=TRANSPORT_TIMEOUT_SECONDS,
-            max_retries=0,
+        self.client = guard_client(
+            Anthropic(
+                default_headers={"Authorization": omit},
+                base_url=base_url,
+                api_key=next(self.keys),
+                timeout=TRANSPORT_TIMEOUT_SECONDS,
+                max_retries=0,
+            )
         )
         self.model = "claude-haiku-4-5-20251001"  # default it for now
         self.language = language
@@ -629,7 +636,7 @@ class Claude(Base):
         self._show_handoff(report)
         if self.handoff_path:
             try:
-                report.write_snapshot(self.handoff_path)
+                self._write_session_handoff(report)
             except OSError as e:
                 # The paragraph is already translated and billed. Failing here
                 # would lose it over a file that is not what was asked for.
@@ -703,12 +710,10 @@ class Claude(Base):
 
         def send(extra_body):
             if queue is not None:
+                # A previous live repair may have negotiated a new control.
+                # Look up the body frozen at collection, not the live one.
                 stored = queue.request(
-                    dict(
-                        params,
-                        max_tokens=batch_budget(extra_body),
-                        extra_body=extra_body,
-                    )
+                    dict(params, max_tokens=batch_budget(params["extra_body"]))
                 )
                 if stored is not None:
                     return stored, True
@@ -747,6 +752,10 @@ class Claude(Base):
                 text = _text_blocks(reply)
                 if usable_reply(reason, text):
                     return text
+                if reason in ("pause_turn", "tool_use"):
+                    raise RequestRefused(
+                        f"Claude stopped at {reason} without completing the translation."
+                    )
                 if reason == "refusal":
                     raise RequestRefused(REFUSED_REPLY)
                 if reason != "max_tokens":
@@ -778,7 +787,7 @@ class Claude(Base):
             messages = self.create_messages(text, self.create_context_messages())
             system = self.standing_instructions()
         else:
-            messages = batch.messages(self.session)
+            messages = batch.messages(self.create_context_messages())
             system = batch.system
         params = dict(
             messages=messages,
@@ -794,16 +803,17 @@ class Claude(Base):
         # so the copy takes the same path through the book whatever the
         # store already holds. A grouped request's source is the joined
         # segments, which split back into exactly the segments sent.
+        if self.batch_queue is not None:
+            if self.batch_queue.mode == self.batch_queue.COLLECT:
+                self.batch_queue.collected_extra_body = params["extra_body"]
+            else:
+                params["extra_body"] = self.batch_queue.collected_extra_body
         if self.batch_queue is not None and self.batch_queue.stand_in:
             self.batch_queue.collect(
                 dict(params, max_tokens=batch_budget(params["extra_body"]))
             )
             return text
 
-        # `--no-thinking` is negotiated here, request by request, live or
-        # replayed: a body rebuilt with the next `thinking` value is a new
-        # request to the batch store too, so it goes live unless the store
-        # holds an answer for exactly that body.
         try:
             t_text = self._complete_text(
                 text, params, grouped=batch is not None, queue=self.batch_queue
@@ -823,7 +833,7 @@ class Claude(Base):
         if batch is None and self.context_flag:
             self.save_context(text, t_text)
 
-        return t_text
+        return t_text if batch is not None else self._checked_translation(text, t_text)
 
     def translate_list(self, text_list):
         """Translate a group of paragraphs in one request.

@@ -1,45 +1,24 @@
-from bs4 import BeautifulSoup as bs
-
-from book_maker.loader.epub_loader import EPUBBookLoader
-from book_maker.loader.helper import EPUBBookLoaderHelper
+from test_epub_loader_correctness import _make_loader, _document_texts
 
 
-class FakeTranslateModel:
-    def __init__(self):
-        self.received = None
-
-    def translate_list(self, text_list):
-        self.received = list(text_list)
-        return [f"translated:{t}" for t in text_list]
-
-
-def _make_loader(translate_model):
-    loader = EPUBBookLoader.__new__(EPUBBookLoader)
-    loader.translate_model = translate_model
-    loader.exclude_translate_tags = "sup,code"
-    loader.translation_style = ""
-    loader.helper = EPUBBookLoaderHelper(translate_model, 1, "", False)
-    return loader
-
-
-def test_deal_old_acc_sends_plain_text_not_html_tags():
-    # Regression test: a nav/TOC-style paragraph with class/id attributes
-    # used to be stringified (tags and all) before being sent to the
-    # translation model, leaking raw HTML into the translated output.
-    soup = bs(
-        '<p class="toccn" id="chapter_2">Chapter 2: SWITZERLAND: Happiness Is Boredom</p>',
-        "html.parser",
+def test_accumulation_sends_plain_text_not_html_tags(tmp_path, monkeypatch):
+    loader, output = _make_loader(
+        tmp_path,
+        monkeypatch,
+        [
+            (
+                "a.xhtml",
+                [
+                    '<span class="toccn" id="chapter_2">Chapter 2: SWITZERLAND: Happiness Is Boredom</span>'
+                ],
+            )
+        ],
     )
-    p = soup.find("p")
-    translate_model = FakeTranslateModel()
-    loader = _make_loader(translate_model)
-
-    loader._deal_old_acc([p], False)
-
-    assert translate_model.received == ["Chapter 2: SWITZERLAND: Happiness Is Boredom"]
-
-    inserted = soup.find_all("p")[-1]
-    assert "<" not in inserted.get_text()
-    assert inserted.get_text() == (
-        "translated:Chapter 2: SWITZERLAND: Happiness Is Boredom"
-    )
+    loader.accumulated_num = 100
+    loader.make_bilingual_book()
+    text = "Chapter 2: SWITZERLAND: Happiness Is Boredom"
+    [[submitted]] = loader.translate_model.list_calls
+    assert submitted.strip() == text
+    body = _document_texts(output)["a.xhtml"]
+    assert f"&lt;T&gt;{submitted}&lt;/T&gt;" in body
+    assert body.count('id="chapter_2"') == 1

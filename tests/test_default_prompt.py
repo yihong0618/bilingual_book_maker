@@ -700,12 +700,6 @@ class TestOpenAIRequests:
         assert after[-1] == {"role": "user", "content": USER("Two.")}
         assert _system_count(after) == 1
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="found 261125, predates the built-in prompt: the openai compact "
-        "turn sends the window with no system message at all (Claude's sends "
-        "standing_instructions); tracked separately, not fixed here",
-    )
     def test_the_compact_turn_runs_under_the_standing_instructions(self):
         _, compact = self._compacted()
         assert compact["messages"][0] == {"role": "system", "content": SYSTEM}

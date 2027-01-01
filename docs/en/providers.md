@@ -11,7 +11,7 @@ You can name both on the command line or in a provider entry. This page covers t
 
 `--provider NAME` takes the route from a JSON file instead of flags. The run reads three files. A later one wins on a shared name:
 
-1. `bbm_providers.example.json`, shipped next to `make_book.py`. The run uses it only for a name that is in neither of the other two files, and it says so every time, with the address and the key variable it used. Its `FILL-ME` entries are templates and are never used.
+1. `bbm_providers.example.json`, shipped with the tool: in the PyPI package, the Docker images and the repository. The run uses it only for a name that is in neither of the other two files, and it says so every time, with the address and the key variable it used. Its `FILL-ME` entries are templates and are never used.
 2. `~/.bbm/providers.json`.
 3. `bbm_providers.json` in the directory you run from.
 
@@ -79,7 +79,7 @@ The image step never falls back to the translating model. It runs only when a mo
 
 - **Without a base URL**, the model is asked at the run's own endpoint, with the run's format and key.
     - An image model needs that endpoint to be OpenAI-shaped. On any other format the run stops before it starts: `--img-model needs an OpenAI-compatible endpoint; … resolves to the … format.`
-    - A classify model works on any LLM route that can hold a conversation, the anthropic and codex routes included.
+    - A classify model works on any LLM route except Qwen-MT, which only translates; the anthropic and codex routes are included.
     - On a [translation-service](machine-args.md) run there is no model to share an endpoint with. A classify model named without a base is then asked at the host its id implies: `--classify-model gpt-6-luna` goes to OpenAI.
 - **With `--img-base-url` or `--classify-base-url`**, the model is asked there. The address must speak the OpenAI shape, or, for a classifier, the [Jev protocol](#jev-and-jev-compatible-classifiers); anything else is refused before anything is paid for.
 - A base URL without its model stops the run: `--img-base-url names where --img-model is served, and no --img-model was given.` (and the same for `--classify-base-url`).
@@ -95,7 +95,7 @@ A key is bound to an address. It is never sent to a host it was not meant for. F
 1. `--img-key` or `--classify-key`.
 2. The run's key, but only when the model is asked at the run's own address. The run's address is the one after any `--api_base`.
 3. The entry's `img_env_key` or `classify_env_key`, but only at the address that entry names for the model: its `img_base_url` or `classify_base_url`, else the entry's `base_url`. An `--api_base` that moves the run elsewhere does not carry the entry's key with it.
-4. The variable the address's format reads, as for the run (see [Keys](llm-args.md#keys)).
+4. The variable of the vendor whose own address is called, such as `OPENAI_API_KEY` at api.openai.com (see [API key](env_settings.md#api-key)). `BBM_API_KEY` is the run's key and is not read for another address.
 
 When none of these holds a key, the run stops and names the flag to pass.
 
@@ -136,7 +136,7 @@ bbook_maker \
   --use_context session
 ```
 
-A local server needs no key, so the run's key is empty here; the classifier's key must be named.
+A local server needs no key, so the run's key is empty here. At OpenAI's own address the classifier would also read `OPENAI_API_KEY` by itself; at any other hosted address, name its key.
 
 ## Jev and Jev-compatible classifiers
 
@@ -204,7 +204,7 @@ Classifier: gpt-6-luna at the openai endpoint's default host (cli)
 Image model: off
 ```
 
-The part in brackets is where the choice came from: `cli`, `provider` or `run`. Under `--plan-classify all` or `agent` the line reads `Classifier: none (--plan-classify agent asks nothing)`.
+The part in brackets is where the choice came from: `cli`, `provider` or `run`. Under `--plan-classify all` or `agent` the line reads `Classifier: none (no questions in this mode)`.
 
 At the end of the run, a model on a client of its own prints its own usage line under the translation's:
 

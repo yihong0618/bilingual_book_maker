@@ -26,7 +26,7 @@ from book_maker.pipeline.pdf_figures import FIGURE_POLICY_DEFAULT
 from book_maker.pipeline.messages import OCR_REPLACE_NEEDS_OCR
 from book_maker.prompt_options import read_prompt_config
 from book_maker.translator import FORMAT_DICT, LLM_FORMATS
-from book_maker.utils import LANGUAGES
+from book_maker.utils import LANGUAGES, parse_language_spec
 
 
 def source_evidence(source_lang):
@@ -200,11 +200,13 @@ PARALLEL_AWARE_BOOK_TYPES = ("epub", "md", "markdown")
 
 # Engines that detect the source language themselves, so `--source_lang`
 # reaches nothing they send.
-SOURCE_BLIND_FORMATS = ("google", "deepl", "deeplfree", "caiyun", "tencent")
+SOURCE_BLIND_FORMATS = ("google", "caiyun", "tencent")
+DEEPL_FORMATS = ("deepl", "deeplfree")
+FIXED_ADDRESS_FORMATS = SOURCE_BLIND_FORMATS + DEEPL_FORMATS
 
 
 # Formats that read `--source_lang` off the options and put it in the request.
-SOURCE_LANG_FORMATS = ("qwen", "customapi")
+SOURCE_LANG_FORMATS = ("qwen", "customapi") + DEEPL_FORMATS
 
 # The tag exclusion every run gets when the flag is untouched.
 DEFAULT_EXCLUDE_TRANSLATE_TAGS = "sup,code"
@@ -254,6 +256,16 @@ def _c35_ignoring_classifier(f):
     if f.classifier_owner is None:
         return "this run asks no classifier and"
     choice = f.classify_choice
+    if choice is None:
+        provider = getattr(f.options, "provider_route", None)
+        typed = f.options.classify_model
+        model = typed or getattr(provider, "classify_model", "")
+        base = (
+            f.options.classify_base_url
+            if typed
+            else getattr(provider, "classify_base_url", "")
+        )
+        return None if is_jev_wire(model, base) else model
     if is_jev_wire(choice.model, choice.api_base):
         return None
     model = choice.model or (f.model_names[0] if f.model_names else "")
@@ -304,8 +316,8 @@ WORKERS_WINDOW = (
     "--parallel-workers, or drop --use_context for this run."
 )
 SESSION_UNSUPPORTED = (
-    "--use_context session is not implemented for the {fmt} format; it would "
-    "be accepted and ignored. Use bare --use_context for a re-sent window of paragraph pairs."
+    "--use_context session is not implemented for the {fmt} format. "
+    "Drop --use_context or choose a session-capable format."
 )
 PLAIN_BOOK_BATCH = (
     "--batch / --batch-use do not translate a {kind} book through the OpenAI Batch API. "
@@ -331,7 +343,76 @@ def read_glossary(options):
         raise SystemExit(f"Could not read {options.glossary_flag}: {err}") from err
 
 
+def _fixed_route_error(f):
+    from book_maker.translator.caiyun_translator import caiyun_trans_type
+    from book_maker.translator.tencent_transmart_translator import transmart_target
+    from book_maker.translator.deepl_translator import deepl_supported_target
+
+    if f.api_format == "customapi":
+        if not f.options.api_base:
+            return "customapi needs an endpoint URL in --api_base."
+        return None
+    if f.api_format not in FIXED_ADDRESS_FORMATS:
+        return None
+    if f.options.api_base:
+        return f"{f.api_format} uses a fixed address; remove --api_base or choose another format."
+    check = {
+        "caiyun": caiyun_trans_type,
+        "tencent": transmart_target,
+        "deepl": deepl_supported_target,
+        "deeplfree": deepl_supported_target,
+    }.get(f.api_format)
+    if check:
+        try:
+            check(parse_language_spec(f.options.language).name)
+        except Exception as error:
+            return str(error)
+    return None
+
+
+def _window_error(f):
+    if f.options.context_mode != "window":
+        return None
+    if f.book_type not in CONTEXT_AWARE_BOOK_TYPES:
+        reason = f"the {f.book_type} loader does not forward paragraph history"
+    elif f.api_format == "codex":
+        reason = "codex uses its own thread instead of a paragraph window"
+    elif f.api_format in (
+        "google",
+        "caiyun",
+        "deepl",
+        "deeplfree",
+        "tencent",
+        "customapi",
+    ):
+        reason = f"the {f.api_format} format cannot send paragraph history"
+    elif f.options.parallel_workers > 1 and not getattr(
+        f.translate_model, "SUPPORTS_PARALLEL_CONTEXT", False
+    ):
+        return WORKERS_WINDOW.format(fmt=f.api_format)
+    else:
+        return None
+    return f"--use_context window is unavailable: {reason}. Drop --use_context."
+
+
+# Auto can inherit a plan even on a fixed engine. Check it again when
+# the loader has settled the saved mode, before a probe or request.
+TAG_RESUME = CompatRule(
+    "A4",
+    "stop",
+    lambda f: f.book_type == "epub"
+    and f.options.resume
+    and (f.options.accumulated_num or 0) > 1
+    and not f.plan_mode
+    and not (f.plan_auto and not f.translate_tags_given),
+    lambda f: "In tag mode --accumulated_num above 1 cannot replay saved progress safely. Drop --accumulated_num to continue with --resume.",
+)
+
+
 COMPAT_RULES = (
+    CompatRule(
+        "fixed-route", "stop", lambda f: bool(_fixed_route_error(f)), _fixed_route_error
+    ),
     # ---------------------------------------------------------------- stops
     CompatRule(
         "workers-session",
@@ -346,14 +427,7 @@ COMPAT_RULES = (
         lambda f: f.options.parallel_workers > 1 and f.api_format == "codex",
         lambda f: WORKERS_CODEX,
     ),
-    CompatRule(
-        "workers-window",
-        "stop",
-        lambda f: f.options.parallel_workers > 1
-        and f.options.context_mode == "window"
-        and not getattr(f.translate_model, "SUPPORTS_PARALLEL_CONTEXT", False),
-        lambda f: WORKERS_WINDOW.format(fmt=f.api_format),
-    ),
+    CompatRule("window", "stop", lambda f: bool(_window_error(f)), _window_error),
     CompatRule(
         "session-format",
         "stop",
@@ -417,20 +491,7 @@ COMPAT_RULES = (
             "job — and --batch never writes the book at all. Drop the flag."
         ),
     ),
-    CompatRule(
-        "A4",
-        "stop",
-        lambda f: f.book_type == "epub"
-        and f.options.parallel_workers > 1
-        and (f.options.accumulated_num or 0) > 1
-        and f.options.resume,
-        lambda f: (
-            "--parallel-workers with --accumulated_num above 1 records no "
-            "progress at all, so --resume has nothing to continue and an "
-            "interrupted run pays for the whole book again. Drop one of the "
-            "three: --parallel-workers, --accumulated_num or --resume."
-        ),
-    ),
+    TAG_RESUME,
     CompatRule(
         "A7",
         "stop",
@@ -634,13 +695,20 @@ COMPAT_RULES = (
         and not f.translate_tags_given
         and f.api_format in LLM_FORMATS
         and f.api_format != PLAN_AUTO_FORMAT
+        and f.classifier_owner != "separate"
         and not can_session_classify(f.translate_model),
         lambda f: (
             f"the {f.api_format} route does not plan automatically: it "
             f"offers no JSON-schema verdict and holds no classifier "
             f"conversation, so this run translates the --translate-tags "
-            f"selection. Pass --plan-classify model to plan the whole book "
-            f"here — the same book comes out quite differently with it."
+            f"selection. "
+            + (
+                "Name a model on another endpoint with --classify-model"
+                if f.api_format == "qwen"
+                else "Pass --plan-classify model"
+            )
+            + " to plan the whole book here — the same book comes out quite "
+            "differently with it."
         ),
     ),
     CompatRule(
@@ -735,16 +803,6 @@ COMPAT_RULES = (
             "which is what tells the model to leave each block's number and "
             "timeline alone. Say that in your template too, or the output "
             "will not parse as srt."
-        ),
-    ),
-    CompatRule(
-        "C5",
-        "warn",
-        lambda f: f.options.context_mode == "window"
-        and f.book_type not in CONTEXT_AWARE_BOOK_TYPES,
-        lambda f: (
-            f"--use_context is not forwarded by the {f.book_type} loader; no "
-            f"earlier paragraph reaches the model, and it will be ignored."
         ),
     ),
     CompatRule(
@@ -1148,14 +1206,15 @@ def dry_run_plan_divergence(facts):
     `preview_endpoint`'s answer rather than the raw `--api_format`: the
     branch below is only as right as the format it is asked about.
     """
-    api_format = facts.api_format or PLAN_AUTO_FORMAT
-    translator = facts.translate_model or FORMAT_DICT.get(api_format)
-    can_talk = translator is not None and can_session_classify(translator)
+    api_format = facts.api_format
     if (
-        facts.translate_tags_given
-        or facts.options.plan_classify == "none"
-        or not (api_format == PLAN_AUTO_FORMAT or can_talk)
+        not api_format
+        or facts.classifier_owner == "separate"
+        or facts.classify_mode in NEVER_CLASSIFIES
     ):
+        return None
+    translator = facts.translate_model or FORMAT_DICT.get(api_format)
+    if not facts.plan_mode:
         return (
             "this preview describes a plan-mode run. --translate-tags, "
             "--plan-classify none and a route that can neither be asked for "

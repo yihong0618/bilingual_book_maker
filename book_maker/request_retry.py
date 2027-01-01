@@ -171,9 +171,13 @@ class RequestRefused(RuntimeError):
 
 def refused_by_provider(error):
     """Prefer the wire status; use SDK class names only without one."""
+    if isinstance(getattr(error, "__cause__", None), RequestRefused):
+        return True  # SDK wrapped a rejected destination as a connection error.
     status = getattr(error, "status_code", None)
     if not isinstance(status, int):
         status = getattr(getattr(error, "response", None), "status_code", None)
+    if not isinstance(status, int) and isinstance(getattr(error, "code", None), int):
+        status = getattr(error, "code", None)
     if isinstance(status, int):
         return is_refusal(status)
     return (
@@ -185,6 +189,8 @@ ENDPOINT_REFUSED = "The endpoint refused the request: {detail}"
 
 
 def refusal_message(error):
+    if isinstance(error.__cause__, RequestRefused):
+        error = error.__cause__
     detail = " ".join(redact(error).splitlines())
     if getattr(error, "user_facing", False):
         return detail
@@ -253,6 +259,15 @@ def _policy(unless=(), deadline=None):
     def bounded_wait(state):
         return max(0, min(backoff(state), deadline - time.monotonic()))
 
+    def before_sleep(state):
+        _say_retrying(state)
+        if (
+            deadline is not None
+            and time.monotonic() + state.next_action.sleep >= deadline
+        ):
+            _sleep(max(0, deadline - time.monotonic()))
+            raise state.outcome.exception()
+
     return dict(
         retry=retry_if_exception(
             lambda e: _is_retryable(e) and not isinstance(e, unless)
@@ -264,7 +279,7 @@ def _policy(unless=(), deadline=None):
             else lambda state: time.monotonic() >= deadline
         ),
         before=lambda _: check_running(),
-        before_sleep=_say_retrying,
+        before_sleep=before_sleep,
         reraise=True,
     )
 

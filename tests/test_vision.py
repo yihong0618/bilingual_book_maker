@@ -491,12 +491,12 @@ class TestRequestFailures:
         # the SDK's own retry would start a second request past the deadline
         assert options == [{"max_retries": 0}]
 
-    def test_the_timeout_is_never_below_one_second(self, monkeypatch):
+    def test_subsecond_budget_does_not_buy_an_extra_second(self, monkeypatch):
         monkeypatch.setattr("time.monotonic", lambda: 559.9)
         create = Mock(return_value=_completion('{"digits": "1"}'))
         translator = _translator(create, verdict="strict")
         translator.structured_json_with_image("read it", SCHEMA, PNG, deadline=560.0)
-        assert create.call_args.kwargs["timeout"] == 1.0
+        assert create.call_args.kwargs["timeout"] == pytest.approx(0.1)
 
     def test_auth_errors_are_fatal_before_any_deadline(self):
         create = Mock(side_effect=_api_error(AuthenticationError, 401, "bad key"))

@@ -24,7 +24,7 @@ A virtual environment is recommended.
 
 ## 2. Pandoc
 
-You need Pandoc **3.1.12 or newer** on PATH. It builds the EPUB and its navigation. Older releases point the table of contents at files instead of headings, and the tool refuses them before the PDF is opened. The apt packages on Ubuntu 24.04 and Debian 13 are older than this, so take a release from [pandoc.org/installing.html](https://pandoc.org/installing.html).
+You need Pandoc **3.11 or newer** on PATH. It builds the EPUB and its navigation. Older releases write a wrong table of contents entry for a heading that holds a formula, and the tool refuses them before the PDF is opened. The apt packages on Ubuntu 24.04 and Debian 13 are older than this, so take a release from [pandoc.org/installing.html](https://pandoc.org/installing.html).
 
 ```bash
 pandoc --version
@@ -214,7 +214,7 @@ These are the lines the tool prints, and what to do.
 
 - **`Reading a PDF needs the pdf extra, which is not installed. …`** Step 3 was not done. Without a clone, run `pip install "bbook_maker[pdf]"`.
 - **`Pandoc is required for --to-epub. Install it and make sure pandoc is on PATH.`** Do step 2.
-- **`… is too old for EPUB export; Pandoc 3.1.12 or newer is required`** Your Pandoc came from apt. Install the release from pandoc.org (step 2) and put it first on PATH; the message names the other way: `--pandoc PATH` before the subcommand of `python -m book_maker.pipeline`.
+- **`… is too old for EPUB export; Pandoc 3.11 or newer is required …`** Your Pandoc is an older release, often the one from apt. Install the release from pandoc.org (step 2) and put it first on PATH; the message names the other way: `--pandoc PATH` before the subcommand of `python -m book_maker.pipeline`.
 - **`--device cuda was asked for, but the installed PyTorch is a CPU-only build.`** Reinstall the extra with the CUDA build: the plain line on Linux, the `cu126` index on Windows (step 3).
 - **`--device cuda was asked for, but this machine has no cuda accelerator available.`** The build has CUDA; the machine or driver cannot provide it. Run `nvidia-smi`: no output means no driver; a CUDA version lower than your channel means the driver is too old. Otherwise use `--device cpu`.
 - **On Windows, `torch.version.cuda` is `None` although the machine has a card.** The plain line was used. Reinstall naming the `cu126` index (step 3).

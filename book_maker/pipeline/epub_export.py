@@ -7,6 +7,7 @@ source in its table of contents -- and only then lets it replace the one that
 was there before. It makes no model or OCR request of any kind.
 """
 
+import json
 import os
 import re
 import shlex
@@ -74,6 +75,7 @@ def export_epub(
             f"no bilingual Markdown at {source}; translate the bundle first",
             stage=STAGE,
         )
+    bundle.require_published_translation()
     try:
         executable = find_pandoc(pandoc)
         with export_figures(bundle, figure_policy):
@@ -161,10 +163,24 @@ def _build_epub(bundle, executable, title, language, author):
             argv += ["--epub-cover-image", str(bundle.root / cover["asset"])]
         elif report.cover_image and "cover_image" not in metadata:
             legacy = _legacy_cover(bundle, metadata, report.cover_image, executable)
-        owned = _owned_hashes(bundle, manifest)
+        resources = _owned_resources(bundle, manifest)
+        owned = {sha256_file(path) for path in resources}
         if legacy is not None:
             owned.add(sha256_file(legacy))
+            resources.append(legacy)
             argv += ["--epub-cover-image", str(legacy)]
+        # Pandoc 3.11 adds bibliography paths to the sandbox file tree.
+        # Without citeproc they are not parsed. Use one defaults file rather
+        # than one argument per picture (large books exceed ARG_MAX).
+        allowed = Path(directory) / "resources.yaml"
+        allowed.write_text(
+            json.dumps(
+                {"bibliography": [str(path) for path in [stylesheet, *resources]]},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        argv.extend(["--defaults", str(allowed)])
         result = run_tool(argv)
         warnings = [
             line
@@ -275,13 +291,13 @@ def _legacy_cover(bundle, source, target, pandoc):
     )
 
 
-def _owned_hashes(bundle, manifest):
-    """Hash what the recorded paths hold before the writer reads them."""
-    owned = set()
+def _owned_resources(bundle, manifest):
+    """Only recorded regular files still inside the book's asset directory."""
+    owned = []
     for relative in (manifest.get("source") or {}).get("assets", {}):
         path = (bundle.root / relative).resolve()
         if path.is_relative_to(bundle.assets) and path.is_file():
-            owned.add(sha256_file(path))
+            owned.append(path)
     return owned
 
 

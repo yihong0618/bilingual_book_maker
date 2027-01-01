@@ -31,13 +31,21 @@ jobs:
           pip install build
           python -m build
 
-      - name: Smoke the built wheel
+      - name: Install Pandoc for the export contract
+        run: |
+          curl -fsSL --retry 3 -o /tmp/pandoc.deb https://github.com/jgm/pandoc/releases/download/3.11/pandoc-3.11-1-amd64.deb
+          sudo apt-get install -y -qq /tmp/pandoc.deb
+
+      - name: Smoke each distribution
         working-directory: ${{ runner.temp }}
         run: |
           unset PYTHONPATH
-          python -m venv wheel-smoke
-          wheel-smoke/bin/python -m pip install "$GITHUB_WORKSPACE"/dist/*.whl
-          wheel-smoke/bin/python "$GITHUB_WORKSPACE/tests/smoke_installed_wheel.py"
+          for artifact in "$GITHUB_WORKSPACE"/dist/*.whl "$GITHUB_WORKSPACE"/dist/*.tar.gz; do
+            venv=$(mktemp -d)
+            python -m venv "$venv"
+            "$venv/bin/python" -m pip install --no-cache-dir "$artifact"
+            "$venv/bin/python" "$GITHUB_WORKSPACE/tests/smoke_installed_wheel.py"
+          done
 
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:

@@ -11,7 +11,7 @@
 
 `--provider NAME` 从 JSON 文件而不是参数中读取路线。运行会读三个文件，同名时后面的优先：
 
-1. `bbm_providers.example.json`，随 `make_book.py` 一起提供。只有某个名字在另外两个文件里都没有时，运行才会用它，而且每次都会说明，并给出所用的地址和 key 变量。其中的 `FILL-ME` 条目是模板，永远不会被使用。
+1. `bbm_providers.example.json`，随工具一起提供：PyPI 包、Docker 镜像和仓库里都有。只有某个名字在另外两个文件里都没有时，运行才会用它，而且每次都会说明，并给出所用的地址和 key 变量。其中的 `FILL-ME` 条目是模板，永远不会被使用。
 2. `~/.bbm/providers.json`。
 3. 运行目录下的 `bbm_providers.json`。
 
@@ -79,7 +79,7 @@ bbook_maker \
 
 - **没有 base URL 时**，模型在本次运行自己的端点上被询问，用本次运行的格式和 key。
     - 图像模型要求该端点是 OpenAI 形式。其他任何格式下，运行在开始前就会停下：`--img-model needs an OpenAI-compatible endpoint; … resolves to the … format.`
-    - 分类模型在任何能对话的大模型路线上都能用，anthropic 和 codex 路线也包括在内。
+    - 除了只会翻译的 Qwen-MT，分类模型在任何大模型路线上都能用，anthropic 和 codex 路线也包括在内。
     - 在[翻译服务](machine-args.md)路线上，没有可以共用端点的模型。这时不带 base 指定的分类模型，会在它的 ID 所暗示的主机上被询问：`--classify-model gpt-6-luna` 发往 OpenAI。
 - **有 `--img-base-url` 或 `--classify-base-url` 时**，模型在那里被询问。该地址必须说 OpenAI 形式，对分类器来说也可以是 [Jev 协议](#jev-与-jev-兼容分类器)；其他任何情况都会在花钱之前被拒绝。
 - 只写 base URL 而不写对应模型，运行会停下：`--img-base-url names where --img-model is served, and no --img-model was given.`（`--classify-base-url` 同理）。
@@ -95,7 +95,7 @@ key 与地址绑定，永远不会发往它不该去的主机。对图像模型�
 1. `--img-key` 或 `--classify-key`。
 2. 本次运行的 key，但仅当模型在本次运行自己的地址上被询问时。本次运行的地址是应用 `--api_base` 之后的那个地址。
 3. 条目的 `img_env_key` 或 `classify_env_key`，但仅限该条目为模型指定的地址：它的 `img_base_url` 或 `classify_base_url`，否则是条目的 `base_url`。`--api_base` 把运行移到别处时，不会把条目的 key 一起带过去。
-4. 该地址所属格式读取的变量，与本次运行相同（见 [API key](llm-args.md#api-key)）。
+4. 请求所发往的厂商自己地址的变量，例如 api.openai.com 上的 `OPENAI_API_KEY`（见 [API key](env_settings.md#api-key)）。`BBM_API_KEY` 是本次运行的 key，不会为别的地址读取。
 
 以上都没有 key 时，运行会停下，并说出应该传哪个参数。
 
@@ -136,7 +136,7 @@ bbook_maker \
   --use_context session
 ```
 
-本地服务器不需要 key，所以这里本次运行的 key 是空的；分类器的 key 必须指定。
+本地服务器不需要 key，所以这里本次运行的 key 是空的。在 OpenAI 自己的地址上，分类器也会自己读取 `OPENAI_API_KEY`；在其他任何托管地址上，都要写明它的 key。
 
 ## Jev 与 Jev 兼容分类器
 
@@ -204,7 +204,7 @@ Classifier: gpt-6-luna at the openai endpoint's default host (cli)
 Image model: off
 ```
 
-括号里是这个选择的来源：`cli`、`provider` 或 `run`。在 `--plan-classify all` 或 `agent` 下，这一行是 `Classifier: none (--plan-classify agent asks nothing)`。
+括号里是这个选择的来源：`cli`、`provider` 或 `run`。在 `--plan-classify all` 或 `agent` 下，这一行是 `Classifier: none (no questions in this mode)`。
 
 运行结束时，拥有自己客户端的模型会在翻译用量那一行下面打印自己的用量：
 

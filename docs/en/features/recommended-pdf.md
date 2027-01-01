@@ -12,7 +12,7 @@ python make_book.py \
 
 It extracts only those two pages and costs almost nothing. Open `book_pages-1-2_book/source.md` and read the headings at least: they become the table of contents. A page whose Markdown runs to thousands of lines is junk from a figure, not a long page. When it looks right, run the command for your document below. If something is off, fix it in `source.md` and rerun; the extraction is reused.
 
-The route needs the [PDF extra](../installation-pdf.md) and Pandoc 3.1.12 or newer. What each flag does is on [PDF to bilingual EPUB](pdf-to-epub.md).
+The route needs the [PDF extra](../installation-pdf.md) and Pandoc 3.11 or newer. What each flag does is on [PDF to bilingual EPUB](pdf-to-epub.md).
 
 ## If you need this, pass that
 

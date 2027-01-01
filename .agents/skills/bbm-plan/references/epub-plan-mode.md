@@ -171,8 +171,8 @@ output to a log:
 ```
 
 **`--resume` goes on the second run, not the first.** With no
-`.<book>.temp.bin` it raises `can not load resume file` and translates
-nothing. On any crash, rerun the same command with `--resume` added. A run
+`.<book>.temp.bin` it stops with `No saved EPUB progress at …; drop --resume
+to start.` On any crash, rerun the same command with `--resume` added. A run
 stops by itself only when the endpoint refuses the request (a rejected key, a
 model it does not have): the line gives the endpoint's reason, so fix that
 and rerun. A rate limit or an endpoint that is down is waited out, one
@@ -230,7 +230,7 @@ book or plan changed intentionally.
   in plan mode; the run prints which flag and exits 1.
 - `--block_size` / `--batch_size`: they re-cut text the plan has already
   partitioned.
-- `--poetry-group-size`: deprecated; grouping covers verse.
+- `--poetry-group-size`: deprecated, no effect; grouping covers verse.
 - `--parallel-workers` on codex, or with `--use_context session`: refused
   on the command line.
 
@@ -281,10 +281,9 @@ python make_book.py --book_name "$BOOK" "${ROUTE[@]}" --language "$LANG" \
 - **Progress saves after every chapter** and on interrupt or crash. To halt
   a background run: `kill -INT <pid>`; even SIGKILL loses at most the
   current chapter.
-- **SIGINT does not halt a `--parallel-workers` run promptly.** Every
-  chapter is dispatched up front, so the process exits only after all of
-  them finish. Checkpoints stay correct; only the stopping fails. Say so
-  before a big parallel run, and use SIGKILL when a run must stop now.
+- **On a `--parallel-workers` run SIGINT starts no further chapter** and
+  does not wait for the ones in flight; what they had not finished is
+  translated again on the resume.
 - **A halted run exits 130**, a finished one 0, the agent handoff 3, and
   every refusal 1. Read the code, not the log, when a background run ends.
 - **Resume = rerun the same command with `--resume` added.** Same book, same

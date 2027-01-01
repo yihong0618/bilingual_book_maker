@@ -181,7 +181,7 @@ def test_bom_subtitles_accept_one_answer_per_cue(srt_file, monkeypatch):
     main(["--book_name", str(srt_file), "--api_format", fmt, "--accumulated_num", "1"])
     assert Answers.instances[-1].translated == ["1\nHello there.", "2\nGeneral Kenobi."]
     out = srt_file.with_name("subs_bilingual.srt").read_text()
-    assert out.startswith("\ufeff1") and out.count("A line.\n\nAnother line.") == 2
+    assert out.startswith("\ufeff1") and out.count("A line.\nAnother line.") == 2
 
 
 @pytest.mark.parametrize("echo", [False, True])
@@ -277,6 +277,78 @@ def test_progress_bar_counts_the_cues_a_run_covers(srt_file, monkeypatch, capsys
     resumed = progress("--resume")
     assert (resumed[0], resumed[-1]) == ("3/6", "6/6")
     # A sample stops early, also over a checkpoint that already goes further.
-    assert progress("--test", "--test_num", "2", "--resume")[0] == "3/3"
-    assert progress("--test", "--test_num", "2")[0] == "0/3"
+    assert progress("--test", "--test_num", "2", "--resume")[0] == "2/2"
+    assert progress("--test", "--test_num", "2")[0] == "0/2"
     assert progress("--quiet") == []
+
+
+def test_single_framing_and_group_size(srt_file):
+    loader = _loader(srt_file)
+    loader.blocks = loader._parse_srt(SRT)
+    cue = loader.blocks[:1]
+    assert loader._aligned_reply("1\n1\nWords", cue) == ["Words"]
+    assert loader._aligned_reply("1\n" + cue[0]["time"], cue) is None
+    assert loader._aligned_reply("2\nOther", cue) is None
+    assert loader._aligned_reply("1\nA\n\n2\nB", cue) is None
+    loader.accumulated_num = (
+        sum(len(loader._get_block_translate(c)) for c in loader.blocks) + 1
+    )
+    assert list(loader._cue_groups()) == [(0, 1), (1, 2)]
+
+
+def test_interrupt_after_group_save_keeps_entire_reply(srt_file, monkeypatch):
+    loader = _loader(srt_file)
+    loader.accumulated_num = 100
+    save = loader._save_progress
+
+    def stop():
+        save()
+        loader._save_progress = save
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(loader, "_save_progress", stop)
+    with pytest.raises(SystemExit):
+        loader.make_bilingual_book()
+    resumed = _loader(srt_file)
+    resumed.resume = True
+    resumed.accumulated_num = 100
+    resumed.translate_model.translate = lambda text: pytest.fail("duplicate request")
+    resumed.make_bilingual_book()
+
+
+def test_incomplete_cue_is_a_command_error(srt_file):
+    loader = _loader(srt_file)
+    srt_file.write_text("1")
+    with pytest.raises(SystemExit, match="cue 1"):
+        loader.make_bilingual_book()
+
+
+@pytest.mark.parametrize("invalid", ["", "   ", "1", "00:00:01,000 --> 00:00:02,000"])
+def test_saved_empty_or_header_only_dialogue_is_not_replayed(srt_file, invalid):
+    import json
+    from book_maker.loader.plain_progress import PlainCheckpointRefused
+
+    original = _loader(srt_file)
+    original.make_bilingual_book()
+    state = json.loads(original.bin_path.read_text())
+    state["cues"][0]["text"] = invalid
+    original.bin_path.write_text(json.dumps(state))
+    resumed = _loader(srt_file)
+    resumed.resume = True
+    resumed.translate_model.translate = lambda text: pytest.fail("paid again")
+    with pytest.raises(PlainCheckpointRefused):
+        resumed.make_bilingual_book()
+
+
+def test_adapter_echo_without_dialogue_is_retried(srt_file, monkeypatch):
+    from book_maker import request_retry
+
+    waits = []
+    monkeypatch.setattr(request_retry, "_sleep", waits.append)
+    loader = _loader(srt_file)
+    replies = iter(["1\n1", "1\nFirst.", "2\nSecond."])
+    loader.translate_model.translate = lambda text: next(replies)
+    loader.make_bilingual_book()
+    assert len(waits) == 1
+    blocks = loader._parse_srt(srt_file.with_name("subs_bilingual.srt").read_text())
+    assert [b["text"].splitlines()[-1] for b in blocks] == ["First.", "Second."]

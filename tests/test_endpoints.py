@@ -148,12 +148,12 @@ class TestTheKeyRule:
         )
         assert choice.key == "sk-run"
 
-    def test_another_base_reads_its_format_s_environment(self, monkeypatch):
+    def test_another_base_does_not_read_an_unpaired_vendor_key(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
-        choice = resolve_image_endpoint(
-            _opts(img_model="v", img_base_url="https://gw.example/v1"), _run(), None
-        )
-        assert (choice.api_base, choice.key) == ("https://gw.example/v1", "sk-env")
+        with pytest.raises(SystemExit, match="gw.example"):
+            resolve_image_endpoint(
+                _opts(img_model="v", img_base_url="https://gw.example/v1"), _run(), None
+            )
 
     def test_another_base_with_no_key_anywhere_stops(self):
         with pytest.raises(SystemExit, match="No API key"):
@@ -236,11 +236,8 @@ class TestTheKeyRule:
         # the run's own key belongs to the run's effective address
         choice = resolve(_opts(), _run(base=moved, key="sk-moved"), entry)
         assert (choice.api_base, choice.key) == (moved, "sk-moved")
-        # with no run key there, the format's variable, never the entry's
+        # Neither the old entry nor an unrelated vendor key belongs here.
         monkeypatch.setenv("OPENAI_API_KEY", "sk-format")
-        choice = resolve(_opts(), _run(base=moved, key=""), entry)
-        assert choice.key == "sk-format"
-        monkeypatch.delenv("OPENAI_API_KEY")
         flag = "--img-key" if chain == "img" else "--classify-key"
         with pytest.raises(SystemExit, match=flag) as refused:
             resolve(_opts(), _run(base=moved, key=""), entry)

@@ -18,6 +18,7 @@ refused rather than silently skipped when it is off.
 """
 
 import contextlib
+from copy import copy
 import json
 import logging
 import re
@@ -26,7 +27,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from book_maker.redaction import public_address
+from book_maker.redaction import public_address, remember
 from book_maker.request_retry import refusal_message, refused_by_provider
 
 from .bundle import (
@@ -37,7 +38,7 @@ from .bundle import (
     sha256_file,
 )
 from . import pdf_figures, pdf_formula, pdf_headings, pdf_render
-from .errors import PipelineError
+from .errors import PipelineError, service_detail
 from .importer import guard_source_replacement, import_markdown
 from .messages import (
     EXTRACTION_UNVERIFIED,
@@ -300,6 +301,14 @@ def _convert(
     result = converter.convert(
         str(pdf), **({"page_range": span} if span is not None else {})
     )
+    status = getattr(result, "status", None)
+    if getattr(status, "value", status) not in (None, "success") or getattr(
+        result, "errors", None
+    ):
+        raise PipelineError(
+            f"Docling did not convert the complete document ({status}). Check the selected pages.",
+            stage=STAGE,
+        )
     # docling's document as it came back, before the formula markers and
     # the heading levels below change it.
     snapshot = Path(out_dir) / SNAPSHOT
@@ -344,6 +353,13 @@ def _document_markdown(
     # Markdown cannot say, because an empty table still exports its pipes
     # (Codex re-verify 260924).
     report["text_pages"] = _text_pages(document)
+    report["page_numbers"] = set(document.pages or {})
+    if span:
+        report["spanning"] = [
+            set(prov.page_no for prov in item.prov)
+            for item, _ in document.iterate_items()
+            if len(getattr(item, "prov", ()) or ()) > 1
+        ]
     # Before the export: each undecoded formula is given a marker as its
     # text, so the serializer writes the marker where the equation stands
     # and the picture can only land at its own item.
@@ -478,8 +494,10 @@ def _selected_pages(ranges, examined):
     """
     if not ranges:
         return list(range(1, examined + 1))
-    wanted = sorted({page for start, end in ranges for page in range(start, end + 1)})
-    return wanted[:examined]
+    wanted = []
+    for start, end in ranges:
+        wanted.extend(range(start, min(end + 1, start + examined - len(wanted))))
+    return wanted
 
 
 def _record_failed_extraction(bundle, settings, page_range, *, reason, empty):
@@ -605,6 +623,18 @@ class StructureRequest:
         self.translator = translator
         self.pages = None
         self.verdict = None
+        self._build = None
+
+    def bind(self):
+        """Create the client only if we really need this extraction."""
+        if self._build is not None:
+            request = self._build()
+            self.ask, self.vision, self.translator = (
+                request.ask,
+                request.vision,
+                request.translator,
+            )
+            self._build = None
 
     def where(self):
         return public_address(self.base) or "the run's endpoint"
@@ -669,7 +699,6 @@ def _structure_ask(choice, options=None, *, translator=None):
 
     def ask(prompt, schema, image_png, deadline=None):
         from book_maker.request_retry import _is_retryable
-        from book_maker.redaction import redact
 
         question = Question(
             prompt=prompt,
@@ -682,7 +711,7 @@ def _structure_ask(choice, options=None, *, translator=None):
         try:
             answer = classifier.ask(question)
         except soft as err:
-            raise decisions.AskFailed(f"{type(err).__name__}: {err}")
+            raise decisions.AskFailed(f"{type(err).__name__}: {service_detail(err)}")
         except Exception as err:
             # Weather the translator waited out until the pass's deadline:
             # this question is lost, the run is not. A fatal error (auth,
@@ -694,7 +723,7 @@ def _structure_ask(choice, options=None, *, translator=None):
             ):
                 raise decisions.AskFailed(
                     STRUCTURE_DETAIL_DEADLINE.format(
-                        error=f"{type(err).__name__}: {redact(err)}"
+                        error=f"{type(err).__name__}: {service_detail(err)}"
                     )
                 ) from err
             raise
@@ -728,7 +757,7 @@ def _structure_ask(choice, options=None, *, translator=None):
     )
 
 
-def image_request(image_options, translation_options):
+def image_request(image_options, translation_options, *, defer=False):
     """The route's `StructureRequest`, or None when image steps are off.
 
     `image_options` carries `img_model`, `img_base_url`, `img_key`;
@@ -746,13 +775,39 @@ def image_request(image_options, translation_options):
     try:
         run = resolve_run_endpoint(options)
         provider = getattr(options, "provider_route", None)
-        if resolve_image_endpoint(image_options, run, provider, with_key=False) is None:
-            return None
-        run = run.bind_run_key(options.key)
-        choice = resolve_image_endpoint(image_options, run, provider)
+        identity = resolve_image_endpoint(image_options, run, provider, with_key=False)
     except SystemExit as err:
-        raise PipelineError(str(err), stage=STAGE)
-    return _structure_ask(choice, options)
+        raise PipelineError(str(err), stage=STAGE) from err
+    if identity is None:
+        return None
+
+    def build():
+        try:
+            bound = run
+            if not identity.own_base and not getattr(image_options, "img_key", None):
+                bound = run.bind_run_key(
+                    options.key, getattr(options, "_legacy_env_keys", ())
+                )
+            choice = resolve_image_endpoint(image_options, bound, provider)
+            remember(choice.key)
+            return _structure_ask(choice, options)
+        except SystemExit as err:
+            raise PipelineError(str(err), stage=STAGE) from err
+
+    if not defer:
+        return build()
+    from . import decisions
+
+    request = StructureRequest(
+        identity.model,
+        None,
+        None,
+        f"{decisions.PROMPT_REV}/{decisions.POLICY_REV}",
+        base=identity.api_base or None,
+        source=identity.source,
+    )
+    request._build = build
+    return request
 
 
 def _structure_lines(model, summary, bundle):
@@ -983,6 +1038,7 @@ def extract_pdf(
         # OCR models -- and without them, refused rather than skipped.
         report = text_layer_report(pdf, page_range)
         missing, examined = report
+        selected = _selected_pages(ranges, examined)
         # Pages whose only text is an invisible layer under a scan: usable
         # text, so not refused, but the operator is told, because with
         # OCR on the models read the picture and replace that layer.
@@ -1015,19 +1071,20 @@ def extract_pdf(
         except Exception as err:
             bundle.set_stage(STAGE, "failed", parser=PARSER, device=resolved)
             if refused_by_provider(err):
-                raise PipelineError(refusal_message(err), stage=STAGE) from None
+                raise PipelineError(
+                    service_detail(refusal_message(err)), stage=STAGE
+                ) from None
             raise PipelineError(
                 STRUCTURE_FAILED.format(
-                    model=structure.model, detail=f"{type(err).__name__}: {err}"
+                    model=structure.model,
+                    detail=f"{type(err).__name__}: {service_detail(err)}",
                 ),
                 stage=STAGE,
             )
         if verdict == "verified":
             active = structure
             if len(ranges or ()) > 1:
-                active.pages = {
-                    page for start, end in ranges for page in range(start, end + 1)
-                }
+                active.pages = set(selected)
         else:
             from book_maker.endpoints import IMG_ENDPOINT_UNVERIFIED
 
@@ -1082,7 +1139,7 @@ def extract_pdf(
 
     def note(text):
         for raw in (text or "").splitlines():
-            entry = raw.strip()
+            entry = service_detail(raw.strip())
             if entry:
                 transcript.append(entry)
                 line.note(entry)
@@ -1216,7 +1273,6 @@ def extract_pdf(
         # read anywhere stops the run here, before a translation is paid.
         replaced_empty = []
         if replace_layer:
-            selected = _selected_pages(ranges, examined)
             read = _pages_read(found.get("text_pages"), text)
             replaced_empty = [
                 page for page in selected if page not in missing and page not in read
@@ -1232,8 +1288,32 @@ def extract_pdf(
                     empty=replaced_empty,
                 )
                 raise PipelineError(OCR_REPLACE_ALL_EMPTY, stage=STAGE)
-        if not missing and not _prose(markdown):
+        selected_set = set(selected)
+        absent = selected_set - found.get("page_numbers", selected_set)
+        if absent:
+            raise PipelineError(
+                f"Docling omitted selected pages: {sorted(absent)}", stage=STAGE
+            )
+        coverage = []
+        if any(
+            pages & selected_set and pages - selected_set
+            for pages in found.get("spanning", ())
+        ):
+            coverage.append(
+                "Some text spans a page-selection boundary; check the first and last paragraphs of each range."
+            )
+        if not missing and not _prose(text):
             raise PipelineError(EXTRACTION_EMPTY, stage=STAGE)
+        if not replace_layer:
+            empty = (
+                selected_set - set(missing) - _pages_read(found.get("text_pages"), text)
+            )
+            if empty:
+                coverage.append(
+                    f"Docling returned no text on selected pages: {sorted(empty)}"
+                )
+        for warning in coverage:
+            print(warning)
         source = staging / "source.md"
         source.write_text(text, encoding="utf-8")
         silent = check_recognised_text(source, missing)
@@ -1301,7 +1381,7 @@ def extract_pdf(
         page_range,
         scanned=missing,
         examined=examined,
-        selected=_selected_pages(ranges, examined),
+        selected=selected,
         settings=settings,
         ocr_engine=ocr_engine,
         raw_document=(
@@ -1314,7 +1394,7 @@ def extract_pdf(
         structure=structure_summary,
         image=structure,
     )
-    limitations = [EXTRACTION_UNVERIFIED]
+    limitations = [EXTRACTION_UNVERIFIED, *coverage]
     if silent:
         from .messages import OCR_EMPTY_PAGES
 
@@ -1387,11 +1467,17 @@ class _LogFeed(logging.Handler):
 
     def emit(self, record):
         try:
-            self._note(record.getMessage())
+            message = service_detail(record.getMessage())
+            self._note(message)
         except Exception:
-            self.handleError(record)
+            return
         if self._propagate and record.levelno >= self._passthrough:
-            logging.getLogger().callHandlers(record)
+            # Root handlers must not reformat the original, unsanitized
+            # arguments or append an unsanitized exception.
+            safe = copy(record)
+            safe.msg, safe.args = message, ()
+            safe.exc_info = safe.exc_text = safe.stack_info = None
+            logging.getLogger().callHandlers(safe)
 
 
 class _Sink:
@@ -1419,11 +1505,11 @@ class _Sink:
 
 def _failure_detail(err, transcript):
     """Why the conversion died: the exception, and what was logged before it."""
-    detail = f"{type(err).__name__}: {err}".strip()
+    detail = f"{type(err).__name__}: {service_detail(err)}".strip()
     tail = [line for line in transcript if line]
     if tail:
         detail = f"{detail} (last log line: {tail[-1]})"
-    return detail
+    return service_detail(detail)
 
 
 def _write_provenance(

@@ -75,12 +75,13 @@ for the probe:
   incompatible with the session context `references/route-setup.md`
   recommends: `--model_list` + `--use_context session` is a hard stop (A7),
   so name one model or drop session. `env_key` is read for the key ahead
-  of `BBM_API_KEY` and the format's own variables. **Explicit flags win**,
+  of `BBM_API_KEY` and the called vendor's own variable. **Explicit flags win**,
   so `--provider nvidia --model <id>` keeps the user's model.
 - A key is bound to its address: the entry's `env_key` is not sent when an
-  `--api_base` moves the run elsewhere, unless the same variable is also the
-  format's own fallback (`OPENAI_API_KEY` for the openai format), which the
-  run then says. The `img_*` and `classify_*` fields
+  `--api_base` moves the run elsewhere, and a vendor's variable
+  (`OPENAI_API_KEY`) goes only to that vendor's own address or to the one in
+  its base variable (`OPENAI_BASE_URL`). A gateway therefore needs an entry
+  with its own `env_key`, or `BBM_API_KEY`. The `img_*` and `classify_*` fields
   follow the same rule (`docs/en/providers.md#which-key-goes-where`); the
   EPUB flow adds a `classify_model` only when the user names a classifier.
 

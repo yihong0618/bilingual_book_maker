@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from book_maker import cli
+from book_maker.files import sha256_file
 from book_maker.pipeline import docling_parser, messages, to_epub
 from book_maker.pipeline.errors import PipelineError
 from book_maker.pipeline.pdf_figures import FIGURE_POLICY_DEFAULT
@@ -27,6 +28,14 @@ def pdf(tmp_path):
     path = tmp_path / "book.pdf"
     path.write_bytes(b"%PDF-1.7\n%fake\n")
     return path
+
+
+def publish_markdown(bundle):
+    path = bundle.bilingual_markdown
+    path.write_text("# Title\n", encoding="utf-8")
+    bundle.update_manifest(
+        outputs={"bilingual_markdown": {"sha256": sha256_file(path)}}
+    )
 
 
 def stages(recorder, *, export=True, fail=None):
@@ -54,7 +63,7 @@ def stages(recorder, *, export=True, fail=None):
 
     def translate_stage(bundle, options, *, pandoc):
         recorder.append(("translate", tuple(options)))
-        bundle.bilingual_markdown.write_text("# Title\n", encoding="utf-8")
+        publish_markdown(bundle)
 
     def export_stage(bundle, *, pandoc):
         recorder.append(("export",))
@@ -628,7 +637,7 @@ class TestTheStages:
 
         def translate_stage(bundle, options, *, pandoc, **kwargs):
             received.append((list(options), kwargs))
-            bundle.bilingual_markdown.write_text("# Title\n", encoding="utf-8")
+            publish_markdown(bundle)
 
         seams = {**stages([]), "translate_stage": translate_stage}
         to_epub.pdf_to_epub(pdf, TRANSLATION, **seams)

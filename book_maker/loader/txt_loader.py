@@ -12,7 +12,9 @@ from book_maker.redaction import redact
 from book_maker.request_retry import refused_by_provider
 
 from .plain_progress import (
-    progress_path,
+    checkpoint_paths,
+    usable_text,
+    translate_text,
     read_progress,
     resume_available,
     settings,
@@ -71,7 +73,9 @@ class TXTBookLoader(BaseBookLoader):
             raise Exception("can not load file") from e
 
         self.resume = resume
-        self.bin_path = progress_path(txt_name)
+        self.bin_path, self.resume_path = checkpoint_paths(
+            txt_name, test_num if is_test else None
+        )
 
     @staticmethod
     def _is_special_text(text):
@@ -89,15 +93,15 @@ class TXTBookLoader(BaseBookLoader):
             batch_size=self.batch_size,
             sample_lines=self.test_num if self.is_test else None,
         )
-        if self.resume and resume_available(self.bin_path, self.txt_name):
-            with read_progress(self.bin_path) as state:
+        if self.resume and resume_available(self.resume_path, self.txt_name):
+            with read_progress(self.resume_path) as state:
                 saved = state["paragraph_batches"]
                 if (
                     state["text_settings"] != self._binding
                     or not isinstance(saved, list)
                     or len(saved)
                     > sum(not special for special, _ in self._source_groups())
-                    or not all(isinstance(item, str) for item in saved)
+                    or not all(usable_text(item) for item in saved)
                 ):
                     raise ValueError
                 self.p_to_save = saved
@@ -117,7 +121,7 @@ class TXTBookLoader(BaseBookLoader):
                 f"{Path(self.txt_name).parent}/"
                 f"{Path(self.txt_name).stem}_bilingual.txt"
             )
-            self.save_file(out_path, self.bilingual_result)
+            self._publish_text(out_path)
             self.announce_saved_book(out_path)
 
         except KeyboardInterrupt:
@@ -151,7 +155,7 @@ class TXTBookLoader(BaseBookLoader):
                 translated_text = self.p_to_save[batch_index]
             elif translate_missing:
                 try:
-                    translated_text = self.translate_model.translate(batch_text)
+                    translated_text = translate_text(self.translate_model, batch_text)
                 except Exception as e:
                     if refused_by_provider(e):
                         raise
@@ -189,4 +193,7 @@ class TXTBookLoader(BaseBookLoader):
         write_progress(
             self.bin_path,
             {"text_settings": self._binding, "paragraph_batches": self.p_to_save},
+            sample_fields=(
+                ("text_settings", "paragraph_batches") if self.is_test else None
+            ),
         )

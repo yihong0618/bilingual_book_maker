@@ -179,8 +179,7 @@ def probe_image(client, model, extra_body=None, *, rng=None, on_usage=None):
     such model propagates; an outage raises `ProbeDeferred` so nothing is
     cached; a 400/422 naming the image or its content part is an answer
     ('unsupported'). A 400/422 about anything else is not an answer about
-    images and propagates. Other failures (a 500 from a local server that
-    chokes on the part) grade as unusable, as the schema probe grades them.
+    images and propagates. An outage is not a verdict about image support.
 
     `on_usage(completion)` meters the request; `rng` is for tests.
     """
@@ -199,7 +198,9 @@ def probe_image(client, model, extra_body=None, *, rng=None, on_usage=None):
         except PROBE_FATAL_ERRORS:
             raise
         except PROBE_TRANSIENT_ERRORS as e:
-            raise ProbeDeferred(str(e)) from e
+            if refused_by_provider(e):
+                raise
+            raise ProbeDeferred(redact(e)) from e
         except RUNG_REFUSAL_ERRORS as e:
             field = refused_optional_param(e, optional)
             if field is not None:
@@ -213,15 +214,14 @@ def probe_image(client, model, extra_body=None, *, rng=None, on_usage=None):
         except Exception as e:
             if refused_by_provider(e):
                 raise
-            _say_unsupported(model, f"request rejected: {redact(e)}")
-            return "unsupported"
+            raise ProbeDeferred(redact(e)) from e
 
     if on_usage is not None:
         on_usage(completion)
     reply = completion.choices[0].message.content
     verdict = grade_image_reply(reply, answer)
     if verdict != "verified":
-        shown = (reply or "").strip()[:40] or "an empty reply"
+        shown = redact(reply or "").strip()[:40] or "an empty reply"
         _say_unsupported(model, f"answered {shown!r} to an image it could not read")
     return verdict
 

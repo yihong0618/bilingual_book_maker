@@ -205,7 +205,7 @@ def test_the_rapidocr_install_line_is_the_lead_s_text_verbatim():
     # docs/250925-feat-PDF_EXTRA_OCR_RUNTIMES.md.
     assert OCR_ENGINE_INSTALL["rapidocr"] == (
         "The pdf extra brings it with onnxruntime; if it is missing here, "
-        'reinstall the extra (pip install ".[pdf]") or pip install rapidocr '
+        'reinstall the extra (pip install "bbook_maker[pdf]") or pip install rapidocr '
         "onnxruntime."
     )
 
@@ -322,17 +322,14 @@ def test_a_missing_engine_is_refused_before_anything_is_read(
     pdf, installed, no_pandoc_lookup
 ):
     installed()  # easyocr not installed
-    handed = []
     with pytest.raises(PipelineError) as refused:
         to_epub.pdf_to_epub(
             pdf,
             ["--book_name", str(pdf), "--to-epub", *TRANSLATION],
             pdf_ocr=True,
             ocr_engine="easyocr",
-            **_fake_stages(handed),
         )
     assert "pip install easyocr" in refused.value.detail
-    assert handed == []
     # not even the bundle directory: nothing was started
     assert not to_epub.bundle_path(pdf).exists()
 
@@ -379,7 +376,10 @@ def test_without_ocr_the_engine_is_not_checked(pdf, installed, no_pandoc_lookup)
 
 
 # ------------------------------------------------------------------ stages
-def test_the_stage_builds_the_setting_from_the_engine(tmp_path, pdf, monkeypatch):
+def test_the_stage_builds_the_setting_from_the_engine(
+    tmp_path, pdf, monkeypatch, installed
+):
+    installed(tesseract=True)
     seen = []
 
     def record(bundle, path, *, settings, **kwargs):

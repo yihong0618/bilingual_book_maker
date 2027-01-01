@@ -27,7 +27,7 @@ The book is translated through a [plan](plan-mode.md) (every block of text is fo
 | the translation visually set apart | `--translation_style "color:#808080;font-style:italic"` | [Command line options](../cmd.md) |
 | the translation only, without the original | `--single_translate` | [EPUB](../formats/epub.md) |
 | no AI-translation credit line | `--no_disclosure` (a reader can then no longer tell the translation from a human one) | [EPUB](../formats/epub.md) |
-| to continue after Ctrl+C or a crash | the same command plus `--resume` | [Quick start](../quickstart.md#if-a-run-stops) |
+| to continue after Ctrl+C or a crash | the same command plus `--resume` (with `--parallel-workers` too) | [Quick start](../quickstart.md#if-a-run-stops) |
 
 ## By kind of book
 
@@ -102,6 +102,7 @@ The book is translated through a [plan](plan-mode.md) (every block of text is fo
 | OpenAI, Anthropic, or a gateway with prompt caching | `--use_context session` | the history is re-read at the cache rate |
 | an endpoint without prompt caching (`cached=` on the progress bar stays 0) | bare `--use_context` | a session would pay for the whole history on every request |
 | Gemini or Qwen | `--api_format gemini --use_context` (or `qwen`) | they keep their own history and refuse a session |
+| the anthropic or gemini format | add `--plan-classify model` | these formats do not plan by themselves, so without it only `<p>` is translated; see [Plan mode](plan-mode.md) |
 | your ChatGPT plan | `--api_format codex`, no context flag | the thread is the context; see [Translating with an LLM](../llm-args.md) |
 | a translation service (Google, DeepL, …) | `--classify-model gpt-6-luna` | the engine cannot classify, so without an LLM classifier only `<p>` is translated; see [Translation services](../machine-args.md) |
 | a small on-device model (8B to 16B) | the defaults; add `--no-thinking` for a reasoning model, and `--context-compact-at` at the model's input limit | the run halves its request sizes by itself on an endpoint without a strict schema; see [On-device models](../llm-args.md#on-device-models-ollama-llamacpp-lm-studio) |

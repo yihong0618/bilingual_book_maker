@@ -1,11 +1,6 @@
 """The Pandoc release gate: refused before anything is paid for.
 
-PIN (owner-facing CI fix, 2026-09-21, docs/260921-fix-PANDOC_MIN_VERSION_CI.md):
-Pandoc 3.1.12 is the first release whose EPUB contents point at headings
-(text/ch001.xhtml#chapter-one); 3.1.11 and older point at the chapter
-file, which `epub_nav.validate_navigation` refuses after the translation
-was paid for. Ubuntu 24.04 apt ships 3.1.3 and Debian 13 ships 3.1.11, so
-the gate has to name the download page, not the package manager.
+Through 3.10.2 a formula in a heading can fail navigation validation.
 """
 
 import os
@@ -34,19 +29,26 @@ def fake_pandoc(tmp_path, first_line):
     return script
 
 
-@pytest.mark.parametrize("line", ["pandoc 3.1.3", "pandoc 3.1.11.1", "pandoc 2.19.2"])
-def test_a_pandoc_older_than_3_1_12_is_refused_by_name(tmp_path, line):
+@pytest.mark.parametrize(
+    "line",
+    [
+        "pandoc 3.1.3",
+        "pandoc 3.1.11.1",
+        "pandoc 2.19.2",
+        "pandoc 3.1.12",
+        "pandoc 3.10.2",
+    ],
+)
+def test_a_pandoc_older_than_3_11_is_refused_by_name(tmp_path, line):
     script = fake_pandoc(tmp_path, line)
     with pytest.raises(PipelineError) as refused:
         find_pandoc(str(script))
     assert refused.value.detail == PANDOC_TOO_OLD.format(found=line)
-    assert "3.1.12 or newer" in refused.value.detail
+    assert "3.11 or newer" in refused.value.detail
 
 
-@pytest.mark.parametrize(
-    "line", ["pandoc 3.1.12", "pandoc 3.2", "pandoc 3.11", "pandoc-3.6 3.6"]
-)
-def test_pandoc_3_1_12_and_newer_are_accepted(tmp_path, line):
+@pytest.mark.parametrize("line", ["pandoc 3.11", "pandoc 3.11.1", "pandoc-3.12 3.12"])
+def test_pandoc_3_11_and_newer_are_accepted(tmp_path, line):
     script = fake_pandoc(tmp_path, line)
     assert find_pandoc(str(script)) == str(script)
 
@@ -90,7 +92,7 @@ def test_a_too_old_pandoc_names_path_first_and_the_harness_flag_as_such():
     # route too, which has no --pandoc flag, so the fix it names first is
     # PATH and --pandoc is offered as the harness's
     text = PANDOC_TOO_OLD.format(found="pandoc 3.1.3")
-    assert "put a Pandoc ≥ 3.1.12 first on PATH" in text
+    assert "put a Pandoc ≥ 3.11 first on PATH" in text
     assert (
         "(or pass --pandoc PATH before the subcommand in python -m book_maker.pipeline)"
         in text

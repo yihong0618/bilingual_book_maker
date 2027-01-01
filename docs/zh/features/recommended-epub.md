@@ -27,7 +27,7 @@ bbook_maker \
 | 在视觉上把译文区分出来 | `--translation_style "color:#808080;font-style:italic"` | [命令行参数](../cmd.md) |
 | 只要译文，不要原文 | `--single_translate` | [EPUB](../formats/epub.md) |
 | 不要 AI 翻译署名行 | `--no_disclosure`（这样读者就无法再分辨译文是否出自人手） | [EPUB](../formats/epub.md) |
-| 按了 Ctrl+C 或崩溃后继续 | 同一条命令加上 `--resume` | [快速开始](../quickstart.md#运行中断时) |
+| 按了 Ctrl+C 或崩溃后继续 | 同一条命令加上 `--resume`（带 `--parallel-workers` 时也一样） | [快速开始](../quickstart.md#运行中断时) |
 
 ## 按书的类型
 
@@ -102,6 +102,7 @@ bbook_maker \
 | OpenAI、Anthropic，或支持提示缓存的网关 | `--use_context session` | 历史按缓存价重读 |
 | 不支持提示缓存的端点（进度条上的 `cached=` 一直是 0） | 不带值的 `--use_context` | 会话会在每个请求里为整段历史付全价 |
 | Gemini 或 Qwen | `--api_format gemini --use_context`（或 `qwen`） | 它们自己维护历史，并拒绝会话模式 |
+| anthropic 或 gemini 格式 | 加上 `--plan-classify model` | 这两种格式不会自己做计划，不加它就只翻译 `<p>`；见[计划模式](plan-mode.md) |
 | 你的 ChatGPT 套餐 | `--api_format codex`，不加上下文参数 | 线程本身就是上下文；见[用大模型翻译](../llm-args.md) |
 | 翻译服务（Google、DeepL……） | `--classify-model gpt-6-luna` | 引擎无法分类，没有大模型分类器时只翻译 `<p>`；见[翻译服务](../machine-args.md) |
 | 小型本地模型（8B 到 16B） | 用默认值；推理模型加 `--no-thinking`，并把 `--context-compact-at` 设为模型的输入上限 | 在不支持严格 schema 的端点上，运行会自动把请求大小减半；见[本地模型](../llm-args.md#本地模型ollamallamacpplm-studio) |

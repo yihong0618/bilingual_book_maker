@@ -18,6 +18,8 @@ import string
 from pathlib import Path
 from urllib.parse import unquote
 
+from book_maker.zh_punctuation import code_fence_opening, closes_code_fence
+
 from .bundle import contained_path, sha256_file, sha256_text
 from .datalab_markdown import is_datalab, normalize
 from .errors import PipelineError
@@ -40,8 +42,13 @@ from .preflight import inspect, meta_text, parse_markdown, place_problems
 
 STAGE = "import"
 
-INLINE_IMAGE = re.compile(r"(!\[[^\]\n]*\]\()([^)\n]+)(\))")
-INLINE_LINK = re.compile(r"(?<!\!)(\[[^\]\n]+\]\()([^)\n]+)(\))")
+# Consume code before looking for image or link syntax inside it.
+INLINE_REFERENCE = re.compile(
+    r"(?<![`\\])(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)"
+    r"|(?P<label>!?\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\()"
+    r"(?P<target><[^>\n]*>[^)\n]*|(?:[^()\n]|\([^()\n]*\))+)\)"
+)
+TITLE = re.compile(r"""^(.+?)\s+("[^"]*"|'[^']*'|\([^()]*\))$""")
 
 
 def guard_source_replacement(bundle, stage, reason):
@@ -59,6 +66,9 @@ def guard_source_replacement(bundle, stage, reason):
     refused too. `reason` is the phrase naming why this run replaces it, or
     a callable returning one, asked only when refusing.
     """
+    from .translate import guard_bilingual
+
+    guard_bilingual(bundle)
     if not bundle.source.is_file():
         return
     manifest = bundle.read_manifest() if bundle.manifest_path.is_file() else {}
@@ -239,8 +249,11 @@ def _relocate_assets(text, source_dir, bundle):
     copied = []
     outside = set()
 
-    def relocate(match, *, require_image):
-        prefix, target, suffix = match.group(1), match.group(2), match.group(3)
+    def relocate(match):
+        if match.group("ticks"):
+            return match.group()
+        prefix, target, suffix = match.group("label"), match.group("target"), ")"
+        require_image = prefix.startswith("!")
         path, title = _split_target(target)
         if path is None:
             return match.group(0)
@@ -265,12 +278,37 @@ def _relocate_assets(text, source_dir, bundle):
                 )
             return match.group(0)
         relative = _copy_asset(bundle, local, source_dir, copied)
+        if "#" in path:
+            relative += "#" + path.partition("#")[2]
         mapping[path] = relative
         return f"{prefix}{_join_target(relative, title)}{suffix}"
 
-    text = INLINE_IMAGE.sub(lambda m: relocate(m, require_image=True), text)
-    text = INLINE_LINK.sub(lambda m: relocate(m, require_image=False), text)
-    return text, copied
+    # An inline code span can cross a soft line break. Match over a
+    # paragraph, never across a blank line or a code fence.
+    fence = None
+    lines = []
+    paragraph = []
+
+    def flush():
+        if paragraph:
+            lines.append(INLINE_REFERENCE.sub(relocate, "".join(paragraph)))
+            paragraph.clear()
+
+    for line in text.splitlines(keepends=True):
+        content = line.rstrip("\r\n")
+        if fence is not None:
+            lines.append(line)
+            if closes_code_fence(fence, content):
+                fence = None
+        else:
+            fence = code_fence_opening(content)
+            if fence or not content.strip():
+                flush()
+                lines.append(line)
+            else:
+                paragraph.append(line)
+    flush()
+    return "".join(lines), copied
 
 
 def _copy_asset(bundle, local, source_dir, copied):
@@ -292,8 +330,8 @@ def _split_target(target):
         if end < 0:
             return None, None
         return value[1:end], value[end + 1 :].strip() or None
-    parts = value.split(None, 1)
-    return parts[0], (parts[1] if len(parts) > 1 else None)
+    title = TITLE.fullmatch(value)
+    return title.groups() if title else (value, None)
 
 
 def _join_target(path, title):

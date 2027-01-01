@@ -32,7 +32,7 @@ from pipeline_helpers import FakeTranslator, register_fake_format, write_pdf
         ),
         (
             "--api_format google --use_context --parallel-workers 2",
-            "keeps no per-chapter context",
+            "--use_context window",
         ),
         ("--ocr-replace-layer", "so it needs --pdf-ocr"),
         ("--pages 2,1", "List pages from first to last."),
@@ -43,6 +43,14 @@ from pipeline_helpers import FakeTranslator, register_fake_format, write_pdf
         ("--api_format google --model nonexistent", "has no model to choose"),
         ("--api_format qwen --model other", "unknown qwen model"),
         ("--extra_headers []", "--extra_headers must be a JSON object"),
+        (
+            "--api_format caiyun --key dummy --language zh-hant",
+            "Caiyun does not support",
+        ),
+        ("--api_format tencent --language de", "TranSmart does not support"),
+        ("--api_format deeplfree --language invalid", "DeepL do not support"),
+        ("--api_format customapi", "customapi needs"),
+        ("--api_format google --api_base https://gw.example", "fixed address"),
         ("--prompt literal", "prompt must contain"),
     ],
 )

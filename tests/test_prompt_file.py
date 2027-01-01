@@ -303,7 +303,7 @@ def test_escaped_text_is_not_a_field_before_translation(tmp_path, monkeypatch):
     book = tmp_path / "book.txt"
     book.write_text("An untranslated line.")
     fmt = register_fake_format(monkeypatch)
-    with pytest.raises(ValueError, match="prompt must contain"):
+    with pytest.raises(SystemExit, match="prompt must contain"):
         main(
             ["--book_name", str(book), "--api_format", fmt, "--prompt", "Only {{text}}"]
         )

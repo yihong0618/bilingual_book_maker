@@ -32,13 +32,14 @@ import os
 import re
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
 from rich import print
 
+from book_maker.files import sha256_bytes
 from book_maker.glossary import Glossary
 
 # A handoff that is due runs when the loader reports a checkpoint or before
@@ -765,7 +766,7 @@ def _line_entries(raw, strict):
     if not strict:
         # Outside the tags, only accept things shaped like an entry.
         head = re.split(r"→|->", line)[0].strip()
-        if len(head) > _MAX_TERM_LEN or line.endswith(_SENTENCE_END):
+        if len(head) > _MAX_TERM_LEN or line.endswith((*_SENTENCE_END, "…")):
             return None
     try:
         entries = Glossary.parse(line).entries
@@ -991,7 +992,7 @@ def _prose_blocks(lines) -> list[str]:
     kept = [
         line
         for line in lines
-        if not _ARROW_SHAPED.search(line) and not _TAG_ONLY.match(line.strip())
+        if not _line_entries(line, strict=False) and not _TAG_ONLY.match(line.strip())
     ]
     blocks = [b.strip() for b in re.split(r"\n\s*\n", "\n".join(kept)) if b.strip()]
     return [b for b in blocks if _has_substance(b.split("\n"))]
@@ -1009,7 +1010,7 @@ def trim_handoff_prose(text: str) -> str:
     keyword list; matching the shape is the only version of this that works
     in every language. Four shapes go:
 
-    * lines carrying an arrow — the renderings, tagged or loose, which are
+    * lines shaped like rendering entries, tagged or loose, which are
       parsed into `glossary_lines` and would otherwise be recorded twice and
       sent again in the seed;
     * every markdown heading, whatever it says. A heading is navigation for
@@ -1027,7 +1028,7 @@ def trim_handoff_prose(text: str) -> str:
     kept = []
     for raw in text.split("\n"):
         stripped = raw.strip()
-        if _ARROW_SHAPED.search(raw):
+        if _line_entries(raw, strict=False):
             continue
         if _HEADING.match(raw) or _TAG_ONLY.match(stripped):
             continue
@@ -1093,6 +1094,8 @@ class HandoffReport:
     # the model, so it is written in here instead — otherwise the next window
     # would inherit a report with no style at all.
     style_note: str = ""
+
+    snapshot_sha256: str | None = field(default=None, init=False, compare=False)
 
     def has_summary(self) -> bool:
         """Whether anything at all was left after the renderings came out.
@@ -1200,8 +1203,10 @@ class HandoffReport:
             return False
         tmp = path.with_name(f"{path.name}.tmp")
         try:
-            tmp.write_text(self.snapshot_text(), encoding="utf-8")
+            data = self.snapshot_text().encode("utf-8")
+            tmp.write_bytes(data)
             os.replace(tmp, path)
+            self.snapshot_sha256 = sha256_bytes(data)
         except OSError:
             # Best effort: a leftover .tmp beside the book is litter, and the
             # next successful write overwrites it anyway.
@@ -1233,7 +1238,7 @@ def _section(body: str, name: str) -> str:
     return "\n".join(lines).strip()
 
 
-def parse_snapshot(path) -> HandoffSnapshot | None:
+def parse_snapshot(path, *, expected_sha256=...) -> HandoffSnapshot | None:
     """Read `<book>_handoff.md` back, or None when there is nothing to read.
 
     Never raises: this file is on the operator's disk, may have been
@@ -1243,7 +1248,10 @@ def parse_snapshot(path) -> HandoffSnapshot | None:
     """
     path = Path(path)
     try:
-        body = path.read_text(encoding="utf-8")
+        data = path.read_bytes()
+        if expected_sha256 is not ... and sha256_bytes(data) != expected_sha256:
+            return None
+        body = data.decode("utf-8").replace("\r\n", "\n")
     except OSError:
         # Not there, or not readable. Silent: a run with no handoff beside
         # the book is the ordinary case, not a degraded one.

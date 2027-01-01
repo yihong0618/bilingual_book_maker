@@ -3,6 +3,7 @@ from rich import print
 from openai import APIStatusError, OpenAI
 
 from ..request_retry import patient_retry, raise_if_refused
+from .destination import guard_client
 from .base_translator import Base, NO_PROMPT_SECTIONS
 
 QWEN_MODELS = ("qwen-mt-turbo", "qwen-mt-plus")
@@ -109,8 +110,13 @@ class QwenTranslator(Base):
         self.api_base = api_base or "https://dashscope.aliyuncs.com/compatible-mode/v1"
         # No SDK retries: each would be another request and a wait nobody
         # sees. Every retry is the shared policy's, one line each.
-        self.client = OpenAI(
-            api_key=next(self.keys), base_url=self.api_base, timeout=60, max_retries=0
+        self.client = guard_client(
+            OpenAI(
+                api_key=next(self.keys),
+                base_url=self.api_base,
+                timeout=60,
+                max_retries=0,
+            )
         )
 
         # Model configuration
@@ -159,11 +165,6 @@ class QwenTranslator(Base):
         # Direct mapping
         if language_lower in self.LANGUAGE_MAP:
             return self.LANGUAGE_MAP[language_lower]
-
-        # Try partial matching for common variations
-        for key, value in self.LANGUAGE_MAP.items():
-            if language_lower in key or key in language_lower:
-                return value
 
         # Fallback to original language name with proper capitalization
         return language.title()
@@ -236,7 +237,7 @@ class QwenTranslator(Base):
         # Only an answer joins the translation memory.
         self.save_context(text, t_text)
         print(f"[dim]Translation time: {time.time() - start_time:.2f}s[/dim]")
-        return t_text
+        return self._checked_translation(text, t_text)
 
     @patient_retry()
     def _request(self, text):

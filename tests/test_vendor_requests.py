@@ -652,8 +652,12 @@ def test_a_failed_gemini_request_leaves_nothing_in_the_chat(monkeypatch, waits):
     history = [
         "".join(part.text for part in turn.parts) for turn in model.convo.get_history()
     ]
-    reply = json.dumps({"translated_paragraphs": ["A", "B"]})
-    assert history == before + [batch_prompt, reply]
+    assert history == before + [
+        model._user_content("a"),
+        "A",
+        model._user_content("b"),
+        "B",
+    ]
 
 
 def test_a_misaligned_gemini_reply_is_raised_and_forgotten(monkeypatch, waits):
@@ -892,11 +896,17 @@ def test_an_empty_reply_that_is_not_a_block_is_asked_again(
     assert model.model == "gemini-a"
 
 
-def test_a_single_reply_with_text_is_kept_whatever_stopped_it(monkeypatch, waits):
+def test_a_single_reply_with_text_is_kept_whatever_stopped_it(
+    monkeypatch, waits, capsys
+):
     wire = Wire([("response", gemini_blocked("SAFETY", text="部分译文"))])
     model = build_gemini(monkeypatch, wire)
     assert model.translate("A paragraph.") == "部分译文"
     assert len(wire.sent) == 1
+    warnings = [
+        line for line in capsys.readouterr().out.splitlines() if "SAFETY" in line
+    ]
+    assert len(warnings) == 1 and "A paragraph." in warnings[0]
 
 
 # ------------------------------------------- TranSmart's analysis request
@@ -966,3 +976,24 @@ def test_unaligned_gemini_book_group_goes_to_singles(
     assert book.index("First answer.") < book.index("Second answer.")
     assert len(wire.sent) == 3
     assert not any(waits)
+
+
+def test_custom_retry_does_not_print_url_secrets(monkeypatch, waits, caplog):
+    endpoint = "https://reader:private@test.example/translate?token=signed"
+    sent = []
+
+    def post(url, **kwargs):
+        sent.append(url)
+        if len(sent) == 1:
+            raise requests.ConnectionError("Connection failed at " + url)
+        if len(sent) == 2:
+            response = http_response(503, {})
+            response.url = url
+            return response
+        return http_response(200, {"data": "译文"})
+
+    monkeypatch.setattr(requests, "post", post)
+    assert CustomAPI("", "Chinese", api_base=endpoint).translate("Original") == "译文"
+    assert sent == [endpoint] * 3
+    assert len(retry_lines(caplog)) == 2
+    assert "signed" not in caplog.text and "private" not in caplog.text

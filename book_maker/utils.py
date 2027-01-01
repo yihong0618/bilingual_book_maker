@@ -467,6 +467,8 @@ def parse_language_spec(value):
                 "--language TAG:NAME needs both halves, "
                 "as in 'zh-hant:Traditional Chinese'"
             )
+        if not LANGUAGE_TAG.fullmatch(tag):
+            raise ValueError("--language TAG:NAME needs a valid language tag")
         return LanguageSpec(name=name, tag=tag, pinned=True, known=True)
     if not text:
         raise ValueError("--language needs a language")
