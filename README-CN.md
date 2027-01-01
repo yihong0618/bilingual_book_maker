@@ -186,6 +186,16 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   python3 make_book.py --book_name test_books/animal_farm.epub --api_base http://localhost:11434/v1 --model ${ollama_model_name} --use_context session
   ```
 
+* [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX)
+
+  在 Apple Silicon 上使用本地 [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) 服务进行翻译，它在 8000 端口以 OpenAI 兼容接口提供 MLX 模型。
+  不需要 key；`--model` 填 `http://localhost:8000/v1/models` 返回的模型 id。
+
+  ```shell
+  rapid-mlx serve qwen3.5-4b-4bit
+  python3 make_book.py --book_name test_books/animal_farm.epub --api_base http://localhost:8000/v1 --model mlx-community/Qwen3.5-4B-MLX-4bit --use_context session --no-thinking
+  ```
+
 * [Groq](https://console.groq.com/keys)
 
   必须写 `--model`：GroqCloud 的模型表更新很快，当前支持的模型见
