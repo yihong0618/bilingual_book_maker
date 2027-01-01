@@ -50,6 +50,8 @@ from dataclasses import dataclass, replace
 from os import environ as env
 from urllib.parse import urlparse
 
+from rich.markup import escape
+
 from book_maker.provider_loader import endpoint_notice, resolve_provider
 from book_maker.redaction import public_address
 from book_maker.translator import (
@@ -69,7 +71,7 @@ SOURCE_OFF = "off"
 # The lead's text, verbatim (packet F, 260923): the six flags' help.
 HELP_IMG_MODEL = "Vision model for the steps that look at a page image (today: correcting the layout detector's region roles on the PDF route). Resolution: this flag, else the provider entry's img_model, else off; 'none' turns a provider entry's image model off. The run's own model is never used for images unless named here."
 HELP_IMG_BASE_URL = "Endpoint for --img-model when it is not the run's endpoint (OpenAI-compatible only)."
-HELP_IMG_KEY = "API key for --img-base-url. Default: the run's key when the endpoint is the run's own; else the provider entry's img_env_key when the endpoint is the entry's own; else the key the endpoint's format reads from the environment. A key is never sent to an address it was not given for."
+HELP_IMG_KEY = "API key for --img-base-url. Default: the run's key when the endpoint is the run's own; else the provider entry's img_env_key when the endpoint is the entry's own; else the variable of the vendor whose own address is called, such as OPENAI_API_KEY at OpenAI. A key is never sent to an address it was not given for."
 HELP_CLASSIFY_MODEL = "Model for every classification step: plan mode's unit classifier (the PDF route has no classification step yet). Resolution: this flag, else the provider entry's classify_model, else the run's own model. --plan-classify-model is the old name of this flag. Asked over a JSON schema where its endpoint verifies one, else over a plain conversation. 'jev' asks TypeSafe's Jev classifier (default host api.typesafe.ai, key JEV_API_KEY); a Jev-compatible server (a gateway, or an address ending in /systemone) is reached by its URL in --classify-base-url."
 HELP_CLASSIFY_BASE_URL = "Base URL for --classify-model: an OpenAI-compatible endpoint, or a Jev-compatible classifier's URL (a path ending in /systemone is used as is)."
 HELP_CLASSIFY_KEY = "API key for --classify-base-url; same default rule as --img-key. JEV_API_KEY or TYPESAFE_API_KEY is read only at a typesafe.ai address; a Cloudflare AI Gateway's token, CF_AIG_TOKEN, only at gateway.ai.cloudflare.com."
@@ -155,8 +157,12 @@ class EndpointChoice:
     own_base: bool = False
 
     models: tuple = ()
+    # The old variable list is part of the 1.3.4 bundle digest. Only
+    # paired_keys may actually be read, even on an old provider route.
     provider_keys: tuple = ()
+    paired_keys: tuple = ()
     implicit_gateway: bool = False
+    environment_base: bool = False
     env_key_only: bool = False
 
     @property
@@ -168,15 +174,13 @@ class EndpointChoice:
         return self.named_route or FORMAT_DICT.get(self.api_format)
 
     def bind_run_key(self, explicit, legacy_keys=()):
+        # All old aliases already have their vendor variable in FORMAT_ENV_KEYS.
+        # Do not promote it ahead of BBM_API_KEY or bypass address checks.
         key = resolve_api_key(
             self.api_format,
             explicit,
             self.api_base,
-            (
-                self.provider_keys
-                if self.env_key_only
-                else self.provider_keys + legacy_keys
-            ),
+            self.paired_keys,
             env_key_only=self.env_key_only,
         )
         return replace(self, key=key)
@@ -187,15 +191,17 @@ class EndpointChoice:
         if (
             self.api_format in LLM_FORMATS and self.api_format != "codex"
         ) or self.api_format == "customapi":
-            endpoint["api_base"] = "" if self.implicit_gateway else self.api_base
+            endpoint["api_base"] = (
+                "" if self.implicit_gateway or self.environment_base else self.api_base
+            )
         if self.api_format in FORMAT_ENV_KEYS and not explicit_key:
+            restricted = _exclusive_keys(
+                self.api_format, self.api_base, self.paired_keys, self.env_key_only
+            )
             endpoint["key_variables"] = list(
-                _key_variables(
-                    self.api_format,
-                    self.api_base,
-                    self.provider_keys,
-                    self.env_key_only,
-                )
+                self.provider_keys + _format_env_keys(self.api_format)
+                if restricted is None
+                else restricted
             )
         return endpoint
 
@@ -403,72 +409,162 @@ def _format_env_keys(api_format):
     return FORMAT_ENV_KEYS.get(api_format, ("BBM_API_KEY",))
 
 
-def _key_variables(api_format, api_base, extra_env_keys, env_key_only):
-    """Bind the dedicated gateway credential to its origin, even for a pasted URL."""
-    # Fixed-address translators and the Codex sidecar ignore --api_base.
-    target = api_base if api_format in LLM_FORMATS and api_format != "codex" else None
-    if api_format == "openai" and not target:
-        target = env.get("OPENAI_BASE_URL")
-    address = urlparse(target or "")
-    if (address.hostname or "").rstrip(".") == "xindu.xyz":
-        if address.scheme == "https" and address.netloc.lower() in (
-            "xindu.xyz",
-            "xindu.xyz:443",
+# SDK defaults aren't necessarily written on the command line. Keep the
+# stored identity of an omitted base unchanged, but compare actual destinations.
+_VENDOR_BASES = {
+    **FORMAT_DEFAULT_BASES,
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com",
+    "gemini": "https://generativelanguage.googleapis.com",
+    "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+}
+
+
+_SDK_PAIRS = {
+    "openai": ("OPENAI_BASE_URL", "OPENAI_API_KEY"),
+    "anthropic": ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"),
+    "gemini": ("GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY"),
+}
+
+
+def _sdk_address(api_format, *, announce=False):
+    if api_format not in _SDK_PAIRS:
+        return ""
+    name = _SDK_PAIRS[api_format][0]
+    raw = env.get(name)
+    if not raw:
+        return ""
+    base = raw.strip().rstrip("/")
+    # The Anthropic SDK adds /v1 itself. Do not let the translator print
+    # an unmasked URL while trimming the redundant suffix.
+    if api_format == "anthropic":
+        base = normalize_api_base(base, api_format).removesuffix("/v1")
+    try:
+        parsed = urlparse(base)
+        if not parsed.hostname or parsed.scheme not in ("http", "https"):
+            raise ValueError
+        parsed.port
+    except ValueError:
+        if announce:
+            raise SystemExit(f"{name} must name an HTTP(S) endpoint.") from None
+        return ""
+    if announce:
+        endpoint_notice(f"Using {escape(public_address(base))} from {name}.")
+    return base
+
+
+# These translators send to fixed recipients, even if a base URL was supplied.
+_FIXED_KEY_ENDPOINTS = {
+    "caiyun": "https://api.interpreter.caiyunai.com/v1/translator",
+    "deepl": "https://dpl-translator.p.rapidapi.com/translate",
+}
+
+
+def _exclusive_keys(api_format, api_base, paired_keys, env_key_only):
+    """Return the permitted variables, or None for the legacy key order."""
+    if api_format in _FIXED_KEY_ENDPOINTS:
+        return _format_env_keys(api_format)
+    # A pasted gateway URL, like a named entry, must not consume the global key.
+    if api_base and api_format in LLM_FORMATS and api_format != "codex":
+        address = urlparse(api_base)
+        if (address.hostname or "").rstrip(".") == "xindu.xyz":
+            if address.scheme == "https" and address.netloc.lower() in (
+                "xindu.xyz",
+                "xindu.xyz:443",
+            ):
+                return ("XINDU_API_KEY",)
+            return ()
+    if env_key_only:
+        return tuple(paired_keys)
+    return None
+
+
+def _sdk_key_allowed(name, api_format, api_base):
+    # A vendor fallback (including a shipped provider's env_key) must not
+    # repurpose the credential of a gateway selected in the environment.
+    if name == "XINDU_API_KEY":
+        return _exclusive_keys(api_format, api_base, (), False) == (name,)
+    for vendor, (variable, key) in _SDK_PAIRS.items():
+        if name == key and env.get(variable):
+            paired = _sdk_address(vendor)
+            return bool(paired) and _same_address(api_base, api_format, paired, vendor)
+    return True
+
+
+def _vendor_keys(api_format, api_base):
+    # A local address is matched like any other: a LiteLLM proxy at its
+    # default port and a gateway named by the SDK's base variable each have
+    # a key of their own. A local server that is neither gets none.
+    names = []
+    # A sidecar speaking the OpenAI wire may be at another vendor's
+    # official base. The wire alone is never a credential binding.
+    if not api_base:
+        vendors = [api_format]
+    else:
+        vendors = [
+            vendor
+            for vendor, base in _VENDOR_BASES.items()
+            if _same_address(api_base, api_format, base, vendor)
+        ]
+        if _same_address(api_base, api_format, ORCAROUTER_API_BASE, "openai"):
+            names.append("BBM_ORCAROUTER_API_KEY")
+        paired = _sdk_address(api_format)
+        if (
+            api_format not in vendors
+            and paired
+            and _same_address(api_base, api_format, paired, api_format)
         ):
-            return ("XINDU_API_KEY",)
-        return ()
-    names = tuple(extra_env_keys)
-    if not env_key_only:
-        names += _format_env_keys(api_format)
-    return tuple(name for name in names if name != "XINDU_API_KEY")
+            names.append(_SDK_PAIRS[api_format][1])
+    for vendor in vendors:
+        names.extend(name for name in _format_env_keys(vendor) if name != "BBM_API_KEY")
+    return tuple(dict.fromkeys(names))
 
 
 def resolve_api_key(
-    api_format, explicit_key, api_base, extra_env_keys=(), *, env_key_only=False
+    api_format,
+    explicit_key,
+    api_base,
+    extra_env_keys=(),
+    *,
+    flag="--key",
+    env_key_only=False,
 ):
-    """The key to use, or a loud failure naming where one was looked for.
-
-    `extra_env_keys` carries the variables an old command line implies — a
-    translated `--model groq` still authenticates from BBM_GROQ_API_KEY.
-    They come first: they name the endpoint being called, so with both
-    OPENAI_API_KEY and BBM_GROQ_API_KEY exported, a groq command must not
-    hand the OpenAI key to Groq.
-    """
-    env_names = _key_variables(api_format, api_base, extra_env_keys, env_key_only)
-    key = (explicit_key or "").strip() or next(
-        (env[n].strip() for n in env_names if env.get(n, "").strip()), ""
+    """Only entry variables already paired with this address may be supplied as extras."""
+    if explicit_key:
+        return explicit_key
+    if api_format not in FORMAT_ENV_KEYS:
+        return ""
+    names = _exclusive_keys(api_format, api_base, extra_env_keys, env_key_only)
+    if names is None:
+        names = tuple(extra_env_keys)
+        if flag == "--key":
+            names += ("BBM_API_KEY",)
+        names += _vendor_keys(api_format, api_base)
+    names = tuple(
+        name
+        for name in dict.fromkeys(names)
+        if _sdk_key_allowed(name, api_format, api_base)
     )
-    if key:
-        return key
-
-    # A server on this machine is not authenticating anyone, but the OpenAI
-    # SDK refuses to construct without some string.
-    if is_local_endpoint(api_base):
+    for name in names:
+        if env.get(name, "").strip():
+            return env[name]
+    recipient = _FIXED_KEY_ENDPOINTS.get(api_format, api_base)
+    if is_local_endpoint(recipient):
         return "local"
-
     if api_format in FORMATS_REQUIRING_KEY:
-        if not env_names:
-            raise SystemExit(f"No API key for the {api_format} endpoint. Pass --key.")
+        address = public_address(
+            _entry_address(recipient or _VENDOR_BASES.get(api_format), api_format)
+        )
+        hint = f" or set {', '.join(names)}" if names else ""
         raise SystemExit(
-            f"No API key for the {api_format} endpoint. Pass --key, or set "
-            f"one of: {', '.join(env_names)}."
+            f"No API key for the {api_format} endpoint. At {address}, pass {flag}{hint}."
         )
     return ""
 
 
 def _entry_address(api_base, api_format):
-    """The host a (base, format) pair actually calls, for comparing two of them.
-
-    An empty base means the format's own address — which for the vendor
-    formats is a real URL. `openai` and `anthropic` have none written down
-    here (their SDK holds the vendor host), so the format itself stands in:
-    two formats with no address are two different hosts, not one empty one,
-    and an openai entry asked for the anthropic format is calling Anthropic.
-    Trailing slashes are noise here: `.../v1` and `.../v1/` are one host.
-    """
-    base = normalize_api_base(
-        api_base or FORMAT_DEFAULT_BASES.get(api_format, ""), api_format
-    ).rstrip("/")
+    """The 1.3.4 address token, retained for saved provider identities."""
+    base = (api_base or FORMAT_DEFAULT_BASES.get(api_format, "")).rstrip("/")
     return base or f"the {api_format} endpoint's own host"
 
 
@@ -510,19 +606,6 @@ def apply_provider(options):
     )
     entry_endpoint_kept = run_address == entry_address
     options.api_format = options.api_format or route.api_format
-    if not entry_endpoint_kept:
-        if route.env_key in _format_env_keys(options.api_format):
-            warning = (
-                f"its entry-specific key selection does not apply. {route.env_key} "
-                f"is still read as a fallback for the {options.api_format} format."
-            )
-        else:
-            warning = "its key variable is not read for another endpoint."
-        endpoint_notice(
-            f"[bold yellow]Warning:[/bold yellow] provider "
-            f"{options.provider} names {public_address(entry_address)}, but this run calls "
-            f"{public_address(run_address)}; {warning}"
-        )
     options.api_base = options.api_base or route.api_base
     # Prices are the entry's to know and the meter's to apply; they ride
     # on the options until the translator exists.
@@ -586,7 +669,10 @@ def resolve_run_endpoint(options):
     # smart-routing model, and the key comes from BBM_ORCAROUTER_API_KEY.
     if _named_base(model_names):
         return _run_endpoint(
-            options, [model_names[0].lower()], "openai", ("BBM_ORCAROUTER_API_KEY",)
+            options,
+            [model_names[0].lower()],
+            "openai",
+            ("BBM_ORCAROUTER_API_KEY",),
         )
     # `--model codex` is rewritten to `--api_format codex` by the legacy shim;
     # `--model_list` is not, so a bare `codex` here came from --model_list and
@@ -622,29 +708,47 @@ def resolve_run_endpoint(options):
 
 def _run_endpoint(options, models, api_format, provider_keys):
     gateway = _named_base(models)
-    entry = getattr(options, "provider_route", None)
     implicit = bool(gateway and not options.api_base)
-    options.api_base = normalize_api_base(
-        options.api_base or gateway or FORMAT_DEFAULT_BASES.get(api_format, ""),
-        api_format,
-    )
+    configured = options.api_base or gateway or FORMAT_DEFAULT_BASES.get(api_format, "")
+    sdk_base = "" if configured else _sdk_address(api_format, announce=True)
+    options.api_base = sdk_base or normalize_api_base(configured, api_format)
+    if configured and not options.api_base:
+        raise SystemExit("--api_base must name an endpoint.")
+    paired_keys = ()
+    provider = getattr(options, "provider_route", None)
+    if provider:
+        base = provider.api_base or _named_base(provider.models)
+        if _same_address(options.api_base, api_format, base, provider.api_format):
+            paired_keys = (provider.env_key,) if provider.env_key else ()
+        else:
+            entry_address = _entry_address(base, provider.api_format)
+            run_address = _entry_address(options.api_base, api_format)
+            endpoint_notice(
+                f"[bold yellow]Warning:[/bold yellow] provider "
+                f"{options.provider} names {public_address(entry_address)}, but this run calls "
+                f"{public_address(run_address)}; its key variable is not read for another endpoint."
+            )
+    elif gateway and _same_address(options.api_base, api_format, gateway, "openai"):
+        paired_keys = provider_keys
     return EndpointChoice(
         model=next(iter(models), ""),
         api_base=options.api_base or "",
         implicit_gateway=implicit,
+        environment_base=bool(sdk_base),
         key=None,
         api_format=api_format,
         source=SOURCE_RUN,
         models=tuple(models),
         provider_keys=provider_keys,
-        env_key_only=bool(provider_keys and entry and entry.env_key_only),
+        paired_keys=paired_keys,
+        env_key_only=bool(paired_keys and provider and provider.env_key_only),
     )
 
 
 def resolve_endpoint(options):
     """The legacy CLI tuple; resolution still fills in the options."""
     choice = resolve_run_endpoint(options)
-    return list(choice.models), choice.api_format, choice.provider_keys
+    return list(choice.models), choice.api_format, choice.paired_keys
 
 
 def _same_address(base_a, format_a, base_b, format_b):
@@ -655,9 +759,10 @@ def _same_address(base_a, format_a, base_b, format_b):
     format's own host."""
 
     def where(base, api_format):
-        return _entry_address(
-            normalize_api_base(base, "openai") if base else "", api_format
-        )
+        base = normalize_api_base(base or _VENDOR_BASES.get(api_format, ""), "openai")
+        if format_a == format_b == "anthropic":
+            base = base.removesuffix("/v1").rstrip("/")
+        return _entry_address(base, api_format)
 
     return where(base_a, format_a) == where(base_b, format_b)
 
@@ -707,7 +812,12 @@ def _key(explicit, bound, choice, run, with_key, flag):
         choice.api_base, choice.api_format, bound[1], bound[2]
     )
     if choice.api_format == JEV_FORMAT:
-        names = ((bound[0],) if bound_here else ()) + jev_env_keys(choice.api_base)
+        names = (
+            (bound[0],)
+            if bound_here
+            and _sdk_key_allowed(bound[0], choice.api_format, choice.api_base)
+            else ()
+        ) + jev_env_keys(choice.api_base)
         found = next((env[n] for n in names if env.get(n)), "")
         if found:
             return found
@@ -732,17 +842,13 @@ def _key(explicit, bound, choice, run, with_key, flag):
         choice.api_base, choice.api_format, run.api_base, run.api_format
     ):
         return run.key
-    try:
-        return resolve_api_key(
-            choice.api_format,
-            None,
-            choice.api_base,
-            (bound[0],) if bound_here else (),
-        )
-    except SystemExit as err:
-        raise SystemExit(
-            f"{err} For {choice.model} at {choice.where()}, pass {flag}."
-        ) from None
+    return resolve_api_key(
+        choice.api_format,
+        None,
+        choice.api_base,
+        (bound[0],) if bound_here else (),
+        flag=flag,
+    )
 
 
 def _choose(model, base, run, source, *, image):
@@ -756,6 +862,9 @@ def _choose(model, base, run, source, *, image):
         raise SystemExit(
             unsupported.format(base=public_address(base), api_format=api_format)
         )
+    if base and not normalize_api_base(base, api_format):
+        flag = "--img-base-url" if image else "--classify-base-url"
+        raise SystemExit(f"{flag} must name an endpoint.")
     if is_jev_wire(model, base):
         if image:
             raise SystemExit(
@@ -769,7 +878,8 @@ def _choose(model, base, run, source, *, image):
             model = JEV_DEFAULT_MODEL
         base, api_format, own = base.rstrip("/"), JEV_FORMAT, True
     elif base:
-        base, own = normalize_api_base(base, api_format), True
+        base = normalize_api_base(base, api_format)
+        own = not _same_address(base, api_format, run.api_base, run.api_format)
     elif not image and run.api_format not in LLM_FORMATS:
         # A run on a fixed engine (google, deepl ...) has no model to ask, so
         # a classify model named without an address speaks the format its id
@@ -778,7 +888,7 @@ def _choose(model, base, run, source, *, image):
         # classifies on OpenAI). Only the OpenAI shape carries the schema
         # channel.
         api_format = infer_api_format("", model)
-        base = FORMAT_DEFAULT_BASES.get(api_format, "")
+        base = _sdk_address(api_format, announce=True) if api_format == "openai" else ""
         if api_format != "openai":
             raise SystemExit(
                 unsupported.format(
@@ -846,13 +956,16 @@ def _resolve(kind, options, run, provider, with_key):
             IMG_BASE_WITHOUT_MODEL if image else CLASSIFY_BASE_WITHOUT_MODEL
         )
     bound = None
+    entry_model = getattr(provider, f"{kind}_model", "")
+    if entry_model:
+        entry_base = getattr(provider, f"{kind}_base_url")
+        bound = _bound_env_key(
+            provider, entry_model, entry_base, getattr(provider, f"{kind}_env_key")
+        )
     if model:
         source = SOURCE_CLI
-    elif provider is not None and getattr(provider, f"{kind}_model"):
-        model = getattr(provider, f"{kind}_model")
-        base = getattr(provider, f"{kind}_base_url")
-        env_key = getattr(provider, f"{kind}_env_key")
-        bound = _bound_env_key(provider, model, base, env_key)
+    elif entry_model:
+        model, base = entry_model, entry_base
         source = SOURCE_PROVIDER
     else:
         return None if image else run

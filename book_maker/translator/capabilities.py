@@ -22,7 +22,9 @@ from openai import (
     UnprocessableEntityError,
 )
 from rich import print
+from rich.markup import escape
 from ..request_retry import (
+    RequestRefused,
     TRANSIENT_CLIENT_STATUSES,
     refused_by_provider,
     request_attempts,
@@ -49,17 +51,17 @@ class StructuredOutputUnsupported(Exception):
     """
 
 
-class StructuredRefusal(Exception):
+class StructuredRefusal(RequestRefused):
     """The model declined to answer this particular text.
 
     Deliberately not a `StructuredOutputUnsupported`: a refusal says nothing
     about whether the endpoint honors the schema, and counting it as a
     capability failure would demote structured outputs for the whole run after
-    two paragraphs. Callers retranslate the one paragraph without a schema.
+    two paragraphs. It ends the run without another paid attempt.
     """
 
     def __init__(self, refusal):
-        super().__init__(f"Model refused to translate: {refusal}")
+        super().__init__(f"Model refused to translate: {redact(refusal)}")
         self.refusal = refusal
 
 
@@ -277,12 +279,14 @@ def probe_structured_output(client, model, extra_body=None):
     except PROBE_FATAL_ERRORS:
         raise
     except PROBE_TRANSIENT_ERRORS as e:
-        raise ProbeDeferred(str(e)) from e
+        if refused_by_provider(e):
+            raise
+        raise ProbeDeferred(redact(e)) from e
     except Exception as e:
         if refused_by_provider(e) and getattr(e, "status_code", None) not in (400, 422):
             raise
         if getattr(e, "status_code", None) in DEFERRED_PROBE_STATUSES:
-            raise ProbeDeferred(str(e)) from e
+            raise ProbeDeferred(redact(e)) from e
         # Ambiguous (400 for an unknown param, 500 from a local server, ...):
         # not a usable endpoint for schemas either way, so degrade loudly.
         # redact: this request carries the client's --extra_headers, and a
@@ -369,12 +373,12 @@ def probe_model_route(client, model, extra_body=None):
     return None
 
 
-def verify_model_routes(client, model_list, extra_body=None, probe=None):
+def verify_model_routes(client, model_list, extra_body=None, probe=None, deadline=None):
     """Wait for each requested route in order, stopping at its first refusal."""
     probe = probe or probe_model_route
     models = list(model_list)
     for model in models:
-        request_attempts()(probe, client, model, extra_body=extra_body)
+        request_attempts(deadline=deadline)(probe, client, model, extra_body=extra_body)
     return {
         "success": True,
         "available_models": models,
@@ -462,7 +466,7 @@ class CapabilityLedger:
                     except ProbeDeferred as e:
                         print(
                             f"[yellow]ℹ could not ask '{model}' about images "
-                            f"right now ({e}); asking again next time[/yellow]"
+                            f"right now ({escape(redact(e))}); asking again next time[/yellow]"
                         )
                         return "deferred"
                     self.vision[model] = (
@@ -479,7 +483,7 @@ class CapabilityLedger:
             print(PROBE_METHOD_MESSAGES[stored].format(model=model))
         elif not stored:
             print(
-                f"[yellow]ℹ '{model}' doesn't apply JSON schema ({verdict}), "
+                f"[yellow]ℹ '{model}' doesn't apply JSON schema ({escape(redact(verdict))}), "
                 f"using delimiter method[/yellow]"
             )
 
@@ -490,7 +494,7 @@ class CapabilityLedger:
             self.deferred.add(model)
         if first_time:
             print(
-                f"[yellow]ℹ could not probe '{model}' right now ({error}); "
+                f"[yellow]ℹ could not probe '{model}' right now ({escape(redact(error))}); "
                 f"using the delimiter method until the endpoint answers[/yellow]"
             )
 
@@ -522,12 +526,12 @@ class CapabilityLedger:
             if not already_demoted:
                 print(
                     f"[yellow]ℹ '{model}' did not honor the JSON schema "
-                    f"({reason}); switching to the delimiter method[/yellow]"
+                    f"({escape(redact(reason))}); switching to the delimiter method[/yellow]"
                 )
         else:
             print(
                 f"[yellow]ℹ '{model}' did not honor the JSON schema "
-                f"({reason}); falling back for this one and trying structured "
+                f"({escape(redact(reason))}); falling back for this one and trying structured "
                 f"outputs once more[/yellow]"
             )
 

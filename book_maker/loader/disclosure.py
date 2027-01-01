@@ -438,10 +438,12 @@ def is_prior_disclosure(name, value, others, owned_ids):
 # it, so a book run through the tool ten times does not accumulate blank
 # lines at the end of its title page.
 _CREDIT_RE = re.compile(
-    rb"[ \t]*<p\b[^>]*\bclass\s*=\s*([\"'])[^\"']*\b"
-    + re.escape(CREDIT_CLASS.encode("utf-8"))
-    + rb"\b[^\"']*\1[^>]*>.*?</p\s*>[ \t]*\r?\n?",
-    re.IGNORECASE | re.DOTALL,
+    rb"""[ \t]*<p\b[^>]*\sclass\s*=\s*(["'])"""
+    + re.escape(CREDIT_CLASS.encode())
+    + rb"""\1[^>]*>\s*"""
+    + re.escape(CREDIT_PREFIX.encode())
+    + rb"[^<]*, [0-9]{4}\.</p\s*>[ \t]*\r?\n?",
+    re.DOTALL,
 )
 _CREDIT_MARKER = CREDIT_CLASS.encode("utf-8")
 
@@ -462,7 +464,11 @@ def strip_prior_credit(book):
     changed = 0
     for item in book.get_items():
         content = _item_bytes(item)
-        if content is None or _CREDIT_MARKER not in content:
+        if (
+            not isinstance(item, epub.EpubHtml)
+            or content is None
+            or _CREDIT_MARKER not in content
+        ):
             continue
         stripped = _CREDIT_RE.sub(b"", content)
         if stripped != content:
@@ -478,7 +484,8 @@ def has_credit(book):
     twice; this is what makes the second call a no-op.
     """
     return any(
-        _CREDIT_MARKER in (_item_bytes(item) or b"") for item in book.get_items()
+        isinstance(item, epub.EpubHtml) and _CREDIT_RE.search(_item_bytes(item) or b"")
+        for item in book.get_items()
     )
 
 
@@ -647,7 +654,7 @@ def taken_ids(book):
     ids = {
         (others or {}).get("id")
         for _, _, _, others in _iter_metadata(book)
-        if (others or {}).get("id")
+        if isinstance(others, dict) and others.get("id")
     }
     for item in book.get_items():
         item_id = item.get_id()

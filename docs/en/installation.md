@@ -32,7 +32,7 @@ pip install -r requirements.txt
 
 ## The PDF extra
 
-If you want to turn PDFs into bilingual EPUBs (`--to-epub`), add the PDF extra from the same checkout, or from PyPI. It brings docling and PyTorch; the models (about 500 MB) download on the first run, and you also need Pandoc 3.1.12 or newer.
+If you want to turn PDFs into bilingual EPUBs (`--to-epub`), add the PDF extra from the same checkout, or from PyPI. It brings docling and PyTorch; the models (about 500 MB) download on the first run, and you also need Pandoc 3.11 or newer.
 
 ```bash
 pip install ".[pdf]"

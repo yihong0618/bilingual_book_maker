@@ -555,11 +555,13 @@ class TestGeminiWiring:
     def test_a_rejected_schema_descends_but_a_dead_key_does_not(self):
         class _Err(genai_errors.ClientError):
             def __init__(self, code):
-                Exception.__init__(self, f"{code}")
+                Exception.__init__(self, f"{code}: unsupported response_schema")
                 self.code = code
 
         gemini = self._gemini(Mock(side_effect=_Err(400)))
         with pytest.raises(RungRejected):
+            gemini._response_schema_rung("q", {"schema": {}}, "model")
+        with pytest.raises(genai_errors.ClientError):
             gemini._chat_completion("q")
 
         gemini = self._gemini(Mock(side_effect=_Err(403)))

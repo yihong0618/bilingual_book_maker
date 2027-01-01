@@ -1,9 +1,6 @@
-import hashlib
 import json
-import os
 import re
 import sys
-import tempfile
 import threading
 from copy import copy
 from dataclasses import dataclass
@@ -14,6 +11,8 @@ from rich import print
 from rich.markup import escape
 from tqdm import tqdm
 
+from book_maker.files import replacement_for, sha256_file, sha256_text
+from book_maker.loader.plain_progress import progress_path
 from book_maker.session_context import after_checkpoint, handoff_due
 from book_maker.request_retry import (
     check_running,
@@ -23,7 +22,11 @@ from book_maker.request_retry import (
 )
 from book_maker.redaction import redact
 from book_maker.session_context import handoff_path
-from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
+from book_maker.translator.claude_batch import (
+    PARALLEL_SET_ASIDE,
+    guard_live_requests as check_batch_receipt,
+    state_path_beside,
+)
 from book_maker.translator.contributions import capture_models
 from book_maker.utils import prompt_config_to_kwargs
 
@@ -47,10 +50,17 @@ class MarkdownBatch:
     block_lines: tuple = ()
 
 
+# The same inline picture must survive model protection and be removed
+# exactly once from the translated copy of a reading edition.
+INLINE_IMAGE = (
+    r"!\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))*)\)"
+)
+
+
 MARKDOWN_CHECKPOINT_REFUSED = (
-    "Cannot resume from {path}: invalid checkpoint or different source or batching. "
+    "Cannot resume from {path}: invalid checkpoint or different source, settings or batching. "
     "Restore the matching source, settings and checkpoint, or move the checkpoint "
-    "aside and start a new translation."
+    "aside and start a new translation without --resume."
 )
 
 
@@ -58,7 +68,13 @@ class MarkdownCheckpointRefused(SystemExit):
     """Stop before requesting a translation or replacing the checkpoint."""
 
 
+def guard_live_requests(path):
+    check_batch_receipt(path, MarkdownCheckpointRefused)
+
+
 class MarkdownBookLoader(BaseBookLoader):
+    SAVE_FILE_SEPARATOR = "\n\n"
+
     # Set by the CLI from --quiet: no echo of each translated block.
     quiet = False
     _track_models = False
@@ -90,6 +106,13 @@ class MarkdownBookLoader(BaseBookLoader):
         parallel_workers=1,
     ) -> None:
         self.md_name = md_name
+        # Bundle reports already live in an isolated directory. On plain
+        # Markdown keep the suffix, just as for the paid checkpoint.
+        self._handoff = (
+            handoff_path(md_name)
+            if self._track_models
+            else Path(md_name).with_name(f"{Path(md_name).name}_handoff.md")
+        )
         # What --language asked for, as the translator is given it.
         self.target_language = language
         self.translate_model = model(
@@ -105,9 +128,18 @@ class MarkdownBookLoader(BaseBookLoader):
             no_context_compact=no_context_compact,
             glossary=glossary,
             glossary_auto=glossary_auto,
-            handoff_path=handoff_path(md_name),
+            handoff_path=self._handoff,
             **prompt_config_to_kwargs(prompt_config),
         )
+        self._prompt_config = prompt_config
+        self._settings = [
+            language,
+            source_lang,
+            [vars(e) for e in glossary.entries] if glossary else [],
+            glossary_auto,
+        ]
+        self._session_requested = context_flag and context_mode == "session"
+        self._handoff_digest = None
         self.is_test = is_test
         self.p_to_save = []
         self.bilingual_result = []
@@ -131,8 +163,22 @@ class MarkdownBookLoader(BaseBookLoader):
         self.resume = resume
         self.bin_path = self._state_path(md_name)
         self._checkpoint_source = None
+        self._settings_digest = None
         if self.resume:
             self.load_state()
+        elif hasattr(self, "_old_path") and Path(self.bin_path).exists():
+            # A double-suffix EPUB may still use this name.
+            try:
+                prior = json.loads(Path(self.bin_path).read_bytes())
+                if (
+                    not isinstance(prior, dict)
+                    or prior.get("format") != self.CHECKPOINT_FORMAT
+                ):
+                    raise ValueError
+            except (OSError, ValueError):
+                raise MarkdownCheckpointRefused(
+                    MARKDOWN_CHECKPOINT_REFUSED.format(path=self.bin_path)
+                ) from None
 
         self.process_markdown_content()
 
@@ -143,7 +189,8 @@ class MarkdownBookLoader(BaseBookLoader):
         PDF/Markdown bundle harness) can put the resume file where the rest
         of its working state is, without this loader knowing about bundles.
         """
-        return f"{Path(md_name).parent}/.{Path(md_name).stem}.temp.bin"
+        self._old_path = Path(md_name).with_name(f".{Path(md_name).stem}.temp.bin")
+        return str(progress_path(md_name))
 
     def _output_path(self):
         """The bilingual Markdown this run writes, named after the source."""
@@ -157,17 +204,18 @@ class MarkdownBookLoader(BaseBookLoader):
         )
 
     def load_state(self):
-        refusal = MARKDOWN_CHECKPOINT_REFUSED.format(path=self.bin_path)
+        path = Path(self.bin_path)
+        if not path.exists() and hasattr(self, "_old_path") and self._old_path.exists():
+            raise MarkdownCheckpointRefused(
+                f"{self._old_path} is shared with other formats and cannot verify the language or prompt. "
+                "It was kept. Run without --resume to start over."
+            )
+        refusal = MARKDOWN_CHECKPOINT_REFUSED.format(path=path)
         try:
-            content = Path(self.bin_path).read_text(encoding="utf-8")
-            # A new checkpoint is a JSON object, even if only its opening
-            # brace survived. Never interpret its fragments as translations.
-            if content.strip() and not content.lstrip().startswith("{"):
-                self.p_to_save = self._legacy_state(content)
-                return
-            state = json.loads(content)
+            state = json.loads(path.read_bytes())
             if (
                 state["format"] != self.CHECKPOINT_FORMAT
+                or (not self._track_models and "settings" not in state)
                 or not isinstance(state["source"], str)
                 or not isinstance(state["results"], list)
             ):
@@ -179,36 +227,74 @@ class MarkdownBookLoader(BaseBookLoader):
     def _restore_checkpoint(self, state):
         self._checkpoint_source = state["source"]
         self.p_to_save = state["results"]
+        self._saved_settings = state.get("settings")
+        self._saved_report = state.get("handoff")
+
+    def _settings_hash(self):
+        return sha256_text(
+            json.dumps(
+                [self._settings, self._resolved_prompt()],
+                sort_keys=True,
+                ensure_ascii=False,
+            )
+        )
+
+    def _restore_report(self):
+        restore = getattr(self.translate_model, "restore_session_handoff", None)
+        if self._saved_report and restore:
+            try:
+                digest = sha256_file(self._handoff)
+            except OSError:
+                digest = None
+            if digest and self._saved_report == self._report_digest(digest):
+                # Keep the existing bundle/settings binding. Check those
+                # same bytes again when parsing the seed.
+                if restore(expected_sha256=digest):
+                    self._handoff_digest = self._saved_report
+                return
+        print("No matching handoff; the resumed session starts fresh.")
+
+    def _report_digest(self, digest):
+        return sha256_text(
+            json.dumps(
+                [
+                    self._checkpoint_source,
+                    self._settings_digest,
+                    getattr(self, "_endpoint", ()),
+                    digest,
+                ]
+            )
+        )
 
     def _bind_checkpoint(self, batches):
         # The CLI sets the chunk budget and batch size *after* construction.
         # Bind the actual partition, not the loader's constructor defaults.
         partition = [(b.block_lines, b.block_texts, b.breadcrumb) for b in batches]
-        source = hashlib.sha256(
-            json.dumps([self.origin_book, partition], ensure_ascii=False).encode(
-                "utf-8"
-            )
-        ).hexdigest()
+        source = sha256_text(
+            json.dumps([self.origin_book, partition], ensure_ascii=False)
+        )
+        if self._settings_digest is None:
+            self._settings_digest = self._settings_hash()
         if self._checkpoint_source is None:
-            results = [
-                self._coerce_saved_batch(saved, batch.block_texts)
-                for saved, batch in zip(self.p_to_save, batches)
-            ]
-            results.extend([None] * (len(batches) - len(results)))
-            self.p_to_save = results
+            self._saved_settings = self._settings_digest
+            self.p_to_save = [None] * len(batches)
         else:
             refusal = MARKDOWN_CHECKPOINT_REFUSED.format(path=self.bin_path)
-            if source != self._checkpoint_source or len(self.p_to_save) != len(batches):
+            # The bundle already binds effective settings, including for v1.3.4.
+            if (
+                source != self._checkpoint_source
+                or len(self.p_to_save) != len(batches)
+                or (
+                    not self._track_models
+                    and self._saved_settings != self._settings_digest
+                )
+            ):
                 raise MarkdownCheckpointRefused(refusal)
-            # A saved batch after an unsaved one is what a parallel run leaves.
-            # A session resume takes it too: the session starts afresh on
-            # every resume, and a session run, never parallel, sends the
-            # missing batches in source order.
             for saved, batch in zip(self.p_to_save, batches):
                 if saved is not None and (
                     not isinstance(saved, list)
-                    or len(saved) not in (1, len(batch.block_texts))
-                    or not all(isinstance(item, str) for item in saved)
+                    or len(saved) != len(batch.block_texts)
+                    or not all(isinstance(item, str) and item.strip() for item in saved)
                 ):
                     raise MarkdownCheckpointRefused(refusal)
         self._checkpoint_source = source
@@ -218,25 +304,16 @@ class MarkdownBookLoader(BaseBookLoader):
             "format": self.CHECKPOINT_FORMAT,
             "source": self._checkpoint_source,
             "results": self.p_to_save,
+            "settings": self._settings_digest,
+            "handoff": self._handoff_digest,
         }
 
     def _save_progress(self):
         path = Path(self.bin_path)
         state = self._checkpoint_data()
-        candidate = tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=path.name + ".",
-            suffix=".tmp",
-            delete=False,
-        )
-        try:
-            with candidate:
-                json.dump(state, candidate, ensure_ascii=False)
-            os.replace(candidate.name, path)
-        finally:
-            Path(candidate.name).unlink(missing_ok=True)
+        with replacement_for(path) as candidate:
+            with candidate.open("w", encoding="utf-8") as stream:
+                json.dump(state, stream, ensure_ascii=False)
         return state
 
     def process_markdown_content(self):
@@ -362,7 +439,12 @@ class MarkdownBookLoader(BaseBookLoader):
     def _is_pass_through_line(stripped_line):
         return (
             bool(re.match(r"^\{\d+\}-+$", stripped_line))
-            or stripped_line.startswith("![")
+            or bool(
+                re.fullmatch(
+                    INLINE_IMAGE + r"(?:\s*\{[^}]*\})?",
+                    stripped_line,
+                )
+            )
             or bool(re.match(r"^<!--.*-->$", stripped_line))
         )
 
@@ -388,7 +470,7 @@ class MarkdownBookLoader(BaseBookLoader):
             )
 
             out_path = self._output_path()
-            self.save_file(out_path, self.bilingual_result)
+            self._publish_text(out_path)
             self.announce_saved_book(out_path)
 
         except KeyboardInterrupt:
@@ -493,6 +575,22 @@ class MarkdownBookLoader(BaseBookLoader):
             for index, batch in enumerate(batches)
             if self.p_to_save[index] is None
         ]
+        if pending:
+            if getattr(self.translate_model, "batch_queue", None) is None:
+                guard_live_requests(state_path_beside(self.bin_path))
+            if (
+                hasattr(self, "_old_path")
+                and not state_path_beside(self.bin_path).exists()
+            ):
+                old = state_path_beside(self._old_path)
+                if old.exists():
+                    raise MarkdownCheckpointRefused(
+                        f"{old} may hold paid batches. If it belongs to this Markdown book, "
+                        f"copy it to {state_path_beside(self.bin_path)} and rerun with --batch-api "
+                        "to collect them. Otherwise use a separate directory."
+                    )
+            if self.resume and self._session_requested:
+                self._restore_report()
         try:
             if pending:
                 self._translate_pending(batches, pending)
@@ -555,6 +653,12 @@ class MarkdownBookLoader(BaseBookLoader):
                     print()
                 pbar.update(1)
             after_checkpoint()
+            if self._session_requested:
+                digest = getattr(model, "handoff_sha256", None)
+                report = self._report_digest(digest) if digest else None
+                if report and report != self._handoff_digest:
+                    self._handoff_digest = report
+                    self._save_progress()
 
         try:
             if self.context_flag and workers > 1:
@@ -802,6 +906,12 @@ class MarkdownBookLoader(BaseBookLoader):
             raise ValueError(
                 f"Expected {len(batch_texts)} translations, got {len(translated_items)}"
             )
+        if any(
+            not isinstance(item, str) or not item.strip() for item in translated_items
+        ):
+            raise ValueError(
+                "A nonempty Markdown block received a blank translation; rerun to resume."
+            )
         return [
             self._restore_inline_markdown(translated_text, replacements)
             for translated_text, replacements in zip(
@@ -813,17 +923,6 @@ class MarkdownBookLoader(BaseBookLoader):
     def _translate_list(self, texts, translator=None):
         translator = translator if translator is not None else self.translate_model
         return translate_list_or_singles(translator, texts)
-
-    def _coerce_saved_batch(self, saved_batch, batch_texts):
-        if isinstance(saved_batch, list):
-            return [str(item) for item in saved_batch]
-        if len(batch_texts) == 1:
-            return [str(saved_batch)]
-
-        parts = str(saved_batch).split("\n\n")
-        if len(parts) == len(batch_texts):
-            return parts
-        return [str(saved_batch)]
 
     @staticmethod
     def _is_heading(text):
@@ -899,7 +998,7 @@ class MarkdownBookLoader(BaseBookLoader):
             return token
 
         patterns = [
-            (r"!\[[^\]\n]*\]\([^)]+\)", 0),
+            (INLINE_IMAGE, 0),
             (r"\[[^\]\n]+\]\([^)]+\)", 0),
             (r"(?<!`)`[^`\n]+`(?!`)", 0),
             (r"<https?://[^>\s]+>", 0),

@@ -57,6 +57,7 @@ from ebooklib import ITEM_DOCUMENT
 
 from ..files import sha256_file
 from ..utils import num_tokens_from_text
+from .epub_content import parse_chapter
 from .helper import is_pure_url
 from .markers import (
     INLINE_MARKER_MAX_CHARS,
@@ -1101,6 +1102,7 @@ class Unit:
     # `text`. Empty for the ordinary unit; the write-back replaces each token
     # with a clone of its element.
     markers: dict = field(default_factory=dict)
+    shared_tail: bool = False
 
     @property
     def key(self):
@@ -1282,6 +1284,7 @@ def partition_soup(
             entry["parts"].append(str(node))
     position = {}
     owners, owner_order = {}, []
+    removed_ids = {}
     for index, (node, chars, reason, owner) in enumerate(records):
         position[id(node)] = index
         fp.total_chars += chars
@@ -1291,6 +1294,7 @@ def partition_soup(
             # runs around it, which is exactly what a barrier means.
             removed_by = _inline_override_for(node, owner, overrides, keep_classes)
             if removed_by is not None:
+                removed_ids.setdefault(id(owner), set()).add(id(node))
                 reason = removed_by
         if reason is not None:
             if chars:
@@ -1312,10 +1316,29 @@ def partition_soup(
     # any one request: a request never spans two documents, and grouping
     # (which decides what shares a request) happens after this.
     ordinals = Ordinals()
+    numeral_kinds = {}
+    shared_tails = set()
     for key in owner_order:
         owner, nodes = owners[key]
         owned_ids = {id(n) for n in nodes}
         segments = _owner_segments(owner, owned_ids, resolver, ordinals)
+        # A verdict belongs to the original block. Removing an inline
+        # label from "Page 42" must not turn it into a new #num question.
+        evidence = segments
+        if key in removed_ids:
+            evidence = _owner_segments(owner, owned_ids | removed_ids[key], resolver)
+        numeral_kinds.update(
+            _owner_numeral_kinds(
+                (owner, text) for _, text, _ in evidence if classify_skip(text) is None
+            )
+        )
+        # Adjacent runs can end inside the same wrapper (e.g. em
+        # containing a br). The first must not be inserted after both.
+        for left, right in zip(segments, segments[1:]):
+            if inline_subtree_root(left[0][-1], resolver) is inline_subtree_root(
+                right[0][-1], resolver
+            ):
+                shared_tails.add(id(left[0][-1]))
         for run_index, (seg_nodes, text, markers) in enumerate(segments):
             found.append(
                 (
@@ -1329,14 +1352,6 @@ def partition_soup(
                 )
             )
     found.sort(key=lambda s: s[0])
-
-    # What each owner's text is made of, over the runs that survive to become
-    # units — a dropped run is not text anybody will be asked about.
-    numeral_kinds = _owner_numeral_kinds(
-        (owner, text)
-        for _pos, owner, _ri, _or, _nodes, text, _m in found
-        if classify_skip(text) is None
-    )
 
     for _pos, owner, run_index, owner_runs, seg_nodes, text, markers in found:
         chars = sum(len(str(n).strip()) for n in seg_nodes)
@@ -1358,6 +1373,7 @@ def partition_soup(
                 owner_runs=owner_runs,
                 resolver=resolver,
                 markers=markers,
+                shared_tail=id(seg_nodes[-1]) in shared_tails,
             )
         )
 
@@ -2187,8 +2203,6 @@ def build_plan(
     File-filter semantics mirror the loader's process_item: an only-list
     wins outright; the exclude-list applies only when no only-list is given.
     """
-    from bs4 import BeautifulSoup
-
     css_index = BookCss(book)
     files = []
     next_group_id = 0
@@ -2198,7 +2212,7 @@ def build_plan(
                 continue
         elif exclude_files and item.file_name in exclude_files:
             continue
-        soup = BeautifulSoup(item.content, "html.parser")
+        soup = parse_chapter(item.content)
         fp, next_group_id = partition_file(
             soup,
             css_index.resolver_for(item.file_name, soup),

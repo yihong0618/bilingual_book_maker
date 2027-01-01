@@ -30,8 +30,8 @@ from book_maker.provider_loader import provider_notices
 from dataclasses import dataclass
 from pathlib import Path
 
-from book_maker.loader.md_loader import MarkdownCheckpointRefused
-from book_maker.redaction import redact
+from book_maker.loader.md_loader import MarkdownCheckpointRefused, guard_live_requests
+from book_maker.redaction import public_address, redact
 from book_maker.request_retry import refusal_message, refused_by_provider
 from book_maker.translator.claude_batch import state_path_beside
 
@@ -80,6 +80,7 @@ COMPATIBLE_PROMPT_VERSIONS = {2: frozenset({1})}
 # Owned by the harness: the book is the bundle's, the resume decision is
 # made from the bundle's state, and the deliverable is bilingual.
 FORBIDDEN_OPTIONS = {
+    "to_epub": ("--to-epub", "the bundle already owns the EPUB route"),
     "book_name": ("--book_name", "the bundle names its own source file"),
     "resume": ("--resume", "the bundle decides whether its saved state can be resumed"),
     "single_translate": (
@@ -134,7 +135,7 @@ ROUTE_FIELDS = ("figure_policy", "pdf_image_dpi")
 # bundle translated one way resumes the other (261026).
 EXECUTION_FIELDS = ("batch_api",)
 IGNORED_FIELDS = (
-    ("book_name", "resume", "glossary_flag", "quiet")
+    ("book_name", "resume", "glossary_flag", "quiet", "_legacy_env_keys")
     + SIDECAR_FIELDS
     + ROUTE_FIELDS
     + EXECUTION_FIELDS
@@ -180,7 +181,9 @@ def _parser_defaults():
     return _DEFAULTS
 
 
-def parse_bbm_options(bbm_options, *, require_key=False):
+def parse_bbm_options(
+    bbm_options, *, require_key=False, paid_extraction=False, require_language=False
+):
     """The trailing options as the real CLI parses them.
 
     Everything this module needs to know -- which language, which endpoint,
@@ -204,14 +207,48 @@ def parse_bbm_options(bbm_options, *, require_key=False):
             stage=STAGE,
         )
 
+    options._legacy_env_keys = legacy.env_keys
+    if require_language:
+        require_export_language(options)
     if require_key:
         from book_maker.endpoints import resolve_run_endpoint
 
         try:
-            resolve_run_endpoint(options).bind_run_key(options.key, legacy.env_keys)
+            run = resolve_run_endpoint(options).bind_run_key(
+                options.key, legacy.env_keys
+            )
         except SystemExit as err:
             raise PipelineError(str(err), stage=STAGE) from err
+        if paid_extraction and run.api_format == "codex":
+            from book_maker.translator import Codex
+
+            client = Codex("", options.language)
+            try:
+                client.preflight()
+            except Exception as err:
+                raise PipelineError(redact(err), stage=STAGE) from None
+            finally:
+                client.close()
     return options
+
+
+@contextlib.contextmanager
+def translation_proxy(options):
+    """Set the proxy before constructing clients, then undo even CLI writes."""
+    if not options.proxy:
+        yield
+        return
+    names = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")
+    saved = {key: os.environ.get(key) for key in names}
+    try:
+        os.environ.update(dict.fromkeys(names, options.proxy))
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def check_options(bbm_options):
@@ -232,6 +269,10 @@ def check_options(bbm_options):
     from book_maker.compat import compat_stops
 
     options = parse_bbm_options(bbm_options)
+    if not options.zh_punctuation:
+        raise PipelineError(
+            "Pass --no-zh-punctuation before the -- separator.", stage=STAGE
+        )
     for field, (flag, why) in FORBIDDEN_OPTIONS.items():
         if getattr(options, field, None):
             raise PipelineError(f"{flag} cannot be passed through: {why}", stage=STAGE)
@@ -270,8 +311,10 @@ def option_identity(options):
         # no longer, once. A field the parser does not know is kept.
         if name in defaults and value == defaults[name]:
             continue
-        if name in SECRET_FIELDS or (
-            isinstance(value, str) and CREDENTIALED_URL.match(value)
+        if (
+            name in SECRET_FIELDS
+            or (name == "api_base" and public_address(value) != value)
+            or (isinstance(value, str) and CREDENTIALED_URL.match(value))
         ):
             identity.append(
                 (name, f"secret:{sha256_text(str(value))}" if value else "unset")
@@ -428,6 +471,14 @@ def _translated_assets(bundle, files=None):
     }
 
 
+def require_export_language(options):
+    if not language_tag(options):
+        raise PipelineError(
+            "The target language tag is unknown. Use a language code for --language "
+            "or provide an EPUB --language before -- on the staged run command."
+        )
+
+
 def language_tag(options):
     """The normalized target tag, resolved by the CLI's own parser."""
     from book_maker.utils import parse_language_spec
@@ -439,7 +490,15 @@ def language_tag(options):
 
 
 @provider_notices()
-def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=True):
+def translate_bundle(
+    bundle,
+    bbm_options,
+    *,
+    pandoc,
+    main=None,
+    zh_punctuation=True,
+    require_language=False,
+):
     """Translate `source.md` into `book_bilingual.md`. Returns its path.
 
     `zh_punctuation` False keeps a Chinese translation's punctuation as the
@@ -461,7 +520,7 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
     if not bundle.source.is_file():
         raise PipelineError(f"no {bundle.source.name} in the bundle", stage=STAGE)
 
-    _refuse_to_clobber_edits(bundle, manifest)
+    guard_bilingual(bundle, manifest)
 
     identity = option_identity(options)
     assets = _translated_assets(bundle)
@@ -496,6 +555,11 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
                 )
         change = _matching_change(bundle, manifest["translation"], identity)
     resume = _resume_decision(bundle, manifest, stages, fingerprint, change)
+    if not finished and not options.batch_api:
+        try:
+            guard_live_requests(state_path_beside(bundle.work_file(TRANSLATE_STATE)))
+        except MarkdownCheckpointRefused as err:
+            raise PipelineError(str(err), stage=STAGE) from err
 
     report = inspect(
         bundle.source.read_text(encoding="utf-8"),
@@ -513,6 +577,18 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         and bundle.bilingual_markdown.is_file()
         and (fingerprint == recorded or change)
     ):
+        # Upgrade a verified legacy address in place without attributing
+        # the work to a different endpoint (or prompt) on reuse.
+        if change:
+            previous = manifest["translation"]["options"]
+            safe = _protected_options(previous)
+            if safe != previous:
+                bundle.update_manifest(
+                    translation={
+                        "options": safe,
+                        "fingerprint": _fingerprint(bundle, safe, assets),
+                    }
+                )
         # The edit guard verified the producer's output hash.
         try:
             completion = json.loads(bundle.work_file(TRANSLATE_RESULT).read_bytes())
@@ -528,6 +604,8 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         print(message.format(models=redact(models)))
         return bundle.bilingual_markdown
 
+    if require_language:
+        require_export_language(options)
     tag = language_tag(options)
     sample = bool(options.test)
     translation = {
@@ -545,6 +623,10 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
             )
         )
     if not resume:
+        if finished:
+            print(
+                "The finished book is missing or its inputs changed; starting a new translation."
+            )
         translation["endpoint_history"] = []
         # Retire a clean finish's terminal checkpoint *before* attributing
         # any state to the new attempt. A kill before its first request
@@ -591,7 +673,8 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None, zh_punctuation=T
         from book_maker.cli import main as runner
 
     try:
-        runner(argv, markdown_loader_class=loader, propagate_refusal=True)
+        with translation_proxy(options):
+            runner(argv, markdown_loader_class=loader, propagate_refusal=True)
     except MarkdownCheckpointRefused as err:
         bundle.set_stage(STAGE, "failed")
         raise PipelineError(str(err), stage=STAGE) from err
@@ -665,10 +748,12 @@ class BilingualEdited(PipelineError):
         )
 
 
-def _refuse_to_clobber_edits(bundle, manifest):
+def guard_bilingual(bundle, manifest=None):
     """A hand-edited bilingual file is the deliverable, not scratch space."""
     if not bundle.bilingual_markdown.is_file():
         return
+    if manifest is None:
+        manifest = bundle.read_manifest()
     recorded = ((manifest.get("outputs") or {}).get("bilingual_markdown") or {}).get(
         "sha256"
     )
@@ -685,9 +770,7 @@ def _resume_decision(bundle, manifest, stages, fingerprint, change):
     recorded = translation.get("fingerprint")
     stage = stages.get(STAGE) or {}
     finished = stage.get("status") == "completed"
-    if finished and (
-        stage.get("resumed") is False or change or recorded == fingerprint
-    ):
+    if finished:
         # No interrupted run's progress: if this book was reusable the
         # caller already returned it, otherwise begin a fresh translation.
         return False
@@ -697,7 +780,7 @@ def _resume_decision(bundle, manifest, stages, fingerprint, change):
         return state.is_file()
 
     batches = state_path_beside(state)
-    if batches.is_file() and not finished:
+    if batches.is_file():
         raise PipelineError(
             MESSAGE_BATCHES_PENDING.format(path=shlex.quote(str(batches))),
             stage=STAGE,
@@ -708,7 +791,7 @@ def _resume_decision(bundle, manifest, stages, fingerprint, change):
         raise PipelineError(
             EARLIER_PROMPT_UNFINISHED.format(path=shlex.quote(str(state))), stage=STAGE
         )
-    if finished or not change:
+    if not change:
         raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
     return True
 
@@ -717,6 +800,20 @@ def _resume_decision(bundle, manifest, stages, fingerprint, change):
 class _TranslationChange:
     endpoint_changes: list
     earlier_prompt: bool
+
+
+def _protected_options(entries):
+    """Hash private addresses left in a verified pre-upgrade identity."""
+    protected = []
+    for key, value in entries:
+        if (
+            key == "api_base"
+            and isinstance(value, str)
+            and public_address(value) != value
+        ):
+            value = f"secret:{sha256_text(value)}"
+        protected.append([key, value])
+    return protected
 
 
 def _matching_change(bundle, translation, identity, assets=None):
@@ -738,9 +835,10 @@ def _matching_change(bundle, translation, identity, assets=None):
         return None
     if _fingerprint(bundle, options, assets) != translation.get("fingerprint"):
         return None
-    endpoint = _endpoint(options)
+    safe = _protected_options(options)
+    endpoint = _endpoint(safe)
     changes = _endpoint_changes(endpoint, _endpoint(identity))
-    if not (changes or earlier_prompt):
+    if not (changes or earlier_prompt or safe != options):
         return None
     return _TranslationChange(
         changes, earlier_prompt and _used_builtin_system(dict(options))

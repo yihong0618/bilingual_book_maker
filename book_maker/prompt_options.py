@@ -137,6 +137,9 @@ def parse_prompt_arg(prompt_arg, announce=True):
             "prompt can only contain the keys of `user`, `system` and `style`"
         )
 
+    for section, value in prompt.items():
+        if not isinstance(value, str):
+            raise ValueError(f"prompt section {section} must be a string")
     check_user_placeholders(prompt["user"])
 
     if announce:

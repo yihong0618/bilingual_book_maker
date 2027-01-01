@@ -10,38 +10,60 @@ You can write credentials into the environment to skip `--key`.
 export BBM_API_KEY=${your_api_key}
 ```
 
-If it is not set, each format also looks at the variable people already
-export for that vendor:
+If it is not set, the run looks at the variable people already export for
+the vendor whose own address it calls:
 
-| `--api_format` | Fallback variables |
+| Address called | Variables read |
 |---|---|
-| `openai` | `OPENAI_API_KEY`, `BBM_OPENAI_API_KEY` |
-| `anthropic` | `ANTHROPIC_API_KEY`, `BBM_CLAUDE_API_KEY` |
-| `gemini` | `BBM_GOOGLE_GEMINI_KEY`, `GEMINI_API_KEY` |
-| `qwen` | `BBM_QWEN_API_KEY`, `DASHSCOPE_API_KEY` |
-| `groq` | `BBM_GROQ_API_KEY`, `GROQ_API_KEY` |
-| `xai` | `BBM_XAI_API_KEY`, `XAI_API_KEY` |
-| `litellm` | `BBM_LITELLM_API_KEY`, `LITELLM_MASTER_KEY` |
-| `caiyun` | `BBM_CAIYUN_API_KEY` |
-| `deepl` | `BBM_DEEPL_API_KEY` |
+| OpenAI, `api.openai.com` | `OPENAI_API_KEY`, `BBM_OPENAI_API_KEY` |
+| Anthropic, `api.anthropic.com` | `ANTHROPIC_API_KEY`, `BBM_CLAUDE_API_KEY` |
+| the Gemini API (`--api_format gemini`) | `BBM_GOOGLE_GEMINI_KEY`, `GEMINI_API_KEY` |
+| DashScope, `dashscope.aliyuncs.com` | `BBM_QWEN_API_KEY`, `DASHSCOPE_API_KEY` |
+| Groq, `api.groq.com` | `BBM_GROQ_API_KEY`, `GROQ_API_KEY` |
+| xAI, `api.x.ai` | `BBM_XAI_API_KEY`, `XAI_API_KEY` |
+| LiteLLM, `localhost:4000` | `BBM_LITELLM_API_KEY`, `LITELLM_MASTER_KEY` |
+| OrcaRouter, `api.orcarouter.ai` | `BBM_ORCAROUTER_API_KEY` |
+| Caiyun (`--api_format caiyun`) | `BBM_CAIYUN_API_KEY` |
+| DeepL (`--api_format deepl`) | `BBM_DEEPL_API_KEY` |
+
+The address decides, not the format: `OPENAI_API_KEY` is never sent to a
+gateway, Azure or another vendor that speaks the OpenAI format. There, use
+`--key`, `BBM_API_KEY` or a [provider entry](#a-providers-own-variable) with
+an `env_key`.
 
 `google`, `deeplfree`, `tencent` and `customapi` need no key, and neither
-does an endpoint on localhost — a LiteLLM proxy there included, which is
-where `--api_format litellm` points unless `--api_base` says otherwise.
+does an endpoint on localhost. If your local server checks a key, pass it in
+one of the same three ways. A LiteLLM proxy at its default address, where
+`--api_format litellm` points unless `--api_base` says otherwise, gets the
+key of the table when one is set; a proxy at another address needs one of
+the three.
 
 The CLI does not read `.env` files. Export the variables first, or source a
 git-ignored file before running: `set -a; source .env; set +a; bbook_maker ...`
 
+## Endpoint address
+
+| Variable | Address of | Key variable sent there |
+|---|---|---|
+| `OPENAI_BASE_URL` | the `openai` format | `OPENAI_API_KEY` |
+| `ANTHROPIC_BASE_URL` | the `anthropic` format | `ANTHROPIC_API_KEY` |
+| `GOOGLE_GEMINI_BASE_URL` | the `gemini` format | `GEMINI_API_KEY` |
+
+Each is used when neither `--api_base` nor a provider entry gives an address,
+and the run prints which one it took: `Using … from OPENAI_BASE_URL.` The two
+variables of a row belong together: while the address variable is set, the key
+goes to that address only, not even to the vendor's own.
+
 ## A provider's own variable
 
 `--provider NAME` reads the endpoint from `bbm_providers.json` in the working
-directory, else `~/.bbm/providers.json`. When that entry has an `env_key`,
+directory, else `~/.bbm/providers.json`, else the entries shipped with the
+tool. When that entry has an `env_key`,
 the named variable is consulted for the key ahead of `BBM_API_KEY` and the
-fallbacks above — it names the endpoint being called, so its own key is the
+variables above — it names the endpoint being called, so its own key is the
 right one. If `--api_base` or `--api_format` moves the run to another
-endpoint, the entry no longer selects its key variable. The format's normal
-fallbacks still apply: for example, the shipped `openai` entry's
-`OPENAI_API_KEY` is still read as an OpenAI-format fallback. The file holds the address and the variable name, never a secret.
+endpoint, the entry's variable is not read there: the shipped `openai`
+entry's `OPENAI_API_KEY` stays with OpenAI. The file holds the address and the variable name, never a secret.
 See [Endpoints, models and languages](./model_lang.md#named-endpoints-provider).
 `--model orcarouter` reads `BBM_ORCAROUTER_API_KEY` the same way.
 
@@ -62,12 +84,12 @@ Through a gateway, name the key with `--classify-key` or a provider entry's `cla
 
 ## Old per-vendor variables
 
-The four vendor variables above are also read when an old-style command
+The vendor variables above are also read when an old-style command
 implies that route — `--model gemini` consults `BBM_GOOGLE_GEMINI_KEY` even
 though the rewritten command names the format (see [Migrating from the old
-flags](migration.md)). What they are never consulted for is a command whose
+flags](migration.md)). They are never consulted for a command whose
 `--api_base` names some other endpoint: there the key must match the address,
-and only `BBM_API_KEY` and the format's own variables apply.
+so it is `--key` or `BBM_API_KEY`.
 
 ## Prompt overrides
 

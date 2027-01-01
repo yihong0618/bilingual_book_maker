@@ -1,0 +1,47 @@
+name: Cache the typed PDF models
+description: Fetch only on a miss, check every file offline, then keep the Hub offline
+inputs:
+  image:
+    description: Use the PDF image's Python instead of the runner's
+    default: ''
+  pins:
+    description: The image or runner's PDF requirements
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: models
+      shell: bash
+      env:
+        PINS: ${{ inputs.pins }}
+      run: |
+        key=$(python3 "$GITHUB_ACTION_PATH/models.py" key "$PINS")
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+    # Same files for CPU, CUDA and both architectures. No partial restore;
+    # actions/cache saves only after verification and a successful job.
+    - uses: actions/cache@v6
+      id: cache
+      with:
+        path: ${{ runner.temp }}/bbm-hf/hub
+        key: ${{ steps.models.outputs.key }}
+    - name: Fetch on a miss and verify offline
+      shell: bash
+      env:
+        PDF_IMAGE: ${{ inputs.image }}
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        HF_HOME: ${{ runner.temp }}/bbm-hf
+      run: |
+        mkdir -p "$HF_HOME"
+        run=(python "$GITHUB_ACTION_PATH/models.py")
+        if [[ -n "$PDF_IMAGE" ]]; then
+          run=(docker run --rm --user "$(id -u):$(id -g)"
+               -v "$HF_HOME:/models" -e HF_HOME=/models -e HF_HUB_OFFLINE
+               -v "$GITHUB_ACTION_PATH:/fetch:ro" --entrypoint python "$PDF_IMAGE" /fetch/models.py)
+        fi
+        if [[ "$CACHE_HIT" != true ]]; then
+          "${run[@]}" fetch
+        fi
+        export HF_HUB_OFFLINE=1
+        "${run[@]}" verify
+        echo "HF_HOME=$HF_HOME" >> "$GITHUB_ENV"
+        echo "HF_HUB_OFFLINE=1" >> "$GITHUB_ENV"

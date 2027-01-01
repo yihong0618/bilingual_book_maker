@@ -153,17 +153,22 @@ class TestWindowing:
     # after the second one — not after every one.
     ANSWERS = ["一", "二", "Summary: they walked."]
 
-    def test_a_new_thread_starts_when_the_budget_is_reached(self, tmp_path):
+    def test_a_new_thread_starts_on_the_next_request(self, tmp_path):
         t = _codex(self.ANSWERS, context_compact_at=100, handoff_path=tmp_path / "h.md")
         t.translate("a" * 200)
         assert len(t.server.threads) == 1
         t.translate("b" * 200)
+        assert len(t.server.threads) == 1
+        t.server.answers.append("三")
+        t.translate("c")
         assert len(t.server.threads) == 2
 
     def test_the_next_thread_is_seeded_with_the_handoff(self, tmp_path):
         t = _codex(self.ANSWERS, context_compact_at=100, handoff_path=tmp_path / "h.md")
         t.translate("a" * 200)
         t.translate("b" * 200)
+        t.server.answers.append("三")
+        t.translate("c")
         assert "they walked" in t.server.threads[1]["base_instructions"]
 
     def test_the_handoff_turn_runs_on_the_thread_being_retired(self, tmp_path):

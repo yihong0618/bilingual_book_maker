@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 from ebooklib import ITEM_DOCUMENT, epub
 
+from book_maker.loader import epub_io
 from book_maker.loader.epub_loader import EPUBBookLoader
+from book_maker import request_retry
 from book_maker.request_retry import RequestRefused
 
 
@@ -117,16 +119,14 @@ def _write_epub(path, chapters):
 
 def _replace_epub_member(path, member_name, content):
     """Replace one archive member without leaving a duplicate ZIP entry."""
+    if isinstance(content, str):
+        content = content.encode("utf-8")
     replacement = path.with_suffix(".replacement.epub")
     with zipfile.ZipFile(path) as source, zipfile.ZipFile(replacement, "w") as target:
         for info in source.infolist():
             target.writestr(
                 info,
-                (
-                    content.encode("utf-8")
-                    if info.filename == member_name
-                    else source.read(info.filename)
-                ),
+                content if info.filename == member_name else source.read(info.filename),
             )
     replacement.replace(path)
 
@@ -553,15 +553,16 @@ def test_plan_mode_interrupt_saves_progress_despite_accumulated_num(
     loader.plan_mode = True
     loader.plan_classify = "all"
     loader.accumulated_num = 800
-    saved = []
-    monkeypatch.setattr(loader, "_save_progress", lambda: saved.append(True))
-    monkeypatch.setattr(loader, "_save_temp_book", lambda: None)
+    # Interrupt after a completed group, not inside the first incomplete group.
+    loader.batch_units = 1
 
     with pytest.raises(SystemExit) as exc:
         loader.make_bilingual_book()
 
     assert exc.value.code == 130
-    assert saved == [True]
+    assert _make_loader(tmp_path, monkeypatch, [], resume=True)[0].p_to_save == [
+        "<T>one</T>"
+    ]
 
 
 def test_epub_sequential_batch_excludes_inline_code_content(tmp_path, monkeypatch):
@@ -668,10 +669,11 @@ def test_no_chapter_starts_after_one_has_failed(tmp_path, monkeypatch, capsys, r
                 assert chapter_three_sent.wait(timeout=2)
                 self.calls.append(text)  # sent, and refused
                 raise RequestRefused(REFUSAL)
+            answer = super().translate(text)
             if text == "three":
                 chapter_three_sent.set()
                 assert chapter_two_failed.wait(timeout=2)
-            return super().translate(text)
+            return answer
 
     monkeypatch.setenv("COLUMNS", "1000")  # one physical line per message
     chapters = [
@@ -686,19 +688,23 @@ def test_no_chapter_starts_after_one_has_failed(tmp_path, monkeypatch, capsys, r
         loader.plan_mode = True
         loader.plan_classify = "all"
         loader.translate_tags = "auto"
-    process_chapter = loader._process_chapter_parallel
+    # Release chapter three once the run has registered the failure. Released
+    # as the error is raised, its worker can take chapter four first.
+    stop = request_retry._RunSignal.stop
 
-    def noting_the_failure(chapter_data):
-        try:
-            return process_chapter(chapter_data)
-        except RequestRefused:
-            chapter_two_failed.set()
-            raise
+    def noting_the_failure(run_signal, cause):
+        stop(run_signal, cause)
+        chapter_two_failed.set()
 
-    monkeypatch.setattr(loader, "_process_chapter_parallel", noting_the_failure)
+    monkeypatch.setattr(request_retry._RunSignal, "stop", noting_the_failure)
 
+    others = set(threading.enumerate())
     with pytest.raises(RequestRefused, match="403"):
         loader.make_bilingual_book()
+    # the run does not wait for its workers; a chapter started late would
+    # show only after they have ended
+    for worker in set(threading.enumerate()) - others:
+        worker.join(timeout=5)
 
     assert sorted(loader.translate_model.calls) == ["one", "three", "two"]
     lines = capsys.readouterr().out.splitlines()
@@ -791,7 +797,7 @@ def test_a_failed_recovery_book_is_reported_and_the_run_still_exits_1(
     def fail_write(path, book, options):
         raise OSError("disk full")
 
-    monkeypatch.setattr(epub, "write_epub", fail_write)
+    monkeypatch.setattr(epub_io, "write_epub", fail_write)
     with pytest.raises(SystemExit) as stopped:
         loader.make_bilingual_book()
 
@@ -834,7 +840,7 @@ def test_a_stopped_run_reports_on_standard_output_as_written(
         def fail_write(path, book, options):
             raise OSError(reason)
 
-        monkeypatch.setattr(epub, "write_epub", fail_write)
+        monkeypatch.setattr(epub_io, "write_epub", fail_write)
         expected = f"Could not write EPUB for {output}: {reason}"
     elif failure in ("checkpoint", "interrupt"):
         dump = pickle.dump
@@ -892,7 +898,7 @@ def test_failed_accumulated_tag_run_saves_no_progress(
         def fail_write(path, book, options):
             raise OSError("disk full")
 
-        monkeypatch.setattr(epub, "write_epub", fail_write)
+        monkeypatch.setattr(epub_io, "write_epub", fail_write)
 
     with pytest.raises(SystemExit) as stopped:
         loader.make_bilingual_book()
@@ -914,13 +920,13 @@ def test_accumulated_sequential_run_writes_and_announces_once(
     )
     loader.accumulated_num = 200
     writes = []
-    write_epub = epub.write_epub
+    write_epub = epub_io.write_epub
 
     def count_write(path, book, options):
         writes.append(path)
         return write_epub(path, book, options)
 
-    monkeypatch.setattr(epub, "write_epub", count_write)
+    monkeypatch.setattr(epub_io, "write_epub", count_write)
     loader.make_bilingual_book()
 
     assert len(writes) == 1
@@ -1005,7 +1011,9 @@ def test_epub_resume_rejects_changed_source_job_identity(tmp_path, monkeypatch):
     _write_epub(tmp_path / "book.epub", [("one.xhtml", ["changed", "two"])])
     resumed, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
 
-    with pytest.raises(ValueError, match="EPUB or translation filters changed"):
+    with pytest.raises(
+        ValueError, match="EPUB, its decoded text, or the translation filters changed"
+    ):
         resumed.make_bilingual_book()
 
 
@@ -1160,10 +1168,6 @@ def test_epub_parallel_creates_an_isolated_translator_per_chapter(
     assert first is not second
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="parallel EPUB processing still bypasses block_size batch translation",
-)
 def test_epub_parallel_honors_block_size(tmp_path, monkeypatch):
     loader, _ = _make_loader(
         tmp_path,
@@ -1261,7 +1265,7 @@ def test_a_failed_final_write_exits_nonzero(tmp_path, monkeypatch):
         writes.append(name)
         raise OSError("synthetic write failure")
 
-    monkeypatch.setattr("book_maker.loader.epub_loader.epub.write_epub", failing_write)
+    monkeypatch.setattr(epub_io, "write_epub", failing_write)
 
     with pytest.raises(SystemExit) as excinfo:
         loader.make_bilingual_book()

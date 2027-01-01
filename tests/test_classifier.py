@@ -371,3 +371,13 @@ class TestPlanClassificationGoesThroughTheClassifier:
         )
         classify_plan([], c)
         assert seen == [c]
+
+
+def test_bare_schema_skip_is_not_a_jev_decision():
+    from book_maker.loader.classify import model
+
+    page = [{"key": "a", "units": 1, "chars": 3, "samples": ["one"]}]
+    reply, _ = model._ask_page(
+        Classifier(None, "m", backends=[Fake("schema", {"a": "skip"})]), page
+    )
+    assert model.lint_verdicts(reply, page)[1] == set()

@@ -1,3 +1,4 @@
+from html import escape
 import json
 import sys
 from pathlib import Path
@@ -5,7 +6,7 @@ from pathlib import Path
 from tqdm import tqdm
 
 from book_maker.session_context import after_checkpoint
-from book_maker.files import sha256_file, sha256_text
+from book_maker.files import replacement_for, sha256_file, sha256_text
 from book_maker.redaction import redact
 from book_maker.request_retry import refused_by_provider
 from book_maker.session_context import handoff_path
@@ -13,7 +14,9 @@ from book_maker.utils import prompt_config_to_kwargs
 
 from .base_loader import BaseBookLoader
 from .plain_progress import (
-    progress_path,
+    checkpoint_paths,
+    usable_text,
+    translate_text,
     read_progress,
     resume_available,
     settings,
@@ -29,15 +32,21 @@ PDF_LAYOUTS = ("top-bottom", "side-by-side")
 
 def create_bilingual_pdf(pairs, out_path, title, layout="top-bottom"):
     try:
-        from reportlab.lib import colors
-        from reportlab.lib.pagesizes import A4
-        from reportlab.pdfbase import pdfmetrics
-        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-        from reportlab.pdfbase.ttfonts import TTFont
-        from reportlab.pdfgen import canvas
-    except Exception as e:
+        with replacement_for(out_path) as candidate:
+            _write_bilingual_pdf(pairs, candidate, title, layout)
+    except ImportError as e:
         print(f"pdf creation skipped: install reportlab first ({e})")
         return False
+    return True
+
+
+def _write_bilingual_pdf(pairs, out_path, title, layout):
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.pdfgen import canvas
 
     if layout not in PDF_LAYOUTS:
         raise ValueError(f"unsupported pdf layout: {layout}")
@@ -174,7 +183,6 @@ def create_bilingual_pdf(pairs, out_path, title, layout="top-bottom"):
         y -= 6
 
     c.save()
-    return True
 
 
 class PDFBookLoader(BaseBookLoader):
@@ -201,6 +209,7 @@ class PDFBookLoader(BaseBookLoader):
         source_lang="auto",
         parallel_workers=1,
         pdf_layout="none",
+        language_tag=None,
     ) -> None:
         if fitz is None:
             raise Exception("PyMuPDF (fitz) is required to use PDF loader")
@@ -208,6 +217,15 @@ class PDFBookLoader(BaseBookLoader):
         self.pdf_name = pdf_name
         self._prompt_config = prompt_config
         self.language = language
+        self.language_tag = language_tag
+        self._pins = glossary.to_lines() if glossary else ""
+        self._session = context_mode == "session"
+        self._snapshot = handoff_path(pdf_name)
+        if is_test:
+            self._snapshot = self._snapshot.with_name(
+                f"{self._snapshot.stem}.sample-{test_num}.md"
+            )
+        self._snapshot_digest = None
         self.translate_model = model(
             key,
             language,
@@ -221,7 +239,7 @@ class PDFBookLoader(BaseBookLoader):
             no_context_compact=no_context_compact,
             glossary=glossary,
             glossary_auto=glossary_auto,
-            handoff_path=handoff_path(pdf_name),
+            handoff_path=self._snapshot,
             **prompt_config_to_kwargs(prompt_config),
         )
         self.is_test = is_test
@@ -240,17 +258,29 @@ class PDFBookLoader(BaseBookLoader):
             lines = []
             total_pages = len(doc)
             with tqdm(total=total_pages, desc="Extracting text", unit="pg") as pbar:
-                for page in doc:
+                empty_pages = []
+                for number, page in enumerate(doc, 1):
                     text = page.get_text("text")
-                    if text:
-                        lines.extend(text.splitlines())
+                    if not text.strip():
+                        empty_pages.append(number)
+                    lines.extend(text.splitlines())
                     pbar.update(1)
+            if not lines or not any(line.strip() for line in lines):
+                raise SystemExit(
+                    f"{pdf_name}: no text extracted. For scans use --to-epub --pdf-ocr."
+                )
+            if empty_pages:
+                print(
+                    f"Warning: no text extracted on pages {empty_pages}. For scans use --to-epub --pdf-ocr."
+                )
             self.origin_book = lines
         except Exception as e:
             raise Exception("can not load file") from e
 
         self.resume = resume
-        self.bin_path = progress_path(pdf_name)
+        self.bin_path, self.resume_path = checkpoint_paths(
+            pdf_name, test_num if is_test else None
+        )
 
     def _make_new_book(self, book):
         pass
@@ -276,44 +306,34 @@ class PDFBookLoader(BaseBookLoader):
             try:
                 book.set_identifier(title)
                 book.set_title(title)
-                book.set_language(
-                    self.translate_model.language
-                    if hasattr(self.translate_model, "language")
-                    else "en"
-                )
+                if self.language_tag:
+                    book.set_language(self.language_tag)
             except Exception:
                 # be tolerant about metadata API differences
                 pass
 
             chapters = []
-            # build chapters from bilingual_result (pairs)
-            for i in range(0, len(self.bilingual_result), 2):
-                orig = self.bilingual_result[i]
-                trans = (
-                    self.bilingual_result[i + 1]
-                    if i + 1 < len(self.bilingual_result)
-                    else ""
-                )
+            for i, (orig, trans) in enumerate(self._pairs()):
                 # basic html content: original then translated
                 content = ""
                 if orig:
                     content += (
                         '<div class="original">'
                         + "<p>"
-                        + orig.replace("\n", "<br/>")
+                        + escape(orig).replace("\n", "<br/>")
                         + "</p></div>"
                     )
                 if trans:
                     content += (
                         '<div class="translation">'
                         + "<p>"
-                        + trans.replace("\n", "<br/>")
+                        + escape(trans).replace("\n", "<br/>")
                         + "</p></div>"
                     )
 
                 chap = epub.EpubHtml(
-                    title=f"part_{i//2}",
-                    file_name=f"index_split_{i//2:03d}.xhtml",
+                    title=f"part_{i}",
+                    file_name=f"index_split_{i:03d}.xhtml",
                     lang=(
                         book.get_metadata("DC", "language")[0][0]
                         if book.get_metadata("DC", "language")
@@ -333,7 +353,9 @@ class PDFBookLoader(BaseBookLoader):
             book.add_item(epub.EpubNav())
 
             out_path = f"{Path(self.pdf_name).parent}/{Path(self.pdf_name).stem}_bilingual.epub"
-            epub.write_epub(out_path, book)
+            with replacement_for(out_path) as candidate:
+                if epub.write_epub(str(candidate), book) is False:
+                    raise OSError("EbookLib could not write the EPUB")
             return True
         except Exception as e:
             print(f"create epub failed: {e}")
@@ -344,18 +366,7 @@ class PDFBookLoader(BaseBookLoader):
             return
 
         layouts = PDF_LAYOUTS if self.pdf_layout == "all" else (self.pdf_layout,)
-        if self.single_translate:
-            pairs = [("", translated) for translated in self.bilingual_result]
-        else:
-            pairs = []
-            for i in range(0, len(self.bilingual_result), 2):
-                translated = (
-                    self.bilingual_result[i + 1]
-                    if i + 1 < len(self.bilingual_result)
-                    else ""
-                )
-                pairs.append((self.bilingual_result[i], translated))
-
+        pairs = list(self._pairs())
         for layout in layouts:
             out_path = (
                 Path(self.pdf_name).parent
@@ -364,15 +375,71 @@ class PDFBookLoader(BaseBookLoader):
             if create_bilingual_pdf(pairs, out_path, Path(self.pdf_name).stem, layout):
                 print(f"created pdf: {out_path.name}")
 
-    def _source_batches(self):
-        requested_lines = 0
-        for offset in range(0, len(self.origin_book), self.batch_size):
-            text = "\n".join(self.origin_book[offset : offset + self.batch_size])
+    def _pairs(self):
+        rows = iter(self.bilingual_result)
+        for row in rows:
+            yield ("", row) if self.single_translate else (row, next(rows, ""))
+
+    def _source_batches(self, *, legacy=False):
+        lines = self.origin_book
+        if self.is_test and not legacy:
+            lines = lines[: self.test_num]
+        requested = 0
+        for offset in range(0, len(lines), self.batch_size):
+            text = "\n".join(lines[offset : offset + self.batch_size])
             if text.strip():
                 yield text
-                requested_lines += self.batch_size
-                if self.is_test and requested_lines > self.test_num:
-                    break
+                if legacy and self.is_test:
+                    # 1.3.4 stopped *after* exceeding the requested count.
+                    requested += self.batch_size
+                    if requested > self.test_num:
+                        break
+
+    def _restore_batches(self, state, batches):
+        results = state["translated_batches"]
+        if not isinstance(results, dict):
+            raise ValueError
+        expected = self._binding
+        original = batches
+        # The released format had neither a report field nor a pin hash.
+        # Samples shared the full-run path. Never relax a newer binding.
+        legacy = (
+            set(state) == {"extraction", "translated_batches"}
+            and "pins_sha256" not in state["extraction"]
+            and (not self.is_test or self.resume_path != self.bin_path)
+        )
+        if legacy:
+            expected = expected.copy()
+            expected.pop("pins_sha256", None)
+            if self.is_test:
+                original = list(self._source_batches(legacy=True))
+                expected["partition_sha256"] = sha256_text(
+                    json.dumps(original, ensure_ascii=False)
+                )
+        if state["extraction"] != expected or len(results) > len(original):
+            raise ValueError
+        saved = [results[str(index)] for index in range(len(results))]
+        if not all(usable_text(text) for text in saved):
+            raise ValueError
+        if legacy and saved and self._pins:
+            print("The old PDF checkpoint cannot verify the original pinned terms.")
+        # Do not include the extra whole batch bought by an old sample.
+        # A paid batch straddling the limit cannot be split by output line:
+        # keep it paired with its actual input and never resend it.
+        self.p_to_save = saved[: len(batches)]
+        if (
+            original is not batches
+            and original[: len(self.p_to_save)] != batches[: len(self.p_to_save)]
+        ):
+            print("Keeping the last paid PDF batch intact beyond the sample limit.")
+            return original[: len(batches)]
+        return batches
+
+    def _snapshot_hash(self):
+        try:
+            return sha256_file(self._snapshot)
+        except OSError:
+            return None
 
     def _render_batches(self, batches):
         result = []
@@ -392,32 +459,39 @@ class PDFBookLoader(BaseBookLoader):
             batch_size=self.batch_size,
             partition_sha256=sha256_text(json.dumps(batches, ensure_ascii=False)),
         )
-        if self.resume and resume_available(self.bin_path, self.pdf_name):
-            with read_progress(self.bin_path) as state:
-                results = state["translated_batches"]
-                if (
-                    state["extraction"] != self._binding
-                    or not isinstance(results, dict)
-                    or len(results) > len(batches)
-                ):
-                    raise ValueError
-                saved = [results[str(index)] for index in range(len(results))]
-                if not all(isinstance(text, str) for text in saved):
-                    raise ValueError
-                self.p_to_save = saved
+        if self._pins:
+            self._binding["pins_sha256"] = sha256_text(self._pins)
+        if self.resume and resume_available(self.resume_path, self.pdf_name):
+            with read_progress(self.resume_path) as state:
+                batches = self._restore_batches(state, batches)
+                digest = state.get("handoff_sha256")
+            if self.p_to_save and self._session:
+                restore = getattr(self.translate_model, "restore_session_handoff", None)
+                if restore and digest and digest == self._snapshot_hash():
+                    if restore(expected_sha256=digest):
+                        self._snapshot_digest = digest
+                else:
+                    print("No matching handoff; the resumed session starts fresh.")
+        self._batches = batches
+        restored = len(self.p_to_save)
         try:
             for index, text in enumerate(tqdm(batches, desc="Translating", unit="b")):
                 if index < len(self.p_to_save):
                     continue
-                self.p_to_save.append(self.translate_model.translate(text))
+                self.p_to_save.append(translate_text(self.translate_model, text))
                 self._save_progress()
                 after_checkpoint()
+                if self._session:
+                    digest = getattr(self.translate_model, "handoff_sha256", None)
+                    if digest and digest != self._snapshot_digest:
+                        self._snapshot_digest = digest
+                        self._save_progress()
             self.bilingual_result = self._render_batches(batches)
 
             txt_out = (
                 f"{Path(self.pdf_name).parent}/{Path(self.pdf_name).stem}_bilingual.txt"
             )
-            self.save_file(txt_out, self.bilingual_result)
+            self._publish_text(txt_out)
 
             # try to create an EPUB alongside the TXT fallback; if EPUB fails we still keep the TXT file
             epub_ok = self._try_create_epub()
@@ -439,7 +513,8 @@ class PDFBookLoader(BaseBookLoader):
             )
 
         except (KeyboardInterrupt, Exception) as e:
-            self._save_progress()
+            if not restored or len(self.p_to_save) > restored:
+                self._save_progress()
             self._save_temp_book()
             if refused_by_provider(e):
                 raise
@@ -448,7 +523,7 @@ class PDFBookLoader(BaseBookLoader):
             sys.exit(130 if isinstance(e, KeyboardInterrupt) else 1)
 
     def _save_temp_book(self):
-        self.bilingual_temp_result = self._render_batches(self._source_batches())
+        self.bilingual_temp_result = self._render_batches(self._batches)
         self.save_file(
             f"{Path(self.pdf_name).parent}/{Path(self.pdf_name).stem}_bilingual_temp.txt",
             self.bilingual_temp_result,
@@ -459,6 +534,10 @@ class PDFBookLoader(BaseBookLoader):
             self.bin_path,
             {
                 "extraction": self._binding,
+                "handoff_sha256": self._snapshot_digest,
                 "translated_batches": dict(enumerate(self.p_to_save)),
             },
+            sample_fields=(
+                ("extraction", "translated_batches") if self.is_test else None
+            ),
         )

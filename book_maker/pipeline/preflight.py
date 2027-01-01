@@ -175,8 +175,9 @@ def require_pandoc_version(pandoc):
 def run_tool(argv, stdin_text=None):
     """One argument array, never a shell string."""
     try:
+        # Every reader and writer runs without network or ambient file access.
         result = subprocess.run(
-            argv,
+            [argv[0], "--sandbox", *argv[1:]],
             input=stdin_text,
             capture_output=True,
             text=True,
@@ -535,6 +536,10 @@ class _Walker:
             return
         if not resolved.is_file():
             self.problem(f"missing link target {target!r}")
+        else:
+            self.problem(
+                f"local file link {target!r} cannot be packaged in the EPUB; use an internal anchor or a web link"
+            )
 
     def resolve_anchors(self):
         known = {identifier for _, _, identifier in self.report.headings if identifier}

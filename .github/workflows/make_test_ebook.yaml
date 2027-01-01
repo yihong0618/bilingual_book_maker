@@ -39,6 +39,12 @@ jobs:
       - name: install the PDF route (CPU build)
         run: pip install -r requirements-pdf-cpu.txt
 
+      # Only this step may fetch model files. Both the smoke and the real
+      # conversions in the contract tests run with HF_HUB_OFFLINE=1.
+      - uses: ./.github/workflows/pdf-models
+        with:
+          pins: requirements-pdf-cpu.txt
+
       # The packaging promise, as a test. A CPU install that drags in CUDA
       # wheels is the failure this whole split exists to prevent, and it is
       # invisible in every other check.
@@ -61,9 +67,7 @@ jobs:
 
       # Extraction alone, from the shell as an operator types it: a two-page
       # typed PDF built by the test helper, its text checked in the
-      # extracted Markdown. Not hermetic: docling downloads its models on
-      # this first run (~500 MB), which is why this is one job rather than
-      # a matrix; the step below reuses them.
+      # extracted Markdown. Both pages use the verified model cache.
       - name: PDF extraction smoke (two pages, no OCR)
         run: |
             python -c "from pathlib import Path; from tests.pipeline_helpers import write_pdf; write_pdf(Path('ci_smoke.pdf'), pages=('The first page of a typed PDF, with a full sentence of prose on it.', 'The second page of it, also a sentence long.'))"
@@ -245,7 +249,7 @@ jobs:
           python3 make_book.py --book_name "test_books/the_little_prince.txt" --test --batch_size 30 --test_num 100 --api_format caiyun
 
       - name: make openai key ebook test
-        if: env.BBM_DEEPL_API_KEY != null
+        if: env.OPENAI_API_KEY != ''
         run: |
             python3 make_book.py --book_name "test_books/lemo.epub" --test --test_num 5 --language zh-hans --model gpt-4o-mini
             python3 make_book.py --book_name "test_books/animal_farm.epub" --test --test_num 5 --language ja --model gpt-4o-mini --prompt prompt_template_sample.txt
@@ -253,8 +257,9 @@ jobs:
             python3 make_book.py --book_name test_books/Lex_Fridman_episode_322.srt --test --test_num 20 --model gpt-4o-mini
 
       - name: Rename and Upload ePub
-        if: env.OPENAI_API_KEY != null
+        if: env.OPENAI_API_KEY != ''
         uses: actions/upload-artifact@v6
         with:
           name: epub_output
+          if-no-files-found: error
           path: "test_books/lemo_bilingual.epub"

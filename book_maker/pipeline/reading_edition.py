@@ -30,7 +30,7 @@ from collections import Counter
 from pathlib import Path
 
 from book_maker.loader.disclosure import CREDIT_CLASS, CREDIT_PREFIX, credit_name
-from book_maker.loader.md_loader import MarkdownBookLoader
+from book_maker.loader.md_loader import INLINE_IMAGE, MarkdownBookLoader
 from book_maker.markdown_spans import CODE_SPAN, MATH_SPANS
 from book_maker.redaction import redact
 from book_maker.translation_checks import suspected_echo
@@ -66,6 +66,12 @@ HEADING_ATTRIBUTES = re.compile(r"\s+\{((?:[#.][^\s{}]+|[\w-]+=)[^{}]*)\}\s*$")
 # (`markdown_spans.MATH_SPANS`, display forms first) and footnote references.
 NOTE_MARK = r"<(?P<mark>sup|sub)>[^<>\n]{1,4}</(?P=mark)>"
 EXTRA_PROTECTED = [
+    # The importer escaped every punctuation mark on an outside reference.
+    # Keep label and destination together, before math consumes the latter.
+    (
+        r"(?:\\!)?\\\[(?:[^\[\]\n]|\\\[[^\[\]\n]*\\\])*\\\]\\\((?:[^()\n]|\\\([^()\n]*\\\))*\\\)",
+        0,
+    ),
     *MATH_SPANS,
     (r"\[\^[^\]\s]+\]", 0),
     # A short superscript or subscript is a note mark or an index (`<sup>†</sup>`,
@@ -96,14 +102,14 @@ FENCE = re.compile(r"`{3,}|~{3,}")
 INLINE_TAG = re.compile(r"<(/?)(sup|sub|b|i|em|strong|u|small)\b[^>]*?(/?)>", re.I)
 # Kept whole while a translation's tags are judged: a note mark that came
 # back whole from its token, and a code span, whose `<b>` is its text.
-KEPT_WHOLE = re.compile(f"{NOTE_MARK}|(?P<ticks>`+)[^`\n].*?(?P=ticks)", re.I)
+KEPT_WHOLE = re.compile(
+    f"{NOTE_MARK}|(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)", re.I | re.DOTALL
+)
 
 # Removed from the translated copy of a paragraph. The image belongs to the
 # source block above it -- one picture, not two -- and a second footnote
 # reference would make Pandoc emit the definition twice.
-TRANSLATION_ONLY_DROP = re.compile(
-    r"!\[[^\]\n]*\]\((?:<[^>\n]*>|[^)\s]+)(?:\s+\"[^\"\n]*\")?\)" r"|\[\^[^\]\s]+\]"
-)
+TRANSLATION_ONLY_DROP = re.compile(INLINE_IMAGE + r"|\[\^[^\]\s]+\]")
 
 
 # What Pandoc takes for a list item at the start of a block: a bullet, or an
@@ -128,11 +134,6 @@ def _escape_emphasis(text):
 
 class ReadingEditionMarkdownLoader(MarkdownBookLoader):
     """Bilingual Markdown written for a reading edition rather than a diff."""
-
-    # Blocks are joined with a blank line. The base separator is a single
-    # newline, which makes a source paragraph and its translation one
-    # Markdown paragraph; every other rule here depends on them being two.
-    SAVE_FILE_SEPARATOR = "\n\n"
 
     # Set by `reading_edition_loader_class`; None means "behave like the
     # plain loader", which is what makes this class usable on its own.
@@ -478,21 +479,24 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
         HTML only when its tags still pair up; otherwise the tags go and
         their text stays.
         """
-        cleaned = TRANSLATION_ONLY_DROP.sub("", translated_text)
+        # Never clean inside a restored span, even when it contains note
+        # syntax, repeated spaces or a literal HTML example.
+        kept = [match.group() for match in KEPT_WHOLE.finditer(translated_text)]
+        prose = KEPT_WHOLE.split(translated_text)[:: KEPT_WHOLE.groups + 1]
+        prose = [TRANSLATION_ONLY_DROP.sub("", piece) for piece in prose]
         if not FENCE.search(source_text):
-            cleaned = FENCE.sub("", cleaned)
-        # The model's own tags are judged around what is kept whole.
-        kept = [match.group(0) for match in KEPT_WHOLE.finditer(cleaned)]
-        prose = KEPT_WHOLE.split(cleaned)[:: KEPT_WHOLE.groups + 1]
+            prose = [FENCE.sub("", piece) for piece in prose]
         if not _tags_pair_up("".join(prose)):
             prose = [INLINE_TAG.sub("", piece) for piece in prose]
-            cleaned = "".join(
-                piece + (kept[i] if i < len(kept) else "")
-                for i, piece in enumerate(prose)
+        cleaned = []
+        for i, piece in enumerate(prose):
+            piece = re.sub(r"[ \t]{2,}", " ", piece)
+            cleaned.append(
+                re.sub(r"[ \t]+([,.;:!?)\u3001\u3002\uff0c\uff0e])", r"\1", piece)
             )
-        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
-        cleaned = re.sub(r"[ \t]+([,.;:!?)\u3001\u3002\uff0c\uff0e])", r"\1", cleaned)
-        return cleaned.strip()
+            if i < len(kept):
+                cleaned.append(kept[i])
+        return "".join(cleaned).strip()
 
     @staticmethod
     def _shield_marker(source_text, translation):

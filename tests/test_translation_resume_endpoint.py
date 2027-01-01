@@ -407,10 +407,11 @@ def test_message_batches_from_the_old_settings_refuse_any_change(
     }[retry]
 
     if retry == "same":
-        # The settings that submitted them go on (here the fake translator
-        # simply translates; collecting is the batch queue's own test).
-        translate_bundle(bundle, options, pandoc=pandoc)
-        assert bundle.stage_status("translate") == "completed"
+        # No queue is attached: even unchanged settings cannot safely
+        # switch to live requests with an unverified receipt.
+        with pytest.raises(PipelineError, match="--batch-api"):
+            translate_bundle(bundle, options, pandoc=pandoc)
+        assert not translated(OtherTranslator)
         return
     with pytest.raises(PipelineError) as refused:
         translate_bundle(bundle, options, pandoc=pandoc)

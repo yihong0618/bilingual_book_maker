@@ -449,7 +449,10 @@ class TestTheAdoptionNotice:
         # `{text}` and appends a shape instruction after the template. A
         # template written about one paragraph is describing something else.
         line = prompt_adoption_line({"user": USER}, ChatGPTAPI, "openai")
-        assert "your `{text}` carries the batch JSON on a grouped request" in line
+        assert (
+            "on a grouped request, your `{text}` holds the whole group of paragraphs, not one"
+            in line
+        )
 
     def test_a_route_that_does_not_rewrite_it_stays_quiet(self):
         assert "batch JSON" not in prompt_adoption_line({"user": USER}, Codex, "codex")

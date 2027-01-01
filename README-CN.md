@@ -31,7 +31,7 @@ bilingual_book_maker 是一个 AI 翻译工具，使用 ChatGPT 帮助用户制�
 
 `--provider` 是另一种传凭据的方式，通过 JSON 配置文件 `bbm_providers.json`。
 
-epub 标签分类在支持 JSON Schema 的接口上自动开启，在其他任何能对话的接口（含 codex 路由和普通转售代理）上也会开启，改为让模型直接回答 `skip`/`translate`；只有完全不能对话的路由（翻译服务）才只翻译 `p` 标签，
+epub 标签分类在 OpenAI 格式的接口上自动开启：接口支持 JSON Schema 时按 schema 回答，其他接口（含 codex 路由和普通转售代理）改为让模型直接回答 `skip`/`translate`。Anthropic 和 Gemini 格式用 `--plan-classify model` 开启，翻译服务用 `--classify-model` 开启；没有计划时只翻译 `p` 标签，
 因此诗歌等内容可能不会被翻译。详见[计划模式](#计划模式)。
 
 旧参数（`--model gpt4o`、`--model gemini`、`--openai_key` 等）仍然可用：详见
@@ -93,8 +93,8 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   `--key`即 API key，以及模型标识符 `--model`。省略 `--api_base`即使用openai官方API，
   省略`--model`即使用 gpt-6-luna。
 - 或使用`--provider`进行翻译: `bbm_providers.example.json` 里预设了以下厂家（Gemini、Qwen、xAI、Groq、OrcaRouter、Xindu、Ollama、LiteLLM、
-  SiliconFlow、OpenRouter）：复制为 `bbm_providers.json`，并修改其中的key，
-  例如`--provider gemini` 就是使用其中 Gemini 的api。
+  SiliconFlow、OpenRouter）：例如`--provider gemini` 就是使用其中 Gemini 的api，key 从该条目 `env_key` 指定的变量读取。
+  PyPI 包和 Docker 镜像也带有这个文件；想修改条目时，复制为 `bbm_providers.json`。
 - `--use_context session` 使用会话模式翻译；历史默认在 8k 时压缩（`--context-compact-at` 可改）。它维护一份缓存的历史以保持前后一致，使人名、术语全书统一，也可以从交接报告中积累术语表（`--glossary-auto on`，默认关闭）——是 OpenAI 兼容接口的推荐用法，下方示例均已带上。
 - 旧的预设名和 key 参数仍然可用，见 [从旧参数迁移](https://github.com/yihong0618/bilingual_book_maker/wiki/从旧参数迁移)。
 
@@ -179,9 +179,9 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 * Xindu
 
-  [获取 API Key](https://xindu.xyz) 后设置环境变量 `XINDU_API_KEY`。源码目录中的
-  `--provider xindu` 使用 `https://xindu.xyz/v1` 和 `gpt-6.3-astra`。通过 pip 安装时，
-  请先把[提供方条目](docs/zh/providers.md#xindu)添加到 `bbm_providers.json`。
+  [获取 API Key](https://xindu.xyz) 后设置环境变量 `XINDU_API_KEY`。
+  [内置 Xindu 条目](docs/zh/providers.md#xindu)使用 `https://xindu.xyz/v1`，
+  默认模型为 `gpt-6.3-astra`。
 
   ```shell
   bbook_maker --book_name my_book.epub --provider xindu --use_context session
@@ -252,7 +252,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   | `default_models` | 否 | 默认模型列表。不填则必须通过 `--model` 指定 |
   | `env_key` | 否 | 读取 API key 的环境变量名。不填则必须通过 `--key` 传入 |
 
-  优先级：项目级 `./bbm_providers.json` 覆盖全局 `~/.bbm/providers.json`。
+  优先级：项目级 `./bbm_providers.json` 覆盖全局 `~/.bbm/providers.json`，全局再覆盖随附的 `bbm_providers.example.json`。
 
   `--model` 指定该 provider 下的模型；不写就用 `default_models` 的第一个；列了多个时，运行会在它们之间轮换，从第一个开始。
 
@@ -284,7 +284,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--key`:
 
-  接口的 API key。不写时依次读取 `$BBM_API_KEY`，再读取该格式自己的变量。同 `--api_key` 。
+  接口的 API key。不写时依次读取 `$BBM_API_KEY`，再读取请求所发往的厂商自己地址的变量，例如 OpenAI 的 `$OPENAI_API_KEY`。同 `--api_key` 。更多：[环境变量](https://github.com/yihong0618/bilingual_book_maker/wiki/环境变量)。
 
 - `--api_format`:
 
@@ -292,13 +292,13 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
   | 格式 | key | 说明 |
   |------|-----|------|
-  | `openai`（默认） | 需要：`--key`，或 `$BBM_API_KEY`、`$OPENAI_API_KEY`；本地地址（如 Ollama）不需要 | 任何 OpenAI 兼容接口：OpenAI 官方、OpenRouter、Ollama…… 地址写在 `--api_base` |
-  | `anthropic` | 需要：`--key`，或 `$BBM_API_KEY`、`$ANTHROPIC_API_KEY` | Anthropic 官方，以及说 Messages API 的网关 |
+  | `openai`（默认） | 需要：`--key`，或 `$BBM_API_KEY`，OpenAI 官方也可用 `$OPENAI_API_KEY`；本地地址（如 Ollama）不需要 | 任何 OpenAI 兼容接口：OpenAI 官方、OpenRouter、Ollama…… 地址写在 `--api_base` |
+  | `anthropic` | 需要：`--key`，或 `$BBM_API_KEY`，Anthropic 官方也可用 `$ANTHROPIC_API_KEY` | Anthropic 官方，以及说 Messages API 的网关 |
   | `gemini` | 需要：`--key`，或 `$BBM_API_KEY`、`$BBM_GOOGLE_GEMINI_KEY`、`$GEMINI_API_KEY` | Gemini 官方接口，默认 `gemini-flash-latest`；`--interval` 控制节奏 |
   | `qwen` | 需要：`--key`，或 `$BBM_API_KEY`、`$BBM_QWEN_API_KEY`、`$DASHSCOPE_API_KEY` | 百炼上的 Qwen-MT，默认 `qwen-mt-turbo`；读 `--source_lang` |
   | `groq` | 需要：`--key`，或 `$BBM_API_KEY`、`$BBM_GROQ_API_KEY`、`$GROQ_API_KEY` | GroqCloud；必须写 `--model` |
   | `xai` | 需要：`--key`，或 `$BBM_API_KEY`、`$BBM_XAI_API_KEY`、`$XAI_API_KEY` | xAI；必须写 `--model` |
-  | `litellm` | 本机代理不需要；否则 `--key` 或 `$LITELLM_MASTER_KEY` | LiteLLM 代理，不写 `--api_base` 就是 `http://localhost:4000`；必须写 `--model` |
+  | `litellm` | 默认地址的代理要校验时用 `$LITELLM_MASTER_KEY`；别的地址用 `--key` 或 `$BBM_API_KEY` | LiteLLM 代理，不写 `--api_base` 就是 `http://localhost:4000`；必须写 `--model` |
   | `codex` | 不需要：`codex login`（Codex CLI） | 本地 `codex app-server` 侧车，消耗 ChatGPT/Codex 套餐额度，默认 `gpt-6-luna` |
   | `orcarouter` | 需要：`--key` 或 `$BBM_ORCAROUTER_API_KEY` | 使用OrcaRouter |
   | `google` | 不需要 | 免费谷歌翻译 |
@@ -322,7 +322,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
   - 可以写语言标签（`--language zh-hant`）、语言名（`--language "Traditional Chinese"`），或用 `--language "zh-hant:Traditional Chinese"` 同时指定两者——冒号前的标签用于 JSON 结构化输出字段名，冒号后的名字是发给模型的说法。预设值 `zh-hans`。另见[可用标签](https://github.com/yihong0618/bilingual_book_maker/wiki/语言标签)。
 
-- `--source_lang`: 源语言。写了就会附加提示词（"Translate from English"），在 `--api_format qwen`（请求里就是一对语言）和 `--api_format customapi` 还会写进请求本身；默认自动检测。
+- `--source_lang`: 源语言。写了就会附加提示词（"Translate from English"），在 `--api_format qwen`（请求里就是一对语言）、`deepl`、`deeplfree` 和 `customapi` 还会写进请求本身；默认自动检测。
 
 - `--proxy`
 
@@ -330,7 +330,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--resume`
 
-  手动中断后，加入命令可以从之前中断的位置继续执行。与`--parallel-workers` 互斥。
+  手动中断后，加入命令可以从之前中断的位置继续执行。可以与`--parallel-workers` 同用。
 
   ```shell
   python3 make_book.py --book_name test_books/animal_farm.epub --api_format google --resume
@@ -345,7 +345,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
   取值决定每个标签的翻译与否如何判断：
 
-  - `auto`（默认）：书籍是 epub 时，问 LLM 该翻哪段。只有路由不能对话时，以及计划出错时，仅翻译 `--translate-tags` 选中的标签。经纯会话判定的行在 `<book>_plan.json` 中以 `unnamed (…)` 内容类型标注判定方式。
+  - `auto`（默认）：书籍是 epub 时，问 LLM 该翻哪段。在不会自己做计划的格式上（Anthropic、Gemini、Qwen 和翻译服务），以及计划出错时，仅翻译 `--translate-tags` 选中的标签。经纯会话判定的行在 `<book>_plan.json` 中以 `unnamed (…)` 内容类型标注判定方式。
   - `none`：不建计划，仅 `--translate-tags` 选中的标签，未选中则仅翻译`p`，即多数正文。
   - `all`：翻译整个分区，不做分类。
   - `model`：使用进行翻译的 LLM 进行判断，然后翻译。可用 `--plan-classify-model X` 指定分类用的模型。
@@ -397,7 +397,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--batch_size`
 
-  指定批量翻译的行数(默认行数为 10，目前只对 txt 生效)
+  指定批量翻译的行数(默认行数为 10，对 txt、Markdown 和 PDF 生效)
 
 - `--accumulated_num`:
 
@@ -417,7 +417,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
   session 模式维护一份
   只追加的历史，每次按缓存价重读，所以对于支持缓存的的端点，上下文可以长到约整章。历史达到压缩预算时，模型
-  写一份交接报告，用来播种下一个窗口，并追加到 `<book>_handoff.md`。
+  写一份交接报告，用来播种下一个窗口，并写入 `<book>_handoff.md`，每次压缩都会覆盖上一份。
   注意看进度条上的
   `cached=`：若十几个请求之后仍是 0，说明端点可能没有缓存机制，可Ctrl+C后改用 window 模式。
 
@@ -491,8 +491,8 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--batch` / `--batch-use`:
 
-  使用 ChatGPT Batch API 的两阶段 EPUB 流程。先用 `--batch` 提交任务，再以
-  `--batch-use` 重跑以等待并使用结果。二者都与计划模式不兼容。
+  使用 ChatGPT Batch API 的两阶段流程。目前任何类型的书都不能使用；
+  可用的批量路线是 `--batch-api`。
 
 - `--parallel-workers`:
 
@@ -668,7 +668,7 @@ python3 make_book.py --book_name my_book.epub --key ${key} --plan-classify agent
 
 ### PDF 转 **双语** EPUB
 
-`--to-epub` 把 PDF 变成可重排、带目录的双语 EPUB：每段后面紧跟译文，图和行间公式保留为图片。需要从代码库（或从 PyPI：`pip install "bbook_maker[pdf]"`）安装 PDF 依赖，以及 [Pandoc](https://pandoc.org/installing.html) 3.1.12 或更新版本，见[安装 PDF 依赖](https://github.com/yihong0618/bilingual_book_maker/wiki/安装-PDF-扩展)。
+`--to-epub` 把 PDF 变成可重排、带目录的双语 EPUB：每段后面紧跟译文，图和行间公式保留为图片。需要从代码库（或从 PyPI：`pip install "bbook_maker[pdf]"`）安装 PDF 依赖，以及 [Pandoc](https://pandoc.org/installing.html) 3.11 或更新版本，见[安装 PDF 依赖](https://github.com/yihong0618/bilingual_book_maker/wiki/安装-PDF-扩展)。
 
 ```shell
 pip install ".[pdf]"

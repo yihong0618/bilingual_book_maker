@@ -95,6 +95,7 @@ def parse_pages(spec):
             f"as in 1-20 or 1,3,5-7"
         )
     ranges = []
+    previous = 0
     for part in str(spec).split(","):
         first, _, last = part.partition("-")
         start = int(first)
@@ -103,9 +104,13 @@ def parse_pages(spec):
             raise PipelineError("pages are numbered from 1; page 0 does not exist")
         if end < start:
             raise PipelineError(f"page range {part.strip()!r} ends before it starts")
-        if ranges and start < ranges[-1][0]:
+        if start < previous:
             raise PipelineError(PAGES_OUT_OF_ORDER)
-        ranges.append((start, end))
+        previous = start
+        if ranges and start <= ranges[-1][1]:
+            ranges[-1] = (ranges[-1][0], max(end, ranges[-1][1]))
+        else:
+            ranges.append((start, end))
     return ranges
 
 
@@ -238,6 +243,16 @@ class Bundle:
         record["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         record.update(fields)
         return self._write_updates(data, sections or {})
+
+    def require_published_translation(self):
+        # A replacement attempt records its settings before it writes a
+        # book. The file may still be the previous sample or language.
+        if self.stage_status("translate") in ("running", "failed"):
+            raise PipelineError(
+                "The unfinished translation may not match book_bilingual.md. "
+                "Move that file aside and rerun translate with the same "
+                "options to resume before exporting or changing punctuation."
+            )
 
     def stage_status(self, stage):
         return (self.read_manifest().get("stages", {}).get(stage) or {}).get("status")

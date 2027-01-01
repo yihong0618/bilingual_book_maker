@@ -516,7 +516,7 @@ class EPUBBookLoaderHelper:
         self.deal_old(wait_p_list, single_translate, self.context_flag)
         self.insert_trans(
             p,
-            shorter_result_link(self.translate_with_backoff(p.text, self.context_flag)),
+            self.translate_with_backoff(p.text, self.context_flag),
             self.translation_style,
             single_translate,
         )
@@ -549,7 +549,7 @@ def flush_waiting(model, wait_p_list, insert, translation_style, single_translat
         if i < len(result_txt_list):
             insert(
                 wait_p_list[i],
-                shorter_result_link(result_txt_list[i]),
+                result_txt_list[i],
                 translation_style,
                 single_translate,
             )
@@ -646,7 +646,7 @@ def is_text_isbn(s):
 def not_trans(s):
     return any(
         [
-            is_text_link(s),
+            is_pure_url(s),
             is_text_tail_link(s),
             is_text_source(s),
             is_text_list(s),

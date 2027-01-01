@@ -23,7 +23,7 @@ _MIN_LENGTH = 8
 
 def public_address(address):
     """A display-only address: never expose URL userinfo or a query."""
-    if not address or not ("@" in address or "?" in address):
+    if not address or not ("@" in address or "?" in address or "#" in address):
         return address
     # Proxy addresses may omit the scheme.
     bare = "://" not in address and not address.startswith("//")
@@ -31,7 +31,9 @@ def public_address(address):
         url = urlsplit("//" + address if bare else address)
     except ValueError:
         return MASK
-    clean = urlunsplit(url._replace(netloc=url.netloc.rsplit("@", 1)[-1], query=""))
+    clean = urlunsplit(
+        url._replace(netloc=url.netloc.rsplit("@", 1)[-1], query="", fragment="")
+    )
     return clean.removeprefix("//") if bare else clean
 
 
@@ -56,3 +58,35 @@ def redact(text):
 def forget_all():
     """Test hook: drop everything registered."""
     _SECRETS.clear()
+
+
+def public_argv(argv):
+    """Mask proxy credentials and body values before quoting a rerun command."""
+    pending = None
+    for arg in argv:
+        if pending:
+            yield pending(arg)
+            pending = None
+            continue
+        flag, joined, value = arg.partition("=")
+        if flag in ("--proxy", "-p", "--extra_body"):
+            clean = public_address if flag != "--extra_body" else _masked_body
+            if joined:
+                yield f"{flag}={clean(value)}"
+            else:
+                yield arg
+                pending = clean
+        elif arg.startswith("-p"):
+            yield "-p" + public_address(arg[2:])
+        else:
+            yield arg
+
+
+def _masked_body(value):
+    import json
+
+    try:
+        body = json.loads(value)
+    except ValueError:
+        return MASK
+    return json.dumps({key: MASK for key in body}) if isinstance(body, dict) else MASK

@@ -529,18 +529,21 @@ def test_xindu_credentials_follow_the_destination_not_the_provider_name(
 
 
 @pytest.mark.parametrize("api_format", ["caiyun", "deepl"])
-def test_fixed_address_translator_ignores_gateway_key(api_format, monkeypatch):
+@pytest.mark.parametrize(
+    "ignored", ["https://xindu.xyz/v1", "http://localhost:4000/v1"]
+)
+def test_fixed_address_translator_ignores_gateway_key(api_format, ignored, monkeypatch):
     from book_maker.endpoints import resolve_run_endpoint
 
     variable = f"BBM_{api_format.upper()}_API_KEY"
     monkeypatch.setenv("XINDU_API_KEY", "dedicated")
     monkeypatch.delenv("BBM_API_KEY", raising=False)
     monkeypatch.delenv(variable, raising=False)
-    run = resolve_run_endpoint(
-        _options(api_format=api_format, api_base="https://xindu.xyz/v1")
-    )
-    with pytest.raises(SystemExit, match=variable):
+    run = resolve_run_endpoint(_options(api_format=api_format, api_base=ignored))
+    with pytest.raises(SystemExit, match=variable) as error:
         run.bind_run_key(None)
+    assert ignored not in str(error.value)
+    assert "XINDU_API_KEY" not in str(error.value)
     monkeypatch.setenv(variable, "translator")
     assert run.bind_run_key(None).key == "translator"
 

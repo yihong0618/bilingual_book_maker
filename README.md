@@ -35,7 +35,7 @@ if you want to use your Codex quota instead.
 `--provider` is an alternative way to pass credentials, through a JSON config file
 `bbm_providers.json`. 
 
-Epub tags classification is auto enabled on JSON-schema endpoints, and on any endpoint that can hold a conversation — the codex route and plain reseller proxies included — where the model is asked for exact `skip`/`translate` verdicts instead. Only routes with no conversation at all (the MT engines) fall back to translating `p` tags only, so some poetry or verse may be omitted there. See [Plan mode](#plan-mode) for details.
+Epub tags classification is auto enabled on the OpenAI-format endpoints: over a JSON schema where the endpoint applies one, and on the others — the codex route and plain reseller proxies included — by asking the model for exact `skip`/`translate` verdicts instead. The Anthropic and Gemini formats plan with `--plan-classify model`, and the MT engines with a `--classify-model`; without a plan only `p` tags are translated, so some poetry or verse may be omitted there. See [Plan mode](#plan-mode) for details.
 
 Older flags (`--model gpt4o`,
 `--model gemini`, `--openai_key`, …) still work: see
@@ -99,9 +99,10 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   OpenAI's own API, and `--model` for `gpt-6-luna`.
 - Or translate through `--provider`: `bbm_providers.example.json` has an
   entry for each vendor below (Gemini, Qwen, xAI, Groq, OrcaRouter, Xindu, Ollama,
-  LiteLLM, SiliconFlow, OpenRouter). Copy it to
-  `bbm_providers.json`, set the key in it, and `--provider gemini` uses the
-  Gemini API from it.
+  LiteLLM, SiliconFlow, OpenRouter). `--provider gemini` uses the Gemini API
+  from it, with the key from the variable the entry's `env_key` names. The
+  file comes with the PyPI package and the Docker images too; copy it to
+  `bbm_providers.json` to change an entry.
 - `--use_context session` translates in session mode; the history compacts
   at 8k by default (`--context-compact-at` overrides). It keeps one cached
   history for consistency, so recurring names stay stable across the book,
@@ -195,10 +196,9 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 * Xindu
 
-  [Get an API key](https://xindu.xyz) and set `XINDU_API_KEY`. In a source
-  checkout, `--provider xindu` uses `https://xindu.xyz/v1` and `gpt-6.3-astra`.
-  For a pip install, first add the [provider entry](docs/en/providers.md#xindu)
-  to `bbm_providers.json`.
+  [Get an API key](https://xindu.xyz) and set `XINDU_API_KEY`.
+  The [built-in Xindu entry](docs/en/providers.md#xindu) uses
+  `https://xindu.xyz/v1` and defaults to `gpt-6.3-astra`.
 
   ```shell
   bbook_maker --book_name my_book.epub --provider xindu --use_context session
@@ -283,7 +283,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
   The spent amount and the token counts are estimates, accumulated from the usage each request reports — close enough to steer by, but the vendor's bill is the number that counts.
 
-  Priority: project-level `./bbm_providers.json` overrides global `~/.bbm/providers.json`.
+  Priority: project-level `./bbm_providers.json` overrides global `~/.bbm/providers.json`, which overrides the entries shipped in `bbm_providers.example.json`.
 
   `--model` names a model at that provider; without it the first of `default_models` is used, or, when it lists several, the run rotates across them, the first one first.
 
@@ -318,7 +318,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 - `--key`:
 
-  API key for the endpoint. Without the flag the key is read from `$BBM_API_KEY`, then from the format's own variable. Same flag as `--api_key`.
+  API key for the endpoint. Without the flag the key is read from `$BBM_API_KEY`, then from the variable of the vendor whose own address is called, such as `$OPENAI_API_KEY` for OpenAI. Same flag as `--api_key`. More: [Environment settings](https://github.com/yihong0618/bilingual_book_maker/wiki/Environment-variables).
 
 - `--api_format`:
 
@@ -326,13 +326,13 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
   | format | key | notes |
   |--------|-----|-------|
-  | `openai` (default) | required: `--key`, else `$BBM_API_KEY`, `$OPENAI_API_KEY`; not for a local address such as Ollama | any OpenAI-compatible endpoint: OpenAI itself, OpenRouter, Ollama and the rest, the address in `--api_base` |
-  | `anthropic` | required: `--key`, else `$BBM_API_KEY`, `$ANTHROPIC_API_KEY` | Anthropic itself, and gateways that speak the Messages API |
+  | `openai` (default) | required: `--key`, else `$BBM_API_KEY`, or `$OPENAI_API_KEY` for OpenAI itself; not for a local address such as Ollama | any OpenAI-compatible endpoint: OpenAI itself, OpenRouter, Ollama and the rest, the address in `--api_base` |
+  | `anthropic` | required: `--key`, else `$BBM_API_KEY`, or `$ANTHROPIC_API_KEY` for Anthropic itself | Anthropic itself, and gateways that speak the Messages API |
   | `gemini` | required: `--key`, else `$BBM_API_KEY`, `$BBM_GOOGLE_GEMINI_KEY`, `$GEMINI_API_KEY` | the Gemini API, default `gemini-flash-latest`; paced by `--interval` |
   | `qwen` | required: `--key`, else `$BBM_API_KEY`, `$BBM_QWEN_API_KEY`, `$DASHSCOPE_API_KEY` | Qwen-MT on DashScope, default `qwen-mt-turbo`; reads `--source_lang` |
   | `groq` | required: `--key`, else `$BBM_API_KEY`, `$BBM_GROQ_API_KEY`, `$GROQ_API_KEY` | GroqCloud; `--model` required |
   | `xai` | required: `--key`, else `$BBM_API_KEY`, `$BBM_XAI_API_KEY`, `$XAI_API_KEY` | xAI; `--model` required |
-  | `litellm` | none for a proxy on this machine, else `--key` or `$LITELLM_MASTER_KEY` | a LiteLLM proxy, `http://localhost:4000` unless `--api_base` says otherwise; `--model` required |
+  | `litellm` | `$LITELLM_MASTER_KEY` at the default address, if the proxy checks one; elsewhere `--key` or `$BBM_API_KEY` | a LiteLLM proxy, `http://localhost:4000` unless `--api_base` says otherwise; `--model` required |
   | `codex` | none: `codex login` (Codex CLI) | the local `codex app-server` sidecar on a ChatGPT/Codex plan, default `gpt-6-luna` |
   | `orcarouter` | required: `--key` or `$BBM_ORCAROUTER_API_KEY` | OrcaRouter |
   | `google` | none | Google Translate, free |
@@ -356,7 +356,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 - `--source_lang`:
 
-  Source language. Stated, it appends a prompt line ("Translate from English"), and on `--api_format qwen` (whose request names a language pair) and `--api_format customapi` it rides in the request itself. Default: auto-detect.
+  Source language. Stated, it appends a prompt line ("Translate from English"), and on `--api_format qwen` (whose request names a language pair), `deepl`, `deeplfree` and `customapi` it rides in the request itself. Default: auto-detect.
 
 - `--proxy`:
 
@@ -364,8 +364,8 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 - `--resume`:
 
-  Use `--resume` option to manually resume the process after an interruption. Mutually
-  exclusive with `--parallel-workers`.
+  Use `--resume` option to manually resume the process after an interruption. It works with
+  `--parallel-workers` too.
 
   ```shell
   python3 make_book.py --book_name test_books/animal_farm.epub --api_format google --resume
@@ -383,7 +383,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
   The value decides how is translation decision of each tag made:
 
-  - `auto` (default): when the book is an epub, ask the LLM what to translate. Only when the route cannot hold a conversation, and when the plan fails, translate the `--translate-tags` selection instead. Rows decided over a plain session appear in `<book>_plan.json` with an `unnamed (…)` content type naming how the verdict was reached rather than what the content is.
+  - `auto` (default): when the book is an epub, ask the LLM what to translate. On a format that does not plan by itself (Anthropic, Gemini, Qwen and the translation services), and when the plan fails, translate the `--translate-tags` selection instead. Rows decided over a plain session appear in `<book>_plan.json` with an `unnamed (…)` content type naming how the verdict was reached rather than what the content is.
   - `none`: no plan; only the `--translate-tags` selection — unselected, that defaults to `p`, most body text.
   - `all`: translate the whole partition, no classification.
   - `model`: the translating LLM judges, then translates. `--plan-classify-model X` picks the model that classifies.
@@ -456,7 +456,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 - `--batch_size`:
 
-  Use the `--batch_size` parameter to specify the number of lines for batch translation (default is 10, currently only effective for txt files).
+  Use the `--batch_size` parameter to specify the number of lines for batch translation (default is 10; read for txt, Markdown and PDF files).
 
 - `--accumulated_num`:
 
@@ -575,10 +575,8 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 - `--batch` / `--batch-use`:
 
-  Two-stage translation through the ChatGPT Batch API. Currently **refused on EPUB
-  inputs**: the queue path is unreachable there, so such a run would translate live at
-  full price and then submit an empty batch job instead of writing the book. Also refused
-  on routes that do not implement the Batch API.
+  Two-stage translation through the ChatGPT Batch API. Currently not available for any
+  book type; `--batch-api` is the working batch route.
 
 - `--quiet`:
 
@@ -769,7 +767,7 @@ python3 make_book.py --book_name my_book.epub --key ${key} --plan-classify agent
 
 ### PDF to **bilingual** EPUB
 
-`--to-epub` turns a PDF into a reflowable bilingual EPUB with a table of contents: every paragraph followed by its translation, figures and display formulas kept as pictures. It needs the PDF extra, installed from a clone or from PyPI (`pip install "bbook_maker[pdf]"`), and [Pandoc](https://pandoc.org/installing.html) 3.1.12 or newer; see [Installing the PDF extra](https://github.com/yihong0618/bilingual_book_maker/wiki/Installing-the-PDF-extra).
+`--to-epub` turns a PDF into a reflowable bilingual EPUB with a table of contents: every paragraph followed by its translation, figures and display formulas kept as pictures. It needs the PDF extra, installed from a clone or from PyPI (`pip install "bbook_maker[pdf]"`), and [Pandoc](https://pandoc.org/installing.html) 3.11 or newer; see [Installing the PDF extra](https://github.com/yihong0618/bilingual_book_maker/wiki/Installing-the-PDF-extra).
 
 ```shell
 pip install ".[pdf]"

@@ -13,9 +13,9 @@ This is also the loader behind [PDF to bilingual EPUB](../features/pdf-to-epub.m
 
 ## What you get
 
-- `<name>_bilingual.md` beside the input: each block followed by its translation. With `--single_translate`, the translation only. With `--to-epub`, a bilingual EPUB instead, built as for a PDF: [PDF to bilingual EPUB](../features/pdf-to-epub.md).
-- On a session run, `<name>_handoff.md` with the latest handoff report.
-- On Ctrl+C or an error: `<name>_bilingual_temp.txt` and a checkpoint. Rerun with `--resume`.
+- `<name>_bilingual.md` beside the input: each block followed by its translation, with a blank line between them. With `--single_translate`, the translation only. With `--to-epub`, a bilingual EPUB instead, built as for a PDF: [PDF to bilingual EPUB](../features/pdf-to-epub.md).
+- On a session run, `<name>.md_handoff.md` with the latest handoff report.
+- On Ctrl+C or an error: `<name>_bilingual_temp.txt` and a checkpoint, `.<name>.md.temp.bin`. Rerun with `--resume`. The checkpoint belongs to this file, `--batch_size`, the language, `--source_lang`, the prompt and the `--glossary`: progress saved for another one is refused and kept, and another model or key may finish it. Progress saved by version 1.3.4 or older does not record these, so it is refused too: finish it with that version, or run without `--resume` to start over.
 
 ## Recommended command
 
@@ -39,13 +39,13 @@ These work the same on every format.
 |---|---|
 | `--book_name PATH` | The file to translate. The extension picks the format. |
 | `-m`, `--model MODEL` | The model id, exactly as the endpoint names it. Default `gpt-6-luna` on the openai format. |
-| `--key KEY` | API key; several comma-separated keys rotate. Falls back to `BBM_API_KEY`, then the format's own variable. |
+| `--key KEY` | API key; several comma-separated keys rotate. Without it: `BBM_API_KEY`, then the variable of the vendor whose own address is called. See [API key](../env_settings.md#api-key). |
 | `--api_base URL` | The endpoint. Defaults to the format's official host. |
 | `--api_format FORMAT` | The API the endpoint speaks, or a translation service. Inferred from `--api_base` when left out. |
 | `--provider NAME` | A named endpoint from `bbm_providers.json`. |
 | `--model_list IDS` | Several models to rotate across. Refused with `--use_context session`. |
 | `--language LANGUAGE` | Target language: a tag, a name, or `TAG:NAME`. Default `zh-hans`. |
-| `--source_lang LANGUAGE` | Source language, stated. Reaches every LLM prompt; sent as a field on `qwen` and `customapi`. |
+| `--source_lang LANGUAGE` | Source language, stated. Reaches every LLM prompt; sent as a field on `qwen`, `deepl`, `deeplfree` and `customapi`. |
 | `--prompt VALUE_OR_FILE` | Custom prompt: `user` template (must contain `{text}`), `system`, `style`. |
 | `--temperature FLOAT` | Sampling temperature, on the formats that take one. |
 | `--no-thinking` | Ask the model not to reason before answering. The field is negotiated on the OpenAI-shaped routes, and the `thinking` value on anthropic (`disabled`, then `between_tools`, then none); refused on codex. |
@@ -57,7 +57,7 @@ These work the same on every format.
 | `--test_num N` | How many, with `--test` (default 10). |
 | `--resume` | Continue an interrupted run from its checkpoint. |
 | `--single_translate` | Write the translation only, without the original. |
-| `--batch-api` | Anthropic's Message Batches API at half the price (anthropic format; not with `--use_context`). One run submits every request as one batch, waits for it and writes the book; an interrupted run resumes the same batch. |
+| `--batch-api` | Anthropic's Message Batches API at half the price (anthropic format; not with `--use_context`). One run submits every request as one batch, waits for it and writes the book; an interrupted run resumes the same batch. Resume it with `--batch-api` again: without the flag the run stops, because the batch may already be paid for. |
 | `--quiet` | No progress bar and no echo of each translated block. |
 
 ### Markdown flags
@@ -86,4 +86,5 @@ These work the same on every format.
 - `--no_disclosure`, `--translation-metadata`: the output carries no credit line and no metadata file; the run warns.
 - `--retranslate`: EPUB only; refused.
 - `--batch`, `--batch-use`: the Markdown loader does not implement the Batch API; refused.
-- `--to-epub`, `--pdf-ocr`, `--ocr-replace-layer`, `--device`, `--ocr-lang`, `--pages`, `--no-formula-images`, `--pdf_layout`, `--img-model`, `--img-base-url`, `--img-key`: PDF only. `--to-epub` on this format stops the run; the others warn or do nothing (the three image flags: the run warns that only the PDF route has an image step).
+- `--pdf-parser`, `--pdf-ocr`, `--ocr-replace-layer`, `--ocr-engine`, `--ocr-lang`, `--device`, `--pages`, `--no-formula-images`, `--pdf-image-dpi`, `--img-model`, `--img-base-url`, `--img-key`, `--pdf_layout`: PDF only. With `--to-epub` most of them stop the run (`… apply only to PDF input.`); without it they warn or do nothing (the three image flags: the run warns that only the PDF route has an image step).
+- `--no-zh-punctuation`: read with `--to-epub` only; without it the run warns.

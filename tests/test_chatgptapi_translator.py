@@ -513,39 +513,16 @@ def test_refusal_raises_its_own_exception():
         translator._structured_single_translation("hello")
 
 
-def test_refusal_retranslates_plainly_instead_of_ending_the_run():
-    """Observed live: the refusal field held a complete, correct translation
-    while tenacity retried three times and then killed the book. One paragraph
-    the schema path would not answer goes through the plain path instead."""
-    create = Mock(return_value=_completion("完整的翻譯"))
-    translator = _translator(
-        create=create,
-        parse=Mock(return_value=_parsed_completion(refusal="I cannot help")),
-    )
-    translator.capabilities.verdicts["test-model"] = "strict"
-
-    assert translator.get_translation("hello") == "完整的翻譯"
-    assert create.call_count == 1
-    # A refusal says nothing about schema support: demoting on it would cost
-    # the rest of the book its structured mode after two paragraphs.
-    assert translator.capabilities.verdicts["test-model"] == "strict"
-
-
-def test_batch_refusal_is_not_retried_before_falling_back():
-    """The batch caller already degrades to one-by-one; retrying a refusal
-    three times first only buys three more refusals."""
+@pytest.mark.parametrize("texts", [["a"], ["a", "b"]])
+def test_refusal_stops_without_rebuying_or_demoting(texts):
     parse = Mock(return_value=_parsed_completion(refusal="nope"))
     create = Mock(return_value=_completion("plain"))
     translator = _translator(create=create, parse=parse)
     translator.capabilities.verdicts["test-model"] = "strict"
-
-    assert translator._do_structured_batch_translate(["a", "b"]) == ["plain"] * 2
-
-    batch_model = batch_translation_model(LANGUAGE, 2)
-    batch_calls = [
-        c for c in parse.call_args_list if c.kwargs["response_format"] is batch_model
-    ]
-    assert len(batch_calls) == 1
+    with pytest.raises(StructuredRefusal):
+        translator.translate_list(texts)
+    assert parse.call_count == 1
+    create.assert_not_called()
     assert translator.capabilities.verdicts["test-model"] == "strict"
 
 
@@ -633,14 +610,16 @@ def test_cut_off_batch_raises_for_the_loader_to_divide_without_retrying(error):
     """A grouped reply cut off by the token limit (or the content filter)
     is a reply that did not answer the request, not a transport failure.
     Re-sending the same request buys the same cut-off answer at the full
-    output price, so it goes to the loader's ladder after one attempt."""
+    output price, so only a length cut goes to the loader ladder; filtering stops."""
     parse = Mock(side_effect=error())
     translator = _translator(parse=parse)
     translator.usage = UsageMeter()
     translator.capabilities.verdicts["test-model"] = "strict"
     translator.translate = Mock(side_effect=lambda text, _=True: f"t:{text}")
 
-    with pytest.raises(BatchMismatch):
+    from book_maker.request_retry import RequestRefused
+
+    with pytest.raises(BatchMismatch if error is _truncated_batch else RequestRefused):
         translator._do_structured_batch_translate(["a", "b"])
 
     assert parse.call_count == 1

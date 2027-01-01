@@ -1,3 +1,4 @@
+from ..redaction import public_address, redact
 from .base_translator import Base, NO_PROMPT_SECTIONS
 from ..request_retry import patient_retry, raise_if_refused
 import json
@@ -45,7 +46,7 @@ class CustomAPI(Base):
     def translate(self, text):
         t_text = self._request(text)
         time.sleep(5)
-        return t_text
+        return self._checked_translation(text, t_text)
 
     @patient_retry()
     def _request(self, text):
@@ -56,12 +57,23 @@ class CustomAPI(Base):
             "target_lang": self.language,
         }
         post_data = json.dumps(data)
-        r = requests.post(url=self.custom_api, data=post_data, timeout=TIMEOUT)
-        raise_if_refused("customapi", r.status_code, r.text)
-        r.raise_for_status()
+        # Requests exceptions can include the URL, even just its path and
+        # signed query. Never forward their string to the retry logger.
+        try:
+            r = requests.post(url=self.custom_api, data=post_data, timeout=TIMEOUT)
+        except requests.RequestException as error:
+            raise RuntimeError(f"customapi: {type(error).__name__}") from None
+        detail = (
+            r.text
+            if public_address(self.custom_api) == self.custom_api
+            else "see endpoint logs"
+        )
+        raise_if_refused("customapi", r.status_code, detail)
+        if r.status_code >= 400:
+            raise RuntimeError(f"customapi: HTTP {r.status_code}")
         t_text = json.loads(r.text).get("data")
-        if not isinstance(t_text, str) or not t_text:
+        if not isinstance(t_text, str) or not t_text.strip():
             raise ValueError(
-                f"the endpoint's reply carries no translation: {r.text[:200]}"
+                f"the endpoint's reply carries no translation: {redact(detail)[:200]}"
             )
         return t_text

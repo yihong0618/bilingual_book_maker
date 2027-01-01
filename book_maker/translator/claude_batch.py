@@ -13,8 +13,8 @@ book twice:
 2. replay -- after the batch has been submitted, has ended and its results
    are stored, the loader translates again. Each request that was in the
    batch gets its stored reply; anything new (the loader's repair of a
-   misaligned reply, one paragraph at a time) and anything the batch did
-   not answer usably is sent live.
+   misaligned reply, one paragraph at a time) and repairable failures go
+   live. A refusal stops the run with the receipt intact.
 
 The EPUB loader cannot skip a request and go on: it has several dispatch
 paths and rewrites the book as it goes. It collects with a throwaway copy
@@ -30,7 +30,7 @@ is why `--use_context` is refused with the flag.
 
 The submission costs money, so it is guarded like a Datalab submission: a
 `submitting` record is on disk before the create call goes out, the call is
-made once (no SDK retry), and a create whose outcome is unknown leaves the
+retried only on a confirmed 429, and a create whose outcome is unknown leaves the
 record and refuses to submit again until a person has looked. The batch id
 is written the moment it exists; a rerun polls that batch instead of
 submitting another. Polling and reading results are patient (owner ruling
@@ -46,7 +46,8 @@ from pathlib import Path
 from rich import print
 
 from ..redaction import public_address, redact
-from ..request_retry import refused_by_provider, request_attempts
+from ..request_retry import RequestRefused, refused_by_provider, request_attempts
+from .reasoning import ANTHROPIC_NO_THINKING_CONTROLS, names_refused_thinking
 
 # Anthropic's limits are 100,000 requests or 256 MB per batch; well under
 # both, so one book is a handful of batches at most and a request body
@@ -82,6 +83,28 @@ def state_path_beside(resume_state):
     """
     state = Path(resume_state)
     return state.with_name(f"{state.stem}.claude-batch.json")
+
+
+def guard_live_requests(path, refusal=SystemExit):
+    """A collected receipt is not proof that its answers reached the book."""
+    if not path.exists():
+        return
+    try:
+        state = json.loads(path.read_bytes())
+        if (
+            isinstance(state, dict)
+            and state.get("batches") == []
+            and state.get("results") == {}
+            and not state.get("submitting")
+        ):
+            return
+    except (OSError, ValueError):
+        pass
+    raise refusal(
+        f"{path} may contain paid Message Batches. Rerun with --batch-api and "
+        "the original settings to collect them. If submission is uncertain, "
+        "check the batch id with the provider first."
+    )
 
 
 class BatchPending(BaseException):
@@ -121,26 +144,59 @@ def request_key(body):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def usable_reply(stop_reason, has_text):
+def usable_reply(stop_reason, text):
     """Only a finished answer containing text can stand in the book."""
-    return stop_reason not in ("max_tokens", "refusal") and bool(has_text)
+    return stop_reason not in (
+        "max_tokens",
+        "refusal",
+        "pause_turn",
+        "tool_use",
+    ) and bool(text.strip())
+
+
+def check_refusal(result):
+    """A stored provider refusal is as final as a live one.
+
+    Except a model that does not take the `thinking` value of --no-thinking:
+    that is negotiated, and the negotiation needs a live request.
+    """
+    if not result:
+        return
+    reason = (result.get("message") or {}).get("stop_reason")
+    if result.get("type") == "errored":
+        detail = result.get("error") or {}
+        detail = detail.get("error") or detail
+        reason = detail.get("type")
+        if reason == "invalid_request_error" and any(
+            names_refused_thinking(detail.get("message"), control)
+            for control in ANTHROPIC_NO_THINKING_CONTROLS
+        ):
+            return
+    if reason in (
+        "refusal",
+        "authentication_error",
+        "permission_error",
+        "invalid_request_error",
+        "not_found_error",
+        "request_too_large",
+        "billing_error",
+    ):
+        raise RequestRefused(
+            f"Anthropic Message Batch: {reason}. The receipt was kept; no live repair was sent."
+        )
 
 
 def usable(result):
-    """Whether a stored result can stand in for a live reply.
-
-    Succeeded and carrying text, without a truncation or refusal. A reply
-    cut off at max_tokens, a refusal, an errored, expired or cancelled
-    request is not a translation; the replay sends that request live.
-    """
+    """Whether a stored result can stand in for a live reply."""
     if not result or result.get("type") != "succeeded":
         return False
     message = result.get("message") or {}
-    has_text = any(
-        block.get("type") == "text" and block.get("text")
+    text = "".join(
+        block.get("text") or ""
         for block in message.get("content") or []
+        if block.get("type") == "text"
     )
-    return usable_reply(message.get("stop_reason"), has_text)
+    return usable_reply(message.get("stop_reason"), text)
 
 
 class ClaudeBatchQueue:
@@ -149,7 +205,9 @@ class ClaudeBatchQueue:
     COLLECT = "collect"
     REPLAY = "replay"
 
-    def __init__(self, state_path, *, endpoint, model, sleep=time.sleep):
+    def __init__(
+        self, state_path, *, endpoint, model, sleep=time.sleep, environment_base=False
+    ):
         self.state_path = Path(state_path)
         self.endpoint = endpoint
         self.model = model
@@ -157,9 +215,11 @@ class ClaudeBatchQueue:
         # Set while the EPUB loader's collection copy walks the book: the
         # translator records each request and answers it with its source.
         self.stand_in = False
+        self.collected_extra_body = None
         self.pending = {}
         self.sleep = sleep
-        self.state = self._load()
+        self._legacy_gateway = False
+        self.state = self._load(environment_base)
 
     # -- the translator's side ----------------------------------------
     def request(self, params):
@@ -172,6 +232,7 @@ class ClaudeBatchQueue:
         body = effective_body(params)
         key = request_key(body)
         result = self.state["results"].get(key)
+        check_refusal(result)
         if usable(result):
             from anthropic.types import Message
 
@@ -190,6 +251,7 @@ class ClaudeBatchQueue:
         """
         body = effective_body(params)
         key = request_key(body)
+        check_refusal(self.state["results"].get(key))
         if key not in self.state["results"] and not self._submitted(key):
             self.pending[key] = body
 
@@ -202,16 +264,32 @@ class ClaudeBatchQueue:
         """
         self._refuse_unknown_submission()
         client = client.with_options(max_retries=0)
+        if self._legacy_gateway:
+            # Resolve old IDs (and check their result keys) before spending
+            # anything at an address the old receipt could not identify.
+            print(
+                "The old receipt did not record ANTHROPIC_BASE_URL. "
+                "Recovering its batches with the current setting."
+            )
+            self._collect_batches(client, note_usage)
         keys = [key for key in self.pending if not self._submitted(key)]
         for chunk in self._chunks(keys):
             self._submit(client, chunk)
-        for batch in self.state["batches"]:
-            if batch.get("collected"):
-                continue
-            self._wait(client, batch)
-            self._collect(client, batch, note_usage)
+        self._collect_batches(client, note_usage)
         self.pending = {}
         self.mode = self.REPLAY
+
+    def _collect_batches(self, client, note_usage):
+        for batch in self.state["batches"]:
+            if batch.get("collected"):
+                # Earlier versions marked a clean but short download complete.
+                if all(key in self.state["results"] for key in batch["keys"]):
+                    continue
+                print(
+                    f"Message Batch {batch['id']} has missing results; reading it again."
+                )
+            self._wait(client, batch)
+            self._collect(client, batch, note_usage)
 
     def summary(self):
         results = self.state["results"].values()
@@ -219,14 +297,22 @@ class ClaudeBatchQueue:
         return good, len(self.state["results"]) - good
 
     # -- state ----------------------------------------------------------
-    def _load(self):
+    def _load(self, environment_base):
         if self.state_path.is_file():
             state = json.loads(self.state_path.read_text(encoding="utf-8"))
             recorded = state.get("endpoint", "")
             identity = state.get("endpoint_digest", request_key(recorded))
-            if (
-                identity != request_key(self.endpoint)
-                or state.get("model") != self.model
+            # 1.3.4 let the SDK resolve ANTHROPIC_BASE_URL but wrote the
+            # default host. An explicit override never gets this exception.
+            self._legacy_gateway = (
+                environment_base
+                and recorded == "https://api.anthropic.com"
+                and recorded != self.endpoint
+                and "endpoint_digest" not in state
+                and bool(state.get("batches"))
+            )
+            if state.get("model") != self.model or (
+                identity != request_key(self.endpoint) and not self._legacy_gateway
             ):
                 raise BatchFailed(
                     STATE_OTHER_ENDPOINT.format(
@@ -251,11 +337,11 @@ class ClaudeBatchQueue:
         }
 
     def _endpoint_fields(self):
-        address = public_address(self.endpoint)
-        fields = {"endpoint": address}
-        if address != self.endpoint:
-            fields["endpoint_digest"] = request_key(self.endpoint)
-        return fields
+        # Bind even a default-host receipt so it cannot be mistaken for 1.3.4.
+        return {
+            "endpoint": public_address(self.endpoint),
+            "endpoint_digest": request_key(self.endpoint),
+        }
 
     def _save(self):
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -294,29 +380,37 @@ class ClaudeBatchQueue:
     def _submit(self, client, keys):
         from anthropic import APIStatusError
 
-        self.state["submitting"] = {
-            "keys": keys,
-            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
-        self._save()
         requests = [{"custom_id": key, "params": self.pending[key]} for key in keys]
-        try:
-            # Once: an SDK retry after a timeout could create a second,
-            # billed batch for the same requests.
-            batch = client.with_options(
-                max_retries=0, timeout=600
-            ).messages.batches.create(requests=requests)
-        except APIStatusError as err:
-            if refused_by_provider(err):
-                # Refused outright: nothing was created, nothing billed.
-                self.state["submitting"] = None
-                self._save()
-                raise BatchFailed(
-                    f"Anthropic refused the Message Batch ({err.status_code}): {redact(err)}"
-                ) from None
-            raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from err
-        except Exception as err:
-            raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from err
+        attempts = request_attempts()
+        attempts.sleep = self.sleep
+        for attempt in attempts:
+            self.state["submitting"] = {
+                "keys": keys,
+                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            self._save()
+            try:
+                # No SDK retry: a timeout may hide an accepted, billed job.
+                batch = client.with_options(
+                    max_retries=0, timeout=600
+                ).messages.batches.create(requests=requests)
+                break
+            except APIStatusError as err:
+                if err.status_code == 429 or refused_by_provider(err):
+                    # Definitely rejected. A stop during backoff must not
+                    # leave an uncertain submission behind.
+                    self.state["submitting"] = None
+                    self._save()
+                    if err.status_code == 429:
+                        with attempt:
+                            raise
+                        continue
+                    raise BatchFailed(
+                        f"Anthropic refused the Message Batch ({err.status_code}): {redact(err)}"
+                    ) from None
+                raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from None
+            except Exception:
+                raise BatchFailed(SUBMIT_UNKNOWN.format(path=self.state_path)) from None
         self.state["batches"].append(
             {
                 "id": batch.id,
@@ -365,7 +459,14 @@ class ClaudeBatchQueue:
 
     def _collect(self, client, batch, note_usage):
         def read():
-            return list(client.messages.batches.results(batch["id"]))
+            entries = list(client.messages.batches.results(batch["id"]))
+            if len(entries) != len(batch["keys"]) or {
+                e.custom_id for e in entries
+            } != set(batch["keys"]):
+                raise ValueError(
+                    f"Message Batch {batch['id']} results do not match the submitted IDs; reading again"
+                )
+            return entries
 
         entries = self._patiently(f"reading the results of {batch['id']}", read)
         counts = {}
@@ -374,7 +475,10 @@ class ClaudeBatchQueue:
             stored = {"type": result.type}
             if result.type == "succeeded":
                 stored["message"] = result.message.model_dump(mode="json")
-                if note_usage is not None:
+                if (
+                    note_usage is not None
+                    and entry.custom_id not in self.state["results"]
+                ):
                     note_usage(result.message)
             elif result.type == "errored":
                 detail = result.error.model_dump(mode="json")
@@ -391,5 +495,9 @@ class ClaudeBatchQueue:
             counts[kind] = counts.get(kind, 0) + 1
         batch["collected"] = True
         self._save()
+        # Persist every sibling answer before stopping, but do not poll
+        # another batch or start live repairs after a definitive refusal.
+        for key in batch["keys"]:
+            check_refusal(self.state["results"][key])
         tally = ", ".join(f"{count} {kind}" for kind, count in sorted(counts.items()))
         print(f"Message Batch {batch['id']} ended: {tally or 'no results'}")

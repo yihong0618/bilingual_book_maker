@@ -21,7 +21,7 @@ python make_book.py --book_name paper.pdf --to-epub --use_context session
 
 ## 准备工作
 
-1. 安装 PDF 扩展：在仓库的克隆里运行 `pip install ".[pdf]"`，或者从 PyPI 运行 `pip install "bbook_maker[pdf]"`（没有 NVIDIA 显卡的 Linux 和装有 NVIDIA 显卡的 Windows 还要加上 PyTorch 自己的索引，见[安装 PDF 扩展](../installation-pdf.md)）。此外，PATH 上需要有 Pandoc **3.1.12 或更新版本**。不需要 Java。
+1. 安装 PDF 扩展：在仓库的克隆里运行 `pip install ".[pdf]"`，或者从 PyPI 运行 `pip install "bbook_maker[pdf]"`（没有 NVIDIA 显卡的 Linux 和装有 NVIDIA 显卡的 Windows 还要加上 PyTorch 自己的索引，见[安装 PDF 扩展](../installation-pdf.md)）。此外，PATH 上需要有 Pandoc **3.11 或更新版本**。不需要 Java。
 2. 模型（约 500 MB）在第一次运行时下载。
 3. 在跑更长的内容之前先读前两页；在为整份翻译付费之前，至少读一遍 `source.md` 里的标题。它们会成为目录。
 
@@ -36,7 +36,7 @@ python make_book.py --book_name paper.pdf --to-epub --use_context session
 | `--ocr-lang LANGS` | 配合 `--pdf-ocr`：OCR 引擎要识别的语言，用引擎自己的代码。`auto` 在 Mac 上选 ocrmac，其他系统上选 rapidocr；pdf 扩展把两者都装好了，都不需要下载任何东西。测量数据见[选择 OCR 引擎](pdf-ocr-engines.md)。各引擎的代码：rapidocr 用 `ch`、`en`、`latin`；easyocr 用 `ch_sim`、`ja`、`ko`；ocrmac 用 `zh-Hans`、`ja-JP`。在 BCP-47 标签前加 `iso:`（`iso:zh`、`iso:ja`、`iso:zh-Hant`）在所有引擎上都有效，所以不确定会用哪个引擎时，这是稳妥的写法。rapidocr 没有 `ch_sim`：中文请写 `iso:zh`。rapidocr 每次运行只识别一种语言，取第一个。运行时会打印实际使用的引擎和语言。 |
 | `--ocr-engine ENGINE` | 配合 `--pdf-ocr`：由哪个 OCR 引擎读取页面：`auto`（默认；取 ocrmac、rapidocr、easyocr 中第一个已安装的）、`rapidocr`、`ocrmac`（macOS）、`easyocr` 或 `tesseract`。指定的引擎没有安装时，在读取任何页面之前就会被拒绝。该选哪个，有测量结果：[选择 OCR 引擎](pdf-ocr-engines.md)。 |
 | `--device auto\|cpu\|cuda\|mps\|xpu` | 模型在哪里运行。`auto` 会检测 CUDA 或 MPS，找不到就退回 CPU。CPU 得到的文字完全一样，只是更慢。 |
-| `--pages 12-30` | 只处理这些页，从 1 开始编号（也可以写 `1,3,5-7`）。这本书会有自己的名字：`<name>_pages-12-30_book/`、`<name>_pages-12-30_bilingual.epub`。 |
+| `--pages 12-30` | 只处理这些页，从 1 开始编号（也可以写 `1,3,5-7`）。重叠的范围只读一次。这本书会有自己的名字：`<name>_pages-12-30_book/`、`<name>_pages-12-30_bilingual.epub`。 |
 | `--no-formula-images` | 把行间公式留作 `<!-- formula-not-decoded -->` 占位符。几乎用不到：解析器从不读取公式，没有这些图片，数学内容就没了。 |
 | `--pdf-image-dpi N` | 插图的清晰度，按 PDF 自身页面尺寸计算的每英寸点数（72 到 600）。默认 200：在平板或高像素密度的电子书阅读器上足够清晰；小一些的书用 150，带细小标注的插图用 300。换一个值重跑，只会重画插图，提取结果和译文都保留。公式有自己的分辨率，不受影响。如果一张插图只是一幅嵌入的图片，而且这幅图片自己的分辨率更低，就保留它自己的分辨率；任何插图都不会超过 560 万像素。 |
 | `--img-model MODEL` | 根据页面图像纠正区域角色的视觉模型。只有在这里指定，或在提供方条目的 `img_model` 中指定时才开启；绝不会退而使用翻译模型。`none` 关闭条目里指定的模型。见[用视觉模型纠正区域角色](#用视觉模型纠正区域角色)。 |
@@ -68,7 +68,7 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 
 - **有什么不同。** Datalab 自己识别扫描页、插图和每一个公式，包括行内公式：它们以 LaTeX 返回，EPUB 里显示为 MathML。本机不运行任何模型，所以不需要 PDF 扩展；Pandoc 仍然需要。
 - **花费。** 由 Datalab 按页计费（balanced 模式约每页 0.3 美分；一本 507 页的扫描教材花了 1.52 美元）。PDF 会上传到 Datalab。
-- **不适用的参数。** `--pdf-ocr`、`--ocr-replace-layer`、`--ocr-engine`、`--ocr-lang`、`--device`、`--img-model`、`--no-formula-images` 和 `--pdf-image-dpi` 都是 docling 的设置，与 Datalab 一起使用会被拒绝。`--pages` 可用。重跑会复用已有的转换；换一个 `--pages` 就是一次新的转换。
+- **不适用的参数。** `--pdf-ocr`、`--ocr-replace-layer`、`--ocr-engine`、`--ocr-lang`、`--device`、`--img-model`、`--no-formula-images` 和 `--pdf-image-dpi` 都是 docling 的设置，与 Datalab 一起使用会被拒绝。`--pages` 可用。重跑会复用已有的转换；换一个 `--pages` 就是一次新的转换。Datalab 忙的时候，运行会等待并再次询问；如果你中途停下，重跑会继续等同一次转换，不会再付一次钱。
 - **`source.md` 里要看什么。** Datalab 的模型会在每张图后面写一段对图的描述；它会被保留并翻译，不想要就在 `source.md` 里删掉这些段落。标题层级是 Datalab 猜的：完整运行前先改好。被分页截断的段落，在没有其他解释时会接回去；页眉会被去掉。
 - **Datalab 已经生成的 Markdown 文件**可以直接交给 `--to-epub`：`--book_name book.md --to-epub`。它的分页符会被读成页标记，不运行任何引擎。
 
@@ -95,8 +95,8 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 
 ### 提取之前
 
-- **`Pandoc is required for --to-epub. Install it and make sure pandoc is on PATH.`** 从 [pandoc.org](https://pandoc.org/installing.html) 安装 Pandoc 3.1.12 或更新版本。
-- **`pandoc 3.1.3 is too old for EPUB export; Pandoc 3.1.12 or newer is required …`** 你的 Pandoc 来自 apt（Ubuntu 24.04 自带 3.1.3，Debian 13 自带 3.1.11）。安装官方发布版，并把它放在 PATH 的最前面；这行信息还提到了另一种办法：在 `python -m book_maker.pipeline` 的子命令之前加上 `--pandoc PATH`。
+- **`Pandoc is required for --to-epub. Install it and make sure pandoc is on PATH.`** 从 [pandoc.org](https://pandoc.org/installing.html) 安装 Pandoc 3.11 或更新版本。
+- **`pandoc 3.1.3 is too old for EPUB export; Pandoc 3.11 or newer is required …`** 你的 Pandoc 太旧，常见原因是它来自 apt（Ubuntu 24.04 自带 3.1.3，Debian 13 自带 3.1.11）。安装官方发布版，并把它放在 PATH 的最前面；这行信息还提到了另一种办法：在 `python -m book_maker.pipeline` 的子命令之前加上 `--pandoc PATH`。
 - **`Reading a PDF needs the pdf extra, which is not installed. …`** 在克隆的仓库里运行 `pip install ".[pdf]"`；从 PyPI 安装则运行 `pip install "bbook_maker[pdf]"`（[安装 PDF 扩展](../installation-pdf.md)的第 3 步）。
 - **`--device cuda was asked for, but the installed PyTorch is a CPU-only build.`** 按 CUDA 的方式重新安装。**`… but this machine has no cuda accelerator available.`** 改用 `--device cpu` 或 `--device auto`。
 - **`--parallel-workers is not supported with --use_context session …`** 二者选其一。
@@ -108,10 +108,13 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 - **`--pdf-parser datalab does not run docling, and these options only configure docling: …`** 去掉它列出的参数。
 - **`… apply only to PDF input.`** 对 Markdown 文件用了 PDF 参数；去掉它。
 - **`The page selection is out of order. List pages from first to last.`** `--pages 5,1`；写成 `--pages 1,5`。这次什么都没有读取。
-- **`Error: translate failed: No API key for the openai endpoint. Pass --key, or set one of: …`** 这次运行要读取 PDF，而翻译没有 key。这次什么都没有读取；给出 key 后重跑。
+- **`Requested page N exceeds the last page (M).`** PDF 的页数比 `--pages` 要求的少。这次什么都没有读取。
+- **`The target language tag is unknown. Use a language code for --language …`** EPUB 用代码记录语言，而 `--language` 写的名称在表里查不到。请写成 `TAG:NAME`，例如 `--language "tlh:Klingon"`。
+- **`Error: translate failed: No API key for the openai endpoint. At https://…, pass --key or set BBM_API_KEY, …`** 这次运行要读取 PDF，而翻译没有 key。这行信息会写出地址，以及为它读取哪些变量。这次什么都没有读取；给出 key 后重跑。
 
 ### 提取期间
 
+- **`--ocr-lang has no effect without --pdf-ocr.`**（或 `--ocr-engine …`）读取的是页面自带的文字层。如果你想要的是 OCR，加上 `--pdf-ocr`。
 - **`N of M selected pages have no text layer (page(s) …); rerun with --pdf-ocr to read them with the OCR models.`** 这份 PDF（或其中一部分）是扫描件。加上 `--pdf-ocr`。
 - **`No --ocr-lang given: the OCR engine reads its own default languages, which may not be the pages'; …`** 随后是 **`OCR engine: rapidocr (docling's choice on this install), languages: the engine's defaults.`** 检查 `source.md`。如果扫描件不是中文或英文，用 `--ocr-lang` 重跑；包会被重新读取。
 - **`The parser produced no text for a document whose pages have no text layer; the OCR pass returned pictures only.`** 或 **`Warning: no text was recognised on page(s) …`** 引擎认不出这种文字。用 `--ocr-lang` 指定页面的语言后重跑。
@@ -122,6 +125,10 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 - **`OCR: replacing the embedded text layer on every page (--ocr-replace-layer)`** 提示信息。没有 `--ocr-lang` 时，后面还会跟着语言提示。
 - **`page N: the OCR engine read nothing where the PDF carried a text layer; …`** 在 `--ocr-replace-layer` 下，这一页的识别结果为空，它就保持为空页：不会拿原来的文字层来顶替。这行信息也会写进清单的限制说明；超过十页后，其余的只计数（`... and N more`）。用 `--ocr-lang` 指定页面的语言后重跑，或者去掉 `--ocr-replace-layer` 以保留文字层。
 - **`The OCR engine read nothing on any selected page, and with --ocr-replace-layer the PDF's text layer is not used, so there is nothing to translate; …`** 运行在任何翻译付费之前停止。清单会记录这次失败的尝试：原因、空白页和所用的设置。常见原因是 `--ocr-lang` 写错了，或者扫描件的语言不在引擎的默认语言之内却没有写 `--ocr-lang`。写对语言后重跑，或者去掉 `--ocr-replace-layer` 以保留文字层。
+- **`Docling returned no text on selected pages: […]`** 这些页是空白的，或者只有图片。如果你认为那里应该有文字，到 PDF 里看一看。
+- **`Docling omitted selected pages: […]`** 或 **`Docling did not convert the complete document (…). …`** 提取不完整，所以运行在翻译之前停下。用 `--pages` 单独试一试它点名的页。
+- **`Some text spans a page-selection boundary; check the first and last paragraphs of each range.`** 提示信息。有一段文字从所选的页延续到了所选范围之外的页，所以它可能被截断，或者多出几个词。
+- **`Extraction submission outcome is unknown; do not resubmit until the provider job is checked.`** 把 PDF 发往 Datalab 的过程中连接断了。这个任务可能已经存在并计费，所以请先到你的 Datalab 账户里看一看。
 - **`N item(s) carry no page number; they are placed after the last page in source.md.`** 很少见。docling 返回了不属于任何页面的条目。它们在 `source.md` 末尾的 `<!-- unplaced -->` 下面，在阅读顺序中的位置已经丢失。翻译之前，把它们移到该在的位置，或者删掉。
 - **`… has no model for the OCR language 'ch_sim'. …`** 引擎不认识这个代码；信息里列出了它认识的代码。在 rapidocr 上，中文请写 `iso:zh`。这次什么都没有读取。
 - **`… did not read the probe image (…); image steps are skipped this run.`** 这个图像模型在那个端点上看不到图片。提取会继续，使用 docling 自己的标签。
@@ -142,6 +149,7 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 - **`Reusing the extraction made with docling … on …; this run would use docling … on …. Delete the bundle directory to extract again.`** 提示信息。这份提取结果来自另一个设备或另一个 docling 版本。
 - **`The extraction may hold text that is not the book's: … Read source.md before translating; nothing was removed.`** 页眉、在分页处重复出现的短行、在分页处重复的标题，或者一页里反复出现的同一行。什么都没有改动：到 `source.md` 里看看这行信息列出的例子，在为翻译付费之前，删掉不属于这本书的内容。
 - **`… is outside the book's folder, so it was not copied; the reference stays as text.`** 交给 `--to-epub` 的 Markdown 文件引用了它所在目录之外的一张图片。这张图片不会进入书里；它的引用保留为文字。
+- **`… local file link '…' cannot be packaged in the EPUB; use an internal anchor or a web link`** Markdown 里有一个链接指向你磁盘上的文件。只有图片能装进书里。在 `source.md` 里改掉这个链接，或者把它改成普通文字，然后重跑。
 
 ### 翻译与导出
 
@@ -150,9 +158,10 @@ python make_book.py --book_name scan.pdf --to-epub --pdf-parser datalab --pages 
 - **`Error: translate failed: The saved translation in … was started under an earlier built-in prompt and cannot be continued under the current one. …`** 这次中断的翻译出自本工具的旧版本，它的内置提示词与现在不同。用那个版本把它翻完，或者删掉这行信息点名的文件，重新翻译这本书。中断时还什么都没保存的包会直接重新翻译，不会出现这行信息。
 - **`Error: translate failed: The saved translation needs …. Put the missing files back to resume the run.`** 翻译时用到的包内文件（一张图片）被删掉了。把它放回去再重跑。
 - **`Error: translate failed: The endpoint refused the request: …`** key 被拒、账户没有余额、端点不提供这个模型。运行立刻停止，已保存的部分会保留；排除原因后重跑即可继续。
+- **`Error: … The unfinished translation may not match book_bilingual.md. …`** 你对一本翻译中断的书运行了 `export` 或 `punctuation`。把 `book_bilingual.md` 移开，重跑原来的命令把翻译做完，再运行这一步。
 - **`Error: … Bilingual Markdown was edited; rebuild the EPUB from it with: python -m book_maker.pipeline export <name>_book, then copy <name>_book/book_bilingual.epub over <name>_bilingual.epub.`** 你手工编辑了 `book_bilingual.md`。这是允许的，但运行不会覆盖它。按这行信息说的做两步（信息里带有完整路径）：导出会根据你的修改在工作目录里重新生成成书，复制则把它放到 PDF 旁边；见[手工修补译文](#手工修补译文)。如果想重新翻译，删除 `book_bilingual.md`。
 - **`Error: export failed: The translation is complete and saved, but the EPUB cannot be built from it: missing link target '…' at line N of <name>_book/book_bilingual.md. Edit that line, then rebuild with: python -m book_maker.pipeline export <name>_book, then copy <name>_book/book_bilingual.epub over <name>_bilingual.epub.`** 某段译文写出了 EPUB 生成器会当作 Markdown 结构来读的内容：这里 `[PEAA] (…)` 回来时成了 `[PEAA](…)`，即指向一个不存在的文件的链接。每个问题一句；找不到行号时，给出的是检查自己的位置（`block N under heading "…"`）。不会重新翻译：改好 `book_bilingual.md` 的那一行，再按这行信息做两步；见[手工修补译文](#手工修补译文)。
-- **`Error: export failed: The translation is complete and saved, but the EPUB was not written: it would carry …, which is not one of the book's own files. …`** 生成的归档里有一个不属于这本书的文件：`book_bilingual.md` 里的原始 HTML 指向了书所在文件夹之外的文件。EPUB 没有发布。删掉那处引用，再运行这行信息给出的导出命令。
+- **`Error: export failed: The translation is complete and saved, but the EPUB was not written: it would carry …, which is not one of the book's own files. …`** 生成的归档里有一个不属于这本书的文件，因为 `book_bilingual.md` 里有内容引用了它。EPUB 没有发布。删掉那处引用，再运行这行信息给出的导出命令。
 - **`EPUB navigation is invalid: …`** 这些标题构不成可用的目录。在 `source.md` 里修正标题层级（一个 `#` 文档标题，然后是 `##`、`###`）后重跑。
 - **`Interrupted. Rerun the same command to resume.`** 按了 Ctrl+C。重跑即可；已完成的阶段不会重复。
 

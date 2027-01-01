@@ -105,7 +105,9 @@ def completed(markdown=MARKDOWN, images=None, **extra):
 @pytest.fixture
 def pdf(tmp_path):
     path = tmp_path / "book.pdf"
-    path.write_bytes(b"%PDF-1.7\n%fake\n")
+    from pipeline_helpers import write_pdf
+
+    write_pdf(path, ["A page."] * 25)
     return path
 
 
@@ -340,7 +342,7 @@ def test_an_invalid_request_is_fatal(bundle, pdf, pandoc):
         post=[FakeResponse(status_code=422, payload={}, text="bad page_range")]
     )
     with pytest.raises(PipelineError) as refused:
-        extract(bundle, pdf, session, pandoc, page_range="900-901")
+        extract(bundle, pdf, session, pandoc, page_range="1-2")
     assert "rejected the request" in refused.value.detail
     assert not bundle.work_file(EXTRACTION_JOB).exists()
 

@@ -1,4 +1,5 @@
 import argparse
+import math
 import os
 import sys
 from book_maker.provider_loader import provider_notices
@@ -13,10 +14,10 @@ from book_maker.compat import (
     CONTEXT_AWARE_BOOK_TYPES,
     DEFAULT_EXCLUDE_TRANSLATE_TAGS,
     DRY_RUN_RULES,
-    NEVER_CLASSIFIES,
     PARALLEL_SESSION_REFUSAL,
     PLAN_AUTO_FORMAT,
     SOURCE_LANG_FORMATS,
+    TAG_RESUME,
     TO_EPUB_BOOK_TYPES,
     _route_can_session_classify,
     check_compatibility,
@@ -34,8 +35,9 @@ from book_maker.compat import (
 )
 from book_maker.loader import BOOK_LOADER_DICT
 from book_maker.legacy_cli import translate_legacy_argv
-from book_maker.loader.classify import can_session_classify
+from book_maker.loader.classify import PendingClassifier, can_session_classify
 from book_maker.loader.ledger import PlanLedgerError
+from book_maker.loader.epub_loader import EpubProgressError
 from book_maker.loader.plan import (
     GENERAL_GROUP_MAX_UNITS,
     SESSION_BUDGET_CEILING,
@@ -96,7 +98,11 @@ from book_maker.translator import (
 from book_maker.redaction import redact
 from book_maker.translator.base_translator import Base, builtin_pair
 from book_maker.session_context import checkpoint_handoffs
-from book_maker.request_retry import refusal_message, refused_by_provider
+from book_maker.request_retry import (
+    RequestRefused,
+    refusal_message,
+    refused_by_provider,
+)
 from book_maker.translator.claude_batch import BatchFailed
 from book_maker.utils import LANGUAGES, TO_LANGUAGE_CODE, parse_language_spec
 
@@ -185,7 +191,9 @@ def prompt_adoption_line(prompt_config, translate_model, api_format):
         # instruction after the template. An operator whose template says
         # "translate the sentence below" is writing about something else than
         # what arrives, and nothing said so.
-        notes.append("your `{text}` carries the batch JSON on a grouped request")
+        notes.append(
+            "on a grouped request, your `{text}` holds the whole group of paragraphs, not one"
+        )
     if ignored:
         notes.append(
             f"{' and '.join(ignored)} ignored — the {api_format} route "
@@ -491,19 +499,17 @@ def resolve_plan_mode(
     return "model", reason
 
 
-def preview_classify_choice(options, run):
-    """The classify choice `main` will make, without a key (or SystemExit)."""
-    from book_maker.endpoints import resolve_classify_endpoint
+def _plans_with_model(mode, auto, tags_given):
+    return mode == "model" or (auto and not tags_given)
 
-    return resolve_classify_endpoint(
-        options,
-        run,
-        getattr(options, "provider_route", None),
-        with_key=False,
+
+def _named_classifier(options):
+    return options.classify_model or getattr(
+        getattr(options, "provider_route", None), "classify_model", None
     )
 
 
-def preview_endpoint(options):
+def preview_endpoint(options, *, include_provider=False):
     """`(api format, translator class)` the real run would resolve.
 
     `--plan-dry-run` returns before `resolve_endpoint` is reached, so the
@@ -517,23 +523,22 @@ def preview_endpoint(options):
     left the flag out an OpenAI one: `--model claude-sonnet-4-6` previewed
     the schema route, which is the one route that run never takes.
 
-    A command whose route cannot be resolved at all keeps the preview's
-    default. The refusal belongs to the run that resolves an endpoint, and a
-    dry run resolves none — it spends nothing and is not the place to learn
-    that two model flags were named.
+    Never report a default route for a command the run refuses.
     """
     try:
-        choice = resolve_run_endpoint(argparse.Namespace(**vars(options)))
+        copy = argparse.Namespace(**vars(options))
+        choice = resolve_run_endpoint(copy)
     except SystemExit:
-        return PLAN_AUTO_FORMAT, FORMAT_DICT.get(PLAN_AUTO_FORMAT)
-    return choice.api_format, choice.translator_class
+        return (None, None, None) if include_provider else (None, None)
+    result = (choice.api_format, choice.translator_class)
+    return (*result, _named_classifier(copy)) if include_provider else result
 
 
 class _AsksNothing(Exception):
     pass
 
 
-def endpoint_preview_lines(options):
+def endpoint_preview_lines(options, *, tags_given=None):
     """`Classifier: ...` and `Image model: ...`, as the run would resolve them.
 
     The same resolvers the run calls (`book_maker.endpoints`), on a copy of
@@ -545,20 +550,23 @@ def endpoint_preview_lines(options):
         is_jev_wire,
         resolve_classify_endpoint,
         resolve_image_endpoint,
-        run_choice,
     )
 
     copy = argparse.Namespace(**vars(options))
     try:
         run = resolve_run_endpoint(copy)
-    except SystemExit:
-        run = run_choice("", copy.api_base, None, PLAN_AUTO_FORMAT)
+    except SystemExit as err:
+        return [f"Endpoint: refused: {redact(str(err))}"]
     provider = getattr(copy, "provider_route", None)
     lines = []
-    mode = getattr(copy, "plan_classify", None)
+    mode, auto = resolve_classify_mode(copy, "epub")
+    if tags_given is None:
+        tags_given = copy.translate_tags is not None
     try:
-        if mode in NEVER_CLASSIFIES:
-            raise _AsksNothing(mode)
+        if not _plans_with_model(mode, auto, tags_given) or (
+            auto and not _named_classifier(copy) and run.api_format not in LLM_FORMATS
+        ):
+            raise _AsksNothing
         choice = resolve_classify_endpoint(copy, run, provider, with_key=False)
         model = choice.model or "the run's model"
         line = f"Classifier: {model} at {choice.where()} ({choice.source})"
@@ -570,7 +578,7 @@ def endpoint_preview_lines(options):
             line += f" gate {gate:g}"
         lines.append(line)
     except _AsksNothing:
-        lines.append(f"Classifier: none (--plan-classify {mode} asks nothing)")
+        lines.append("Classifier: none (no questions in this mode)")
     except SystemExit as err:
         lines.append(f"Classifier: refused: {err}")
     try:
@@ -600,9 +608,8 @@ def deprecation_notices(options, given):
         )
     if given.poetry_group_size:
         notices.append(
-            "--poetry-group-size: general grouping and the session handoff "
-            "cover poetry now, and the units cap is --max-batch-units. It "
-            "still shapes verse windows, but it is on its way out."
+            "--poetry-group-size: deprecated; it has no effect. "
+            "Use --max-batch-units to limit general grouping."
         )
     return notices
 
@@ -616,6 +623,29 @@ NO_THINKING_HELP = (
     " A small model may answer a very short text, such as a title, with a remark "
     "instead of a translation when it cannot think."
 )
+
+
+def _test_count(value):
+    count = int(value)
+    if count < 1:
+        raise argparse.ArgumentTypeError("--test_num must be positive")
+    return count
+
+
+def _interval(value):
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError("--interval must be finite and nonnegative")
+    return seconds
+
+
+class NonblankEndpointValue(argparse.Action):
+    """Reject a typed empty value without changing old parser defaults."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if not values.strip():
+            raise argparse.ArgumentError(self, "a nonempty value is required")
+        setattr(namespace, self.dest, values)
 
 
 def build_parser():
@@ -633,31 +663,34 @@ def build_parser():
         "--key",
         "--api_key",
         dest="key",
-        type=str,
+        action=NonblankEndpointValue,
         default="",
         help="API key for the endpoint (--api_key is the same flag). Several "
         "comma-separated keys are rotated to go beyond per-key rate limits. "
-        "Falls back to $BBM_API_KEY, then to the format's conventional "
-        "variable ($OPENAI_API_KEY, $ANTHROPIC_API_KEY)",
+        "Falls back to $BBM_API_KEY, then to the variable of the vendor whose "
+        "own address is called ($OPENAI_API_KEY at OpenAI, $ANTHROPIC_API_KEY "
+        "at Anthropic); a vendor's variable is never sent to another address",
     ).credential_env = "BBM_API_KEY"
     parser.add_argument(
         "--test",
         dest="test",
         action="store_true",
-        help="only the first 10 paragraphs will be translated, for testing",
+        help="translate only the beginning of the book, for testing: 10 units, or --test_num",
     )
     parser.add_argument(
         "--test_num",
         dest="test_num",
-        type=int,
+        type=_test_count,
         default=10,
-        help="how many paragraphs will be translated for testing",
+        help="how many units --test translates: paragraphs of an EPUB or Markdown book, "
+        "lines of a TXT file or a PDF read as text, subtitles of an SRT file. "
+        "Default: 10",
     )
     parser.add_argument(
         "-m",
         "--model",
         dest="model",
-        type=str,
+        action=NonblankEndpointValue,
         default=None,
         metavar="MODEL",
         help="model id, exactly as the endpoint names it (e.g. gpt-5-mini, "
@@ -712,7 +745,7 @@ def build_parser():
         "--api_base",
         metavar="API_BASE_URL",
         dest="api_base",
-        type=str,
+        action=NonblankEndpointValue,
         help="endpoint to translate against, e.g. https://api.openai.com/v1, "
         "https://api.anthropic.com, a gateway, or http://localhost:11434/v1 "
         "for ollama. Defaults to the format's official host",
@@ -720,13 +753,14 @@ def build_parser():
     parser.add_argument(
         "--provider",
         dest="provider",
-        type=str,
+        action=NonblankEndpointValue,
         default="",
         help="named endpoint from bbm_providers.json (this directory) or "
-        "~/.bbm/providers.json: its base_url, api_style, default_models and "
-        "env_key stand in for --api_base, --api_format, --model and the key. "
-        "Set env_key_only to true to skip format key fallbacks. "
-        "Anything you pass explicitly wins",
+        "~/.bbm/providers.json, or, for a name in neither, from the example "
+        "file shipped with the tool: its base_url, api_style, default_models "
+        "and env_key stand in for --api_base, --api_format, --model and the "
+        "key. Set env_key_only to use just that variable for the main "
+        "endpoint. Anything you pass explicitly wins",
     )
     parser.add_argument(
         "--exclude_filelist",
@@ -776,11 +810,8 @@ def build_parser():
         dest="poetry_group_size",
         type=poetry_group,
         default=None,
-        help="deprecated: general grouping and the session handoff cover "
-        "poetry now, and the units cap is --max-batch-units. Still honoured "
-        "-- plan mode gives consecutive short lines one translation request, "
-        "at most this many per request (default 8; ~500 characters per "
-        "request either way) -- but it warns, and it is on its way out",
+        help="deprecated, has no effect: plan mode groups short lines like any "
+        "other text. The cap on a group is --max-batch-units",
     )
     parser.add_argument(
         "--plan-classify",
@@ -792,14 +823,13 @@ def build_parser():
         default="auto",
         help="coverage-complete plan mode (epub only): partition the whole "
         "book, then decide which tag signatures are worth translating. "
-        "'auto' (default): plan the book as 'model' when it is an epub — "
-        "over structured output where the endpoint is verified to apply a "
-        "strict JSON schema, and otherwise over a plain conversation "
-        "(exact skip/translate/unsure replies; unsure and anything "
-        "unparsable translate) on any route that can hold one, the codex "
-        "route included. Only a route with no conversation at all falls "
-        "back to the --translate-tags selection; a plan that cannot be "
-        "completed falls back to that selection too. "
+        "'auto' (default): plan an epub as 'model' on the openai, groq, xai, "
+        "litellm and codex formats — over structured output where the "
+        "endpoint is verified to apply a strict JSON schema, and otherwise "
+        "over a plain conversation (exact skip/translate/unsure replies; "
+        "unsure and anything unparsable translate). The other formats plan "
+        "in auto only with a --classify-model; without one, and when a plan "
+        "cannot be completed, the --translate-tags selection is translated. "
         "'none': no plan — translate the --translate-tags "
         "selection as usual. "
         "'all': translate the whole partition, no classification, no plan "
@@ -813,7 +843,7 @@ def build_parser():
     parser.add_argument(
         "--classify-model",
         dest="classify_model",
-        type=str,
+        action=NonblankEndpointValue,
         default="",
         metavar="MODEL",
         help=HELP_CLASSIFY_MODEL,
@@ -821,7 +851,7 @@ def build_parser():
     parser.add_argument(
         "--classify-base-url",
         dest="classify_base_url",
-        type=str,
+        action=NonblankEndpointValue,
         default="",
         metavar="URL",
         help=HELP_CLASSIFY_BASE_URL,
@@ -829,7 +859,7 @@ def build_parser():
     parser.add_argument(
         "--classify-key",
         dest="classify_key",
-        type=str,
+        action=NonblankEndpointValue,
         default="",
         metavar="KEY",
         help=HELP_CLASSIFY_KEY,
@@ -848,7 +878,7 @@ def build_parser():
     parser.add_argument(
         "--plan-classify-model",
         dest="plan_classify_model",
-        type=str,
+        action=NonblankEndpointValue,
         default="",
         help=argparse.SUPPRESS,
     )
@@ -1047,9 +1077,8 @@ off. Minimum 1.
         "reads on pages with no text layer (every page with "
         "--ocr-replace-layer), comma-separated, in the engine's "
         "own codes (rapidocr: ch, en, latin; easyocr: ch_sim, ja, ko; ocrmac: "
-        "zh-Hans, ja-JP) or as iso: tags (iso:zh); rapidocr, the default "
-        "engine on macOS and CPU, reads only the first language and takes "
-        "iso:zh, not ch_sim; the run names the engine and languages it used. "
+        "zh-Hans, ja-JP) or as iso: tags (iso:zh); rapidocr "
+        "reads only the first language and takes iso:zh, not ch_sim; the run names the engine and languages it used. "
         "Without it the engine reads its own default languages and a scanned "
         "page in another script comes out wrong.",
     )
@@ -1073,6 +1102,7 @@ off. Minimum 1.
     parser.add_argument(
         "--img-model",
         dest="img_model",
+        action=NonblankEndpointValue,
         default=None,
         metavar="MODEL",
         help=HELP_IMG_MODEL,
@@ -1080,6 +1110,7 @@ off. Minimum 1.
     parser.add_argument(
         "--img-base-url",
         dest="img_base_url",
+        action=NonblankEndpointValue,
         default=None,
         metavar="URL",
         help=HELP_IMG_BASE_URL,
@@ -1087,6 +1118,7 @@ off. Minimum 1.
     parser.add_argument(
         "--img-key",
         dest="img_key",
+        action=NonblankEndpointValue,
         default=None,
         metavar="KEY",
         help=HELP_IMG_KEY,
@@ -1122,7 +1154,7 @@ off. Minimum 1.
         "--translation-metadata",
         dest="translation_metadata",
         action="store_true",
-        help="write a small bbm_translation_metadata.json into the book: the model, the date, and the checksum of a --glossary file (whose text is embedded alongside). Nothing else — no command line, endpoint or paths, and no package metas. Plan-mode and session runs write it by themselves; this flag adds it to a plain tag-mode run. --no_disclosure turns it off too",
+        help="write a small bbm_translation_metadata.json into the book: the model, the date, and the checksum of a --glossary file (whose text is embedded alongside, on a route that reads it). Nothing else — no command line, endpoint or paths, and no package metas. Plan-mode and session runs write it by themselves; this flag adds it to a plain tag-mode run. --no_disclosure turns it off too",
     )
     parser.add_argument(
         "--use_context",
@@ -1228,7 +1260,7 @@ off. Minimum 1.
     )
     parser.add_argument(
         "--model_list",
-        type=str,
+        action=NonblankEndpointValue,
         dest="model_list",
         help="several model IDs to rotate across, comma-separated, to spread "
         "rate limits. Kept for compatibility with older commands; a single "
@@ -1238,13 +1270,14 @@ off. Minimum 1.
         "--batch",
         dest="batch_flag",
         action="store_true",
-        help="Enable batch translation using ChatGPT's batch API for improved efficiency",
+        help="OpenAI's Batch API. No book type supports it at present, and the "
+        "run stops and says so. For Anthropic's, see --batch-api",
     )
     parser.add_argument(
         "--batch-use",
         dest="batch_use_flag",
         action="store_true",
-        help="Use pre-generated batch translations to create files. Run with --batch first before using this option",
+        help="the second step of --batch; stops the run like it",
     )
     parser.add_argument(
         "--batch-api",
@@ -1254,14 +1287,15 @@ off. Minimum 1.
         "translation through Anthropic's Message Batches API at half the "
         "price. One run collects every request, submits them as a batch, "
         "waits for it (usually minutes, at most 24 hours) and writes the "
-        "book; an interrupted run resumes the same batch. Requests the "
-        "batch did not answer usably, and the repair of a misaligned reply, "
-        "are sent live. Not with --use_context; --parallel-workers is set "
+        "book; an interrupted run resumes the same batch, with --batch-api "
+        "again. Replies the batch did not give usably, and the repair of a "
+        "misaligned reply, are sent live; a refusal or an invalid request "
+        "stops the run and keeps the batch's record. Not with --use_context; --parallel-workers is set "
         "aside.",
     )
     parser.add_argument(
         "--interval",
-        type=float,
+        type=_interval,
         default=0.01,
         help="seconds to wait between requests, e.g. 0.1 for 100ms. Only the "
         "gemini format paces itself with it; every other route ignores it. "
@@ -1275,9 +1309,8 @@ off. Minimum 1.
         help="translate several EPUB chapters (or Markdown batches and "
         "sections) at once; 2-4 is the useful range. Default: 1. Refused "
         "with --use_context session, whose one history cannot be shared, "
-        "and on the codex format, whose one thread cannot. Note that a "
-        "parallel run cannot be stopped promptly: every chapter is "
-        "dispatched before the first one finishes",
+        "and on the codex format, whose one thread cannot. On an "
+        "interrupt or a failure no further chapter is started",
     )
     parser.add_argument(
         "--extra_body",
@@ -1338,7 +1371,20 @@ def credential_options(parser):
 
 
 def parse_args(argv):
-    return build_parser().parse_args(argv)
+    parser = build_parser()
+    options, unknown = parser.parse_known_args(argv)
+    if unknown:
+        # argparse normally includes every value after a misspelled key.
+        flag = unknown[0].partition("=")[0]
+        parser.error(
+            "unrecognized arguments: "
+            + (flag if flag.startswith("--") else "<argument>")
+        )
+    if options.model_list and not any(
+        item.strip() for item in options.model_list.split(",")
+    ):
+        parser.error("--model_list needs a model name")
+    return options
 
 
 # The PDF route's retired spellings. `--with-ocr` named a thing that no
@@ -1384,7 +1430,7 @@ def message_batch_state_path(loader):
     return state_path_beside(loader.bin_path)
 
 
-def attach_message_batches(loader):
+def attach_message_batches(loader, *, environment_base=False):
     """`--batch-api`: route the loader's translator through a batch queue."""
     from book_maker.translator.claude_batch import BatchFailed, ClaudeBatchQueue
 
@@ -1392,7 +1438,10 @@ def attach_message_batches(loader):
     path = message_batch_state_path(loader)
     try:
         queue = ClaudeBatchQueue(
-            path, endpoint=translator.api_url, model=translator.model
+            path,
+            endpoint=translator.api_url,
+            model=translator.model,
+            environment_base=environment_base,
         )
     except BatchFailed as err:
         print(f"[bold red]Error: {escape(str(err))}[/bold red]")
@@ -1594,7 +1643,10 @@ def _run_command(argv, markdown_loader_class):
         # optimistic one — and the notice names both numbers.
         from book_maker.loader.plan import derived_token_budget, plan_budget_notice
 
-        dry_format, dry_model = preview_endpoint(options)
+        dry_format, dry_model, dry_classifier = preview_endpoint(
+            options, include_provider=True
+        )
+        dry_mode, dry_auto = resolve_classify_mode(options, "epub")
         dry_facts = run_facts(
             options,
             given,
@@ -1602,8 +1654,12 @@ def _run_command(argv, markdown_loader_class):
             api_format=dry_format,
             translate_model=dry_model,
             batch_units=batch_units,
-            # C32 asks it; the preview is an epub by construction
-            classify_mode=resolve_classify_mode(options, "epub")[0],
+            classify_mode=dry_mode,
+            plan_auto=dry_auto,
+            classifier_resolved=_plans_with_model(
+                dry_mode, dry_auto, translate_tags_given
+            )
+            and bool(dry_classifier),
         )
         dry_route = "session" if options.context_mode == "session" else None
         if accumulated_num_given:
@@ -1644,7 +1700,7 @@ def _run_command(argv, markdown_loader_class):
             print(compact_budget_notice(options.context_compact_at))
         # Which endpoints the run would ask, resolved as the run resolves
         # them, without a key (a dry run needs no credentials).
-        for line in endpoint_preview_lines(options):
+        for line in endpoint_preview_lines(options, tags_given=translate_tags_given):
             print(escape(line))
         # What this preview cannot know: whether the real run will be in plan
         # mode at all, and how far the endpoint will be trusted with one
@@ -1691,18 +1747,12 @@ def _run_command(argv, markdown_loader_class):
     # Which mode --plan-classify and --classify-model asked for. Resolved
     # here because the compatibility table asks about it.
     classify_mode, plan_auto = resolve_classify_mode(options, book_type)
-    # Who will classify (`--classify-model`, the provider's classify_model,
-    # else the run's own translator), resolved here without a key because
-    # rows depend on it (A10, A11, C35, and whether `auto` plans on a route
-    # that could not classify by itself). A choice that cannot be made is
-    # refused now, in its own words.
-    previewed_classify_choice = None
-    if book_type == "epub" and classify_mode not in NEVER_CLASSIFIES:
-        try:
-            previewed_classify_choice = preview_classify_choice(options, run)
-        except SystemExit as err:
-            print(f"[bold red]Error: {escape(redact(str(err)))}[/bold red]")
-            sys.exit(1)
+    # The compatibility rules need to know who could answer, not how
+    # to reach them. A checkpoint can still make the endpoint unnecessary.
+    asks_model = book_type == "epub" and _plans_with_model(
+        classify_mode, plan_auto, translate_tags_given
+    )
+    separate = asks_model and bool(_named_classifier(options))
 
     # The compatibility table: every combination that would be paid for and
     # then wasted, degraded or ignored. After the endpoint is resolved (the
@@ -1717,7 +1767,8 @@ def _run_command(argv, markdown_loader_class):
         classify_mode=classify_mode,
         plan_auto=plan_auto,
         batch_units=batch_units,
-        classify_choice=previewed_classify_choice,
+        classifier_resolved=separate,
+        classify_choice=run if asks_model and not separate else None,
     )
     check_compatibility(facts)
     if options.retranslate:
@@ -1734,31 +1785,19 @@ def _run_command(argv, markdown_loader_class):
         )
     run = run.bind_run_key(options.key, legacy.env_keys)
     API_KEY = run.key
-    # The classify endpoint (`--classify-model`, else the provider entry's
-    # classify_model, else the run's own), resolved with its key before the
-    # book is opened: an endpoint of another format, or one with no key, is
-    # refused while nothing has been spent. Plan mode is its only user.
-    # `--plan-classify all` and `agent` ask nothing, so nothing is resolved
-    # for them and no key is demanded (row C32 says the flags are ignored
-    # with `all`; agent mode never pre-fills, see NEVER_CLASSIFIES).
-    classify_choice = None
-    if book_type == "epub" and classify_mode not in NEVER_CLASSIFIES:
-        from book_maker.endpoints import resolve_classify_endpoint
-
-        try:
-            classify_choice = resolve_classify_endpoint(
-                options,
-                run,
-                getattr(options, "provider_route", None),
-            )
-        except SystemExit as err:
-            print(f"[bold red]Error: {escape(redact(str(err)))}[/bold red]")
-            sys.exit(1)
-
     # Read before the book is opened: a glossary that will not parse is the
     # operator's typo, and finding it after the first paid request would mean
     # translating with pins they did not get.
-    glossary = read_glossary(options)
+    if book_type == "epub" and options.glossary_path:
+        from book_maker.glossary import Glossary
+
+        try:
+            glossary_bytes = Path(options.glossary_path).read_bytes()
+            glossary = Glossary.parse(glossary_bytes.decode("utf-8"))
+        except (OSError, ValueError) as err:
+            raise SystemExit(f"Could not read {options.glossary_flag}: {err}") from err
+    else:
+        glossary = read_glossary(options)
     if options.glossary_path:
         print(f"[green]Glossary: {len(glossary)} pinned terms loaded[/green]")
 
@@ -1769,6 +1808,8 @@ def _run_command(argv, markdown_loader_class):
             ("--context-compact-at", options.context_compact_at),
             ("--no-context-compact", options.no_context_compact),
         ):
+            if flag == "--context-compact-at" and asks_model and facts.plan_mode:
+                continue
             if value:
                 print(
                     f"[bold yellow]Warning:[/bold yellow] {flag} only applies "
@@ -1811,6 +1852,7 @@ def _run_command(argv, markdown_loader_class):
         )
     if book_type == "pdf":
         loader_kwargs["pdf_layout"] = options.pdf_layout
+        loader_kwargs["language_tag"] = target.tag
     # `--translation-metadata` has no warning of its own here: the two ways it can be
     # asked for and do nothing — a non-epub book, and `--no_disclosure`
     # beside it — are rows C22 and C23 of COMPAT_RULES, said before the
@@ -1821,6 +1863,8 @@ def _run_command(argv, markdown_loader_class):
         loader_kwargs["language_tag"] = target.tag
         loader_kwargs["disclose"] = options.disclosure
         loader_kwargs["translation_metadata"] = options.translation_metadata
+        if options.retranslate:
+            loader_kwargs["retranslate"] = options.retranslate
     elif not options.disclosure:
         print(
             "[bold yellow]Warning:[/bold yellow] --no_disclosure is ignored for "
@@ -1832,7 +1876,7 @@ def _run_command(argv, markdown_loader_class):
     # spends anything and after the table has had its say. A file that could
     # not be read is refused here too, by the sentence written for it.
     if facts.prompt_error is not None:
-        raise facts.prompt_error
+        raise SystemExit(f"--prompt: {redact(facts.prompt_error)}") from None
     prompt_config = facts.prompt_config
     if prompt_config:
         print("prompt config:", prompt_config)
@@ -1840,30 +1884,38 @@ def _run_command(argv, markdown_loader_class):
     if adoption:
         print(adoption)
 
-    e = book_loader(
-        options.book_name,
-        translate_model,
-        API_KEY,
-        options.resume,
-        language=language,
-        model_api_base=model_api_base,
-        is_test=options.test,
-        test_num=options.test_num,
-        prompt_config=prompt_config,
-        single_translate=options.single_translate,
-        context_flag=options.context_flag,
-        context_paragraph_limit=options.context_paragraph_limit,
-        temperature=options.temperature,
-        source_lang=options.source_lang,
-        parallel_workers=options.parallel_workers,
-        **loader_kwargs,
-    )
+    try:
+        e = book_loader(
+            options.book_name,
+            translate_model,
+            API_KEY,
+            options.resume,
+            language=language,
+            model_api_base=model_api_base,
+            is_test=options.test,
+            test_num=options.test_num,
+            prompt_config=prompt_config,
+            single_translate=options.single_translate,
+            context_flag=options.context_flag,
+            context_paragraph_limit=options.context_paragraph_limit,
+            temperature=options.temperature,
+            source_lang=options.source_lang,
+            parallel_workers=options.parallel_workers,
+            **loader_kwargs,
+        )
+    except EpubProgressError as err:
+        raise SystemExit(redact(err)) from None
     if options.glossary_path:
-        # The translation metadata record embeds the operator's file (never a derived
-        # glossary), and the loader only knows about it through this
-        # attribute — without it `--glossary … --translation-metadata` recorded a run
-        # with no glossary at all.
-        e.glossary_path = options.glossary_path
+        # EPUB metadata records only the actual pins, not a later revision
+        # of the operator's file or a glossary ignored by the selected route.
+        if book_type == "epub":
+            e.glossary_bytes = (
+                glossary_bytes
+                if getattr(translate_model, "SUPPORTS_GLOSSARY", False)
+                else None
+            )
+        else:
+            e.glossary_path = options.glossary_path
     if getattr(e, "translate_model", None) is not None:
         if source_language:
             # Reaches the prompt/system message and the schema field
@@ -1910,13 +1962,8 @@ def _run_command(argv, markdown_loader_class):
             f"join; the run continues without them."
         )
     if "extra_body" in extras:
-        # Through redact(): a body field is not where a credential belongs,
-        # but a gateway that wants the key in the body gets it repeated
-        # here, and the echo must not print it either.
-        print(
-            f"[bold blue]--extra_body:[/bold blue] "
-            f"{escape(redact(str(extras['extra_body'])))}"
-        )
+        names = ", ".join(sorted(extras["extra_body"]))
+        print(f"[bold blue]--extra_body:[/bold blue] {escape(redact(names))}")
     if "extra_headers" in extras:
         # Names only. A header is where a credential goes — Authorization,
         # X-API-Key — and echoing the value would put it in every log and CI
@@ -2009,12 +2056,15 @@ def _run_command(argv, markdown_loader_class):
     if options.block_size > 0:
         e.block_size = options.block_size
     # Note: Default block_size is now 1 (delimiter-based translation) for better quality
-    if options.retranslate:
-        e.retranslate = options.retranslate
+    if options.retranslate and book_type == "epub":
+        # Repair is always a tag operation. Do not probe an automatic plan.
+        plan_auto = False
     if book_type == "epub" and options.resume:
         try:
             if e.select_checkpoint_mode(plan_auto and not translate_tags_given):
                 plan_auto = False
+                facts.plan_mode, facts.plan_auto = e.plan_mode, False
+                check_compatibility(facts, rules=(TAG_RESUME,))
         except PlanLedgerError as err:
             print(f"[bold red]{escape(redact(err))}[/bold red]")
             raise SystemExit(1)
@@ -2047,29 +2097,32 @@ def _run_command(argv, markdown_loader_class):
     if options.batch_use_flag:
         e.batch_use_flag = options.batch_use_flag
     if options.batch_api:
-        attach_message_batches(e)
+        attach_message_batches(e, environment_base=run.environment_base)
 
-    # A fixed engine (google, deepl ...) has no model to ask; a run on one
-    # classifies only through a classifier at an address of its own, and
-    # row A10 has stopped the rest.
-    if (
-        classify_choice is not None
-        and hasattr(e, "classify_translator")
-        and (
-            classify_choice.api_format in LLM_FORMATS
-            or classify_choice.api_format == "jev"
-        )
-    ):
-        from book_maker.endpoints import build_classifier
+    if separate and hasattr(e, "classify_translator"):
+        run_translator = e.translate_model
 
-        e.classify_translator = build_classifier(
-            classify_choice, e.translate_model, options, language, prompt_config
-        )
-        if e.classify_translator.separate:
-            print(f"classifier: {escape(e.classify_translator.describe())}")
+        def resolve_classifier():
+            from book_maker.endpoints import build_classifier, resolve_classify_endpoint
 
-    classifier = getattr(e, "classify_translator", None)
-    separate = getattr(classifier, "separate", False)
+            try:
+                choice = resolve_classify_endpoint(
+                    options, run, getattr(options, "provider_route", None)
+                )
+                classifier = build_classifier(
+                    choice, run_translator, options, language, prompt_config
+                )
+            except SystemExit as err:
+                # The automatic plan can fall back on a capability failure,
+                # never on a missing credential or invalid endpoint.
+                raise RequestRefused(str(err)) from None
+            description = escape(classifier.describe())
+            print(f"classifier: {description}")
+            print(f"plan mode: on (classified by {description})")
+            return classifier
+
+        e.classify_translator = PendingClassifier(resolve_classifier)
+
     enter_plan = False
     if plan_auto and book_type == "epub" and not translate_tags_given and separate:
         # A classifier of its own plans the book whatever the run's route can
@@ -2078,6 +2131,9 @@ def _run_command(argv, markdown_loader_class):
         plan_auto = False
         enter_plan = True
     if plan_auto:
+        # An automatic plan may probe the provider before the loader runs.
+        if book_type == "epub" and hasattr(e, "check_live_requests"):
+            e.check_live_requests()
         # the verdict is cached, so the first translation does not pay again
         try:
             mode, reason = resolve_plan_mode(
@@ -2104,24 +2160,11 @@ def _run_command(argv, markdown_loader_class):
             print(f"plan mode: off ({reason})")
     if enter_plan:
         e.enable_automatic_plan()
-    if (
-        separate
-        and book_type == "epub"
-        and getattr(e, "plan_mode", False)
-        and getattr(e, "plan_classify", None) == "model"
-    ):
-        # Model mode with a classifier of its own, whether `auto` chose it
-        # above or a flag asked for it (`--classify-model`, `--plan-classify
-        # model`), says who plans the book (lead 260925, skill field test;
-        # docs/en/features/plan-mode.md promises it). `auto` on a route that
-        # plans by itself has said its own line above, and never has a
-        # separate classifier there.
-        print(f"plan mode: on (classified by {escape(classifier.describe())})")
 
     try:
         with checkpoint_handoffs():
             e.make_bilingual_book()
-    except (PlainCheckpointRefused, PlanLedgerError) as err:
+    except (PlainCheckpointRefused, PlanLedgerError, EpubProgressError) as err:
         # The plan JSON is the one file this workflow asks a person (or an
         # agent) to hand-edit, so its lint errors are the failure a user is
         # most likely to see — print them like every other plan failure,

@@ -167,7 +167,7 @@ def _split(argv):
             continue
         if joined:
             value = inline
-        elif i + 1 < len(argv):
+        elif i + 1 < len(argv) and not argv[i + 1].startswith("-"):
             value = argv[i + 1]
             i += 1
         else:
@@ -175,6 +175,8 @@ def _split(argv):
                 f"{name} needs a value. It is also a flag this fork replaced; "
                 f'see "Migrating from the old flags" in the README.'
             )
+        if not value.strip():
+            _fail(f"{name} needs a value")
         taken[aliases.get(name, name)] = value
         i += 1
     return rest, taken

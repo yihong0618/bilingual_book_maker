@@ -37,13 +37,27 @@ jobs:
       # web UI. A fork without one skips the sync instead of failing.
       - name: Look for the wiki
         id: wiki
+        env:
+          WIKI_ENABLED: ${{ github.event.repository.has_wiki }}
+          PUBLIC: ${{ github.event.repository.visibility == 'public' }}
         run: |
-          if git ls-remote --exit-code -h "${{ github.server_url }}/${{ github.repository }}.wiki.git" >/dev/null 2>&1; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::${{ github.repository }} has no wiki yet; create its first page to publish the docs there."
+          if [[ "$WIKI_ENABLED" != false ]]; then
+            # A missing private repository is indistinguishable from a
+            # denied one. Only accept an explicit public absence or an
+            # empty ref list (ls-remote exit 2); surface all other errors.
+            if message=$(git ls-remote --exit-code --heads "${{ github.server_url }}/${{ github.repository }}.wiki.git" 2>&1); then
+              echo "present=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            else
+              status=$?
+              if [[ "$status" != 2 && !( "$PUBLIC" == true && "$message" == *"remote: Repository not found."* ) ]]; then
+                echo "$message" >&2
+                exit "$status"
+              fi
+            fi
           fi
+          echo "present=false" >> "$GITHUB_OUTPUT"
+          echo "::notice::${{ github.repository }} has no wiki yet; create its first page to publish the docs there."
       - uses: actions/checkout@v6
         if: steps.wiki.outputs.present == 'true'
         with:

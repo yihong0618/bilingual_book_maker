@@ -191,6 +191,19 @@ _THINKING_TYPE_REFUSALS = (
 )
 
 
+def names_refused_thinking(message, control):
+    """Whether `message` is Anthropic's refusal of the value `control` sends."""
+    thinking = control.get("thinking")
+    value = thinking.get("type") if isinstance(thinking, dict) else None
+    if not isinstance(message, str) or not isinstance(value, str):
+        return False
+    value = re.escape(value)
+    return any(
+        re.search(shape.replace("{value}", value), message)
+        for shape in _THINKING_TYPE_REFUSALS
+    )
+
+
 def rejected_thinking_type(error, control):
     """Whether `error` is the anthropic-shape endpoint refusing this `thinking`.
 
@@ -207,18 +220,7 @@ def rejected_thinking_type(error, control):
     detail = _error_detail(error)
     if detail is None:
         return False
-    message = detail.get("message")
-    if not isinstance(message, str):
-        return False
-    thinking = control.get("thinking")
-    value = thinking.get("type") if isinstance(thinking, dict) else None
-    if not isinstance(value, str):
-        return False
-    value = re.escape(value)
-    return any(
-        re.search(shape.replace("{value}", value), message)
-        for shape in _THINKING_TYPE_REFUSALS
-    )
+    return names_refused_thinking(detail.get("message"), control)
 
 
 def _advance_note(rejected, accepted):

@@ -583,3 +583,20 @@ class TestTheGatewayReply:
         assert answer.confidence == {"next_char": 0.76}
         assert (backend.usage.prompt, backend.usage.completion) == (378, 102)
         assert answer.unknown_ids == ()
+
+
+def test_bad_envelope_waits_but_bad_meter_does_not_rebuy():
+    replies = Transport(
+        Response(200, ["broken"]),
+        _ok({"a": _answer("translate", {"translate": 1})}, {"input_tokens": "?"}),
+    )
+    waits = []
+    answer = _backend(replies, waits).ask(_question())
+    assert answer["a"] == "translate" and len(waits) == 1
+
+
+def test_invalid_address_is_not_a_transport_retry():
+    backend = _backend(Transport(_ok({})))
+    backend.base = "gateway.example"
+    with pytest.raises(JevFatal):
+        backend.ask(_question())

@@ -5,6 +5,7 @@ import requests
 from book_maker.utils import TO_LANGUAGE_CODE
 
 from ..request_retry import patient_retry, raise_if_refused
+from ..redaction import redact
 from .base_translator import Base, NO_PROMPT_SECTIONS
 
 # (connect, read), in seconds, for both requests a translation makes.
@@ -69,7 +70,9 @@ class TencentTranSmart(Base):
 
         The shared policy owns every retry, of either request.
         """
-        return self._translate_analyzed(*self.text_analysis(text))
+        return self._checked_translation(
+            text, self._translate_analyzed(*self.text_analysis(text))
+        )
 
     @patient_retry()
     def _translate_analyzed(self, source_language, text_list):
@@ -93,9 +96,9 @@ class TencentTranSmart(Base):
         )
         self._check(response)
         t_text = "".join(response.json().get("auto_translation") or [])
-        if not t_text:
+        if not t_text.strip():
             raise ValueError(
-                f"TranSmart's reply carries no translation: {response.text[:200]}"
+                f"TranSmart's reply carries no translation: {redact(response.text)[:200]}"
             )
         return t_text
 

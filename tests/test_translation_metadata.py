@@ -1020,9 +1020,7 @@ def test_the_flag_records_the_run_in_a_real_translation(tmp_path):
     assert _credit_count(output) == 1
 
 
-def test_the_cli_forwards_the_glossary_into_the_record(tmp_path):
-    """The unit tests hand `glossary_path` to the loader directly; only a
-    real CLI run proves the flag actually reaches it."""
+def test_google_does_not_claim_ignored_glossary(tmp_path):
     terms = tmp_path / "terms.txt"
     terms.write_text("Manor Farm → 庄园农场\n", encoding="utf-8")
     proc, output = _cli(tmp_path, "--translation-metadata", "--glossary", str(terms))
@@ -1031,10 +1029,8 @@ def test_the_cli_forwards_the_glossary_into_the_record(tmp_path):
     with zipfile.ZipFile(output) as z:
         record = json.loads(z.read(f"EPUB/{tmeta.TRANSLATION_METADATA_FILE}"))
         embedded = [n for n in z.namelist() if tmeta.GLOSSARY_STEM in n]
-        assert embedded
-        body = z.read(embedded[0])
-    assert "Manor Farm" in body.decode("utf-8")
-    assert record[tmeta.GLOSSARY_SHA_KEY] == sha256(body).hexdigest()
+        assert not embedded
+        assert tmeta.GLOSSARY_SHA_KEY not in record
 
 
 @pytest.fixture(scope="session")

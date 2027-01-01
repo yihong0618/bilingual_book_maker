@@ -114,7 +114,9 @@ The key is looked up in this order:
 
 1. `--key` (`--api_key` is the same flag). Several comma-separated keys are rotated, to go past per-key rate limits.
 2. `BBM_API_KEY`.
-3. The format's own variable: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `BBM_GOOGLE_GEMINI_KEY`, `BBM_QWEN_API_KEY`, `BBM_GROQ_API_KEY`, `BBM_XAI_API_KEY`.
+3. The variable of the vendor whose own address is called: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `BBM_GOOGLE_GEMINI_KEY`, `BBM_QWEN_API_KEY`, `BBM_GROQ_API_KEY`, `BBM_XAI_API_KEY`. It is never sent to another address: a gateway or Azure needs one of the first two.
+
+With `--provider`, the entry's `env_key` comes before `BBM_API_KEY`. When no key is found, the run stops and names what it would read: `No API key for the openai endpoint. At https://…, pass --key or set BBM_API_KEY, …`.
 
 An endpoint on localhost needs no key. A key on the command line is visible to other users of the machine in the process list; prefer the environment. The tool does not read `.env` files itself. Load one first:
 
@@ -126,7 +128,7 @@ More variables are on [Environment variables](env_settings.md).
 
 ## The provider file and extra models
 
-`--provider NAME` takes the route from a JSON file instead of flags: `bbm_providers.json` in the directory you run from, or `~/.bbm/providers.json`. A name in neither falls back to the shipped `bbm_providers.example.json`, and the run says so.
+`--provider NAME` takes the route from a JSON file instead of flags: `bbm_providers.json` in the directory you run from, or `~/.bbm/providers.json`. A name in neither falls back to `bbm_providers.example.json`, which comes with the PyPI package, the Docker images and the repository, and the run says so.
 
 ```bash
 bbook_maker \
@@ -151,7 +153,7 @@ The fields, the shipped entries, which key is sent where, and Jev and Jev-compat
 | flag | what it does |
 |---|---|
 | `--language` | The target language. A tag (`zh-hant`), a name (`"Traditional Chinese"`), or `TAG:NAME` when the tables miss the language (`--language "zh-hant:Traditional Chinese"`). The tag is stamped on the output; the name is what the model is asked for. Default `zh-hans`. The full list is on [Language tags](languages.md). |
-| `--source_lang` | The source language, stated rather than detected. Named in the prompt on every LLM route. Default: detect. |
+| `--source_lang` | The source language, stated rather than detected. Named in the prompt on every LLM route, and sent as a field on `qwen`, `deepl`, `deeplfree` and `customapi`. Default: detect. |
 
 ## The prompt
 
@@ -177,7 +179,7 @@ bbook_maker \
 | flag | what it does |
 |---|---|
 | `--test` | Translate only the first paragraphs, to check the setup. |
-| `--test_num N` | How many (default 10). |
+| `--test_num N` | How many (default 10): paragraphs in an EPUB or Markdown book, lines in a TXT file or on the PDF text route, subtitles in an SRT file. |
 | `--resume` | Continue an interrupted run from its checkpoint. An EPUB checkpoint records the language, prompt and model; a mismatch stops the resume. |
 
 Always run `--test` once on a new endpoint. It costs almost nothing and shows you the output format and the route the run chose.
@@ -191,6 +193,8 @@ Many people run this tool against providers that are slow or rate-limited, where
   `retrying after RateLimitError (…) — attempt 4, waiting 8s`
 - An error that will not clear by waiting stops the run at once: a rejected key, a permission error, a request the endpoint refuses, a model that does not exist. It stops every route, the anthropic format and its `--batch-api` batches included, and the run prints it once, without a traceback: `The endpoint refused the request: …`.
 - On the anthropic format, a reply cut at its token cap is not used. A single paragraph is asked again with a larger cap, one line each time (`the reply was cut at … tokens, after … output tokens; asking again with a reply cap of ….`). A `max_tokens` you set in `--extra_body` is sent as written and is the cap.
+- An answer that looks wrong is kept, and the run names the passage so that you can read it: `Check possible refusal for “…”` or `Check unusually long reply for “…”`. A refusal that an OpenAI-shaped service marks as one, or its content filter, stops the run.
+- A key never follows a redirect to another host. The run stops with `The service tried to send a request to a different origin. Set the final service address directly.` Put the final address in `--api_base`.
 - Ctrl+C always stops the run, even during a long wait. The progress is saved; rerun with `--resume`.
 
 If you see the same retry line for a long time, the provider is down or rate-limiting you. The run will continue by itself when it comes back.

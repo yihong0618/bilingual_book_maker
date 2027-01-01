@@ -444,6 +444,7 @@ def test_the_structure_model_runs_on_the_translation_s_endpoint_and_key(
     seen = {}
 
     def prepare_stage(bundle, source, **kwargs):
+        kwargs["structure"].bind()
         seen.update(kwargs)
         raise PipelineError("stop here", stage="extract")
 
@@ -538,6 +539,8 @@ def test_a_stop_row_refuses_before_the_extraction(fake_pdf, monkeypatch):
 
 def test_the_image_usage_is_its_own_line(fake_pdf, monkeypatch, capsys):
     from book_maker.pipeline.messages import IMAGE_MODEL_USAGE
+
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     from book_maker.translator.base_translator import UsageMeter
 
     meter = UsageMeter()
@@ -554,6 +557,7 @@ def test_the_image_usage_is_its_own_line(fake_pdf, monkeypatch, capsys):
     monkeypatch.setattr(to_epub, "find_pandoc", lambda explicit=None: "pandoc")
 
     def prepare_stage(bundle, source, **kwargs):
+        kwargs["structure"].bind()
         bundle.create()
         meter.note(prompt=3000, completion=40)
 
@@ -604,6 +608,7 @@ def test_no_thinking_reaches_the_structure_translator(fake_pdf, monkeypatch, fla
     monkeypatch.setattr(to_epub, "find_pandoc", lambda explicit=None: "pandoc")
 
     def prepare_stage(bundle, source, **kwargs):
+        kwargs["structure"].bind()
         raise PipelineError("stop here", stage="extract")
 
     translation = [
@@ -710,7 +715,7 @@ def test_the_harness_hands_the_structure_request_to_the_stage(
     monkeypatch.setattr(
         docling_parser,
         "image_request",
-        lambda image, translation: made.append(image.img_model) or "request",
+        lambda image, translation, **kwargs: made.append(image.img_model) or "request",
     )
     base = ["--pandoc", pandoc, "extract", str(fake_pdf), "--output", str(tmp_path)]
     assert harness.main(base) == 1
@@ -730,7 +735,7 @@ def test_the_harness_resolves_no_image_model_for_datalab(fake_pdf, monkeypatch):
     monkeypatch.setattr(
         docling_parser,
         "image_request",
-        lambda image, translation: made.append(image) or "request",
+        lambda image, translation, **kwargs: made.append(image) or "request",
     )
     trailing = [*TRANSLATION, "--provider", "openai"]
 

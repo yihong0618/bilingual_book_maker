@@ -189,12 +189,14 @@ def deobfuscate_fonts(book, epub_path):
     # ebooklib item's file_name is relative to the OPF. Both spellings are
     # accepted: producers have written each.
     items = {}
+    aliases = {}
     for item in book.get_items():
         name = getattr(item, "file_name", None)
         if not name:
             continue
         items.setdefault(posixpath.normpath(posixpath.join(opf_dir, name)), item)
-        items.setdefault(posixpath.normpath(name), item)
+        alias = posixpath.normpath(name)
+        aliases[alias] = None if alias in aliases else item
 
     restored, unresolved = [], []
     for algorithm, uri in declarations:
@@ -207,7 +209,8 @@ def deobfuscate_fonts(book, epub_path):
             unresolved.append(uri)
             continue
 
-        item = items.get(posixpath.normpath(uri))
+        path = posixpath.normpath(uri)
+        item = items.get(path, aliases.get(path))
         if key is None or item is None or not getattr(item, "content", None):
             unresolved.append(uri)
             continue

@@ -105,9 +105,6 @@ def test_every_path_sends_the_live_runs_requests_in_one_batch(tmp_path, mode):
     live_dir, batch_dir = tmp_path / "live", tmp_path / "batch"
     live_dir.mkdir()
     batch_dir.mkdir()
-    # Both sources before any loader exists: the loader patches ebooklib's
-    # writer for the whole process, so a book written after it is not the
-    # same bytes as one written before.
     write_epub(live_dir / "book.epub")
     write_epub(batch_dir / "book.epub")
 
@@ -351,3 +348,72 @@ def test_a_plan_the_walk_gave_up_is_given_up_by_the_real_pass_too(
     assert fake.live == []
     assert batched_keys(fake) == list(dict.fromkeys(live_keys(live)))
     assert book_text(bilingual(batch_dir)) == book_text(bilingual(live_dir))
+
+
+def test_legacy_environment_gateway_recovers_paid_batch(tmp_path, monkeypatch):
+    import json
+    from book_maker.cli import main
+
+    book = write_epub(tmp_path / "book.epub")
+    args = [
+        "--book_name",
+        str(book),
+        "--api_format",
+        "anthropic",
+        "--key",
+        "sk-test",
+        "--model",
+        "claude-sonnet-5-5",
+        "--plan-classify",
+        "none",
+        "--batch-api",
+    ]
+    fake = FakeAnthropic()
+    fake.processing_polls = 0
+    gateway = "https://gateway.invalid"
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", gateway)
+    with patch(
+        "book_maker.translator.claude_translator.Anthropic", return_value=fake
+    ) as sdk:
+        with patch.object(
+            fake.messages.batches, "retrieve", side_effect=KeyboardInterrupt
+        ):
+            with pytest.raises(KeyboardInterrupt):
+                main(args)
+        path = tmp_path / ".book.temp.claude-batch.json"
+        receipt = json.loads(path.read_bytes())
+        # 1.3.4 used the SDK gateway but recorded the default address.
+        receipt["endpoint"] = "https://api.anthropic.com"
+        receipt.pop("endpoint_digest", None)
+        path.write_text(json.dumps(receipt))
+        with pytest.raises(SystemExit):
+            main([*args, "--api_base", gateway])
+        assert not fake.retrieved
+
+        main(args)
+        assert sdk.call_args.kwargs["base_url"] == gateway
+        assert len(fake.created) == fake.retrieved == 1 and not fake.live
+        assert "ZH<Chapter 2 paragraph 1 says something.>" in " ".join(
+            book_text(bilingual(tmp_path))
+        )
+        assert json.loads(path.read_bytes())["endpoint"] == gateway
+
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://another.invalid")
+        with pytest.raises(SystemExit):
+            main(args)
+        assert len(fake.created) == fake.retrieved == 1 and not fake.live
+
+
+def test_live_epub_does_not_rebuy_an_accepted_batch(tmp_path):
+    book = write_epub(tmp_path / "book.epub")
+    fake = FakeAnthropic()
+    loader = make_loader(book, fake)
+    queue = loader.translate_model.batch_queue
+    with patch.object(queue, "_wait", side_effect=KeyboardInterrupt):
+        with pytest.raises((KeyboardInterrupt, SystemExit)):
+            loader.make_bilingual_book()
+    assert len(fake.created) == 1
+    receipt = queue.state_path.read_bytes()
+    with pytest.raises(SystemExit, match="--batch-api"):
+        make_loader(book, fake, batch=False).make_bilingual_book()
+    assert not fake.live and queue.state_path.read_bytes() == receipt

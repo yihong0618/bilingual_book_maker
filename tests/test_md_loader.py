@@ -215,9 +215,9 @@ def test_markdown_loader_writes_source_translation_pairs(tmp_path):
 
     content = (tmp_path / "book_bilingual.md").read_text(encoding="utf-8")
     assert content.count("<T>") == 3
-    assert "First paragraph.\n<T>First paragraph.</T>" in content
-    assert "Second paragraph.\n<T>Second paragraph.</T>" in content
-    assert "Third paragraph.\n<T>Third paragraph.</T>" in content
+    assert "First paragraph.\n\n<T>First paragraph.</T>" in content
+    assert "Second paragraph.\n\n<T>Second paragraph.</T>" in content
+    assert "Third paragraph.\n\n<T>Third paragraph.</T>" in content
 
 
 def test_markdown_resume_uses_saved_batches_without_duplication(tmp_path):
@@ -262,17 +262,17 @@ def test_markdown_resume_state_preserves_multiline_translations(tmp_path):
     book = tmp_path / "book.md"
     book.write_text("One.\n\nTwo.\n")
 
-    # The base format was a contiguous JSON list, also permitting a
-    # multi-paragraph translation stored as a single string.
-    checkpoint = tmp_path / ".book.temp.bin"
     first = "<T>One.\nsecond translated line</T>"
-    checkpoint.write_text(json.dumps([first]), encoding="utf-8")
-    loader = make_loader(book, MultilineModel, resume=True)
+    loader = make_loader(book, MultilineModel)
     loader.batch_size = 1
     with pytest.raises(SystemExit) as exc:
-        loader.translate_model.translate = lambda text: (_ for _ in ()).throw(
-            KeyboardInterrupt
-        )
+
+        def interrupt(text):
+            if text == "One.":
+                return first
+            raise KeyboardInterrupt
+
+        loader.translate_model.translate = interrupt
         loader.make_bilingual_book()
     assert exc.value.code == 130
 
@@ -395,9 +395,9 @@ def test_markdown_uses_translate_list_and_interleaves_per_block(tmp_path):
     assert model.list_calls == [["# Heading", "First paragraph.", "Second paragraph."]]
 
     content = (tmp_path / "book_bilingual.md").read_text(encoding="utf-8")
-    assert "# Heading\n<T># Heading</T>" in content
-    assert "First paragraph.\n<T>First paragraph.</T>" in content
-    assert "Second paragraph.\n<T>Second paragraph.</T>" in content
+    assert "# Heading\n\n<T># Heading</T>" in content
+    assert "First paragraph.\n\n<T>First paragraph.</T>" in content
+    assert "Second paragraph.\n\n<T>Second paragraph.</T>" in content
 
 
 def test_markdown_chunking_keeps_heading_with_body_and_honors_char_budget(tmp_path):
@@ -720,7 +720,7 @@ def test_parallel_checkpoint_keeps_batches_behind_a_pending_first_batch(
 
     content = (tmp_path / "book_bilingual.md").read_text(encoding="utf-8")
     assert resume_loader.translate_model.list_calls == [["One."]]
-    assert content.splitlines() == [
+    assert content.split("\n\n") == [
         "One.",
         "<T>One.</T>",
         "Two.",
@@ -792,7 +792,7 @@ def test_session_resume_fills_the_holes_a_parallel_run_left(tmp_path, session):
 
     assert loader.translate_model.list_calls == [["One."], ["Three."]]
     content = (tmp_path / "book_bilingual.md").read_text(encoding="utf-8")
-    assert content.splitlines() == [
+    assert content.split("\n\n") == [
         "One.",
         "<T>One.</T>",
         "Two.",

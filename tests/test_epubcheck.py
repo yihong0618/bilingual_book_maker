@@ -37,15 +37,6 @@ REPO = Path(__file__).resolve().parent.parent
 # rise.
 ANIMAL_FARM_ERRORS = 6
 
-# Captured at import, before any loader has run. `EPUBBookLoader.__init__`
-# installs a replacement `_load_spine` on the ebooklib *class* when a book
-# trips issue #71, and never puts it back — and ebooklib's own version is
-# what parses the NCX into `book.toc`. So in a process where any book has
-# tripped that path, every EPUB 2 book read afterwards arrives with an empty
-# table of contents, and writes an empty <navMap> (RSC-005). That is a
-# pre-existing landmine, not this branch's; this test refuses to inherit it.
-PRISTINE_LOAD_SPINE = epub.EpubReader._load_spine
-
 EPUBCHECK_HOME = "https://github.com/w3c/epubcheck/releases"
 
 
@@ -441,13 +432,7 @@ def test_every_output_carries_the_credit_line(request, fixture):
     assert occurrences == 1
 
 
-@pytest.fixture
-def pristine_reader(monkeypatch):
-    """Read books with ebooklib's own spine loader, whatever ran before."""
-    monkeypatch.setattr(epub.EpubReader, "_load_spine", PRISTINE_LOAD_SPINE)
-
-
-def test_a_real_calibre_book_does_not_get_worse(epubcheck, pristine_reader, tmp_path):
+def test_a_real_calibre_book_does_not_get_worse(epubcheck, tmp_path):
     """animal_farm.epub is calibre output: an EPUB 2 package full of records
     of the file calibre built. Translating it must not add findings of our
     own on top of the ones its own shape already causes.

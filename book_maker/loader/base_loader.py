@@ -2,6 +2,8 @@ import json
 import os
 from abc import ABC, abstractmethod
 
+from book_maker.files import replacement_for
+
 
 class BaseBookLoader(ABC):
     # Raised to True on the instance by `announce_saved_book`. A class
@@ -23,6 +25,10 @@ class BaseBookLoader(ABC):
                 f.write(self.SAVE_FILE_SEPARATOR.join(content))
         except Exception as e:
             raise Exception("can not save file") from e
+
+    def _publish_text(self, path):
+        with replacement_for(path) as candidate:
+            self.save_file(candidate, self.bilingual_result)
 
     def announce_saved_book(self, path):
         """The last line of a finished run: the file it produced, in full.

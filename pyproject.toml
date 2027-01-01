@@ -85,6 +85,9 @@ plugins = ["pdm-autoexport"]
 [build-system]
 requires = ["pdm-backend>=2.0.0"]
 build-backend = "pdm.backend"
+[tool.pdm.build]
+includes = ["book_maker", "bbm_providers.example.json"]
+
 [tool.pdm.version]
 source = "scm"
 

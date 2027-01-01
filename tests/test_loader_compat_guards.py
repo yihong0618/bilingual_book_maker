@@ -541,7 +541,7 @@ class TestTestSliceRequestCount:
         loader._report_test_slice_requests(self._plans([0] * 8), 8)
 
         out = " ".join(capsys.readouterr().out.split())
-        assert "8 unit(s) in 1 request(s)" in out
+        assert "8 unit(s) in 1 planned group(s)" in out
         assert "--test_num counts units, not requests" in out
 
     def test_an_ungrouped_slice_says_nothing(self, tmp_path, capsys):
