@@ -67,6 +67,8 @@ entry's `OPENAI_API_KEY` stays with OpenAI. The file holds the address and the v
 See [Endpoints, models and languages](./model_lang.md#named-endpoints-provider).
 `--model orcarouter` reads `BBM_ORCAROUTER_API_KEY` the same way.
 
+Set `"env_key_only": true` to skip fallback variables for the entry's main endpoint. Xindu's HTTPS endpoint reads only `XINDU_API_KEY`, even with a manually supplied `--api_base https://xindu.xyz/v1`. Changing the destination never carries that variable to another service. An explicit `--key` still wins.
+
 ## Classifier variables
 
 A [Jev-compatible classifier](providers.md#jev-and-jev-compatible-classifiers) reads its key only for its own host:

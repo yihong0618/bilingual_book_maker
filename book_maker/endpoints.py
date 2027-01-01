@@ -163,6 +163,7 @@ class EndpointChoice:
     paired_keys: tuple = ()
     implicit_gateway: bool = False
     environment_base: bool = False
+    env_key_only: bool = False
 
     @property
     def named_route(self):
@@ -176,7 +177,11 @@ class EndpointChoice:
         # All old aliases already have their vendor variable in FORMAT_ENV_KEYS.
         # Do not promote it ahead of BBM_API_KEY or bypass address checks.
         key = resolve_api_key(
-            self.api_format, explicit, self.api_base, self.paired_keys
+            self.api_format,
+            explicit,
+            self.api_base,
+            self.paired_keys,
+            env_key_only=self.env_key_only,
         )
         return replace(self, key=key)
 
@@ -190,8 +195,13 @@ class EndpointChoice:
                 "" if self.implicit_gateway or self.environment_base else self.api_base
             )
         if self.api_format in FORMAT_ENV_KEYS and not explicit_key:
+            restricted = _exclusive_keys(
+                self.api_format, self.api_base, self.paired_keys, self.env_key_only
+            )
             endpoint["key_variables"] = list(
                 self.provider_keys + _format_env_keys(self.api_format)
+                if restricted is None
+                else restricted
             )
         return endpoint
 
@@ -443,9 +453,37 @@ def _sdk_address(api_format, *, announce=False):
     return base
 
 
+# These translators send to fixed recipients, even if a base URL was supplied.
+_FIXED_KEY_ENDPOINTS = {
+    "caiyun": "https://api.interpreter.caiyunai.com/v1/translator",
+    "deepl": "https://dpl-translator.p.rapidapi.com/translate",
+}
+
+
+def _exclusive_keys(api_format, api_base, paired_keys, env_key_only):
+    """Return the permitted variables, or None for the legacy key order."""
+    if api_format in _FIXED_KEY_ENDPOINTS:
+        return _format_env_keys(api_format)
+    # A pasted gateway URL, like a named entry, must not consume the global key.
+    if api_base and api_format in LLM_FORMATS and api_format != "codex":
+        address = urlparse(api_base)
+        if (address.hostname or "").rstrip(".") == "xindu.xyz":
+            if address.scheme == "https" and address.netloc.lower() in (
+                "xindu.xyz",
+                "xindu.xyz:443",
+            ):
+                return ("XINDU_API_KEY",)
+            return ()
+    if env_key_only:
+        return tuple(paired_keys)
+    return None
+
+
 def _sdk_key_allowed(name, api_format, api_base):
     # A vendor fallback (including a shipped provider's env_key) must not
     # repurpose the credential of a gateway selected in the environment.
+    if name == "XINDU_API_KEY":
+        return _exclusive_keys(api_format, api_base, (), False) == (name,)
     for vendor, (variable, key) in _SDK_PAIRS.items():
         if name == key and env.get(variable):
             paired = _sdk_address(vendor)
@@ -483,38 +521,39 @@ def _vendor_keys(api_format, api_base):
 
 
 def resolve_api_key(
-    api_format, explicit_key, api_base, extra_env_keys=(), *, flag="--key"
+    api_format,
+    explicit_key,
+    api_base,
+    extra_env_keys=(),
+    *,
+    flag="--key",
+    env_key_only=False,
 ):
     """Only entry variables already paired with this address may be supplied as extras."""
     if explicit_key:
         return explicit_key
     if api_format not in FORMAT_ENV_KEYS:
         return ""
-    names = tuple(extra_env_keys)
-    if flag == "--key":
-        names += ("BBM_API_KEY",)
+    names = _exclusive_keys(api_format, api_base, extra_env_keys, env_key_only)
+    if names is None:
+        names = tuple(extra_env_keys)
+        if flag == "--key":
+            names += ("BBM_API_KEY",)
+        names += _vendor_keys(api_format, api_base)
     names = tuple(
         name
-        for name in dict.fromkeys(names + _vendor_keys(api_format, api_base))
+        for name in dict.fromkeys(names)
         if _sdk_key_allowed(name, api_format, api_base)
     )
     for name in names:
         if env.get(name, "").strip():
             return env[name]
-    if is_local_endpoint(api_base):
+    recipient = _FIXED_KEY_ENDPOINTS.get(api_format, api_base)
+    if is_local_endpoint(recipient):
         return "local"
     if api_format in FORMATS_REQUIRING_KEY:
-        # These two clients hard-code their recipients. Show them in a
-        # refusal, never use them as fallback keys for a different wire.
-        fixed = {
-            "caiyun": "https://api.interpreter.caiyunai.com/v1/translator",
-            "deepl": "https://dpl-translator.p.rapidapi.com/translate",
-        }
         address = public_address(
-            _entry_address(
-                api_base or _VENDOR_BASES.get(api_format) or fixed.get(api_format),
-                api_format,
-            )
+            _entry_address(recipient or _VENDOR_BASES.get(api_format), api_format)
         )
         hint = f" or set {', '.join(names)}" if names else ""
         raise SystemExit(
@@ -702,6 +741,7 @@ def _run_endpoint(options, models, api_format, provider_keys):
         models=tuple(models),
         provider_keys=provider_keys,
         paired_keys=paired_keys,
+        env_key_only=bool(paired_keys and provider and provider.env_key_only),
     )
 
 

@@ -64,7 +64,14 @@ API_STYLES = {
 CLASSIFIER_STYLES = {"jev": "jev"}
 
 REQUIRED_FIELDS = {"api_style"}
-OPTIONAL_FIELDS = {"base_url", "default_models", "env_key", "prices", "currency"}
+OPTIONAL_FIELDS = {
+    "base_url",
+    "default_models",
+    "env_key",
+    "env_key_only",
+    "prices",
+    "currency",
+}
 # The two extra endpoints an entry may carry beside its own (packet F,
 # 260923): the vision model for the steps that look at a page image, and the
 # model for every classification step. Each is a model id, an optional
@@ -105,6 +112,7 @@ class ProviderRoute:
     classify_model: str = ""
     classify_base_url: str = ""
     classify_env_key: str = ""
+    env_key_only: bool = False
 
 
 def _load_json_file(path):
@@ -201,6 +209,10 @@ def validate_provider(name, provider):
 
     _validate_prices(name, provider)
     _validate_endpoint_fields(name, provider)
+    if not isinstance(provider.get("env_key_only", False), bool):
+        raise ValueError(f"provider {name!r}: env_key_only must be a boolean")
+    if provider.get("env_key_only") and "env_key" not in provider:
+        raise ValueError(f"provider {name!r}: env_key_only requires env_key")
 
     models = provider.get("default_models")
     if models is None:
@@ -218,7 +230,7 @@ def validate_provider(name, provider):
 
 
 def _validate_endpoint_fields(name, provider):
-    """`img_*` / `classify_*`: each a non-blank string when present.
+    """Endpoint addresses, model names and key variables must be non-blank strings.
 
     A blank model would read as "not set" and quietly fall through to the
     next source in the chain, which is not what an entry that names the field
@@ -337,9 +349,10 @@ def resolve_provider(name):
         )
     return ProviderRoute(
         api_format=API_STYLES[provider["api_style"]],
-        api_base=provider.get("base_url") or "",
+        api_base=provider.get("base_url", "").strip(),
         models=list(provider.get("default_models") or []),
-        env_key=provider.get("env_key") or "",
+        env_key=provider.get("env_key", "").strip(),
+        env_key_only=provider.get("env_key_only", False),
         prices=provider.get("prices") or None,
         currency=(provider.get("currency") or "USD").strip(),
         **{field: provider.get(field, "").strip() for field in ENDPOINT_FIELDS},

@@ -37,6 +37,17 @@ bbook_maker \
 
 Flags you pass yourself win over the entry.
 
+### Xindu
+
+[Get an API key](https://xindu.xyz) and set `XINDU_API_KEY`. The shipped entry
+uses `https://xindu.xyz/v1` and defaults to `gpt-6.3-astra`. It reads only
+its own key variable. Use `--model` to choose another model available to your
+key, such as `claude-opus-5-6` or `gemini-4-argon`.
+
+```bash
+bbook_maker --book_name my_book.epub --provider xindu --use_context session
+```
+
 ### Fields
 
 | field | required | meaning |
@@ -45,6 +56,7 @@ Flags you pass yourself win over the entry.
 | `base_url` | no | the address; defaults to the style's own |
 | `default_models` | no | models to use; required if you do not pass `--model` |
 | `env_key` | no | the environment variable holding the key; required if you do not pass `--key` |
+| `env_key_only` | no | set to `true` to read only the named `env_key` for the main endpoint. Explicit `--key` still wins. Defaults to `false` |
 | `prices` | no | per million tokens, per model: `{"<model>": {"input": …, "output": …, "cached_input": …}}`. With a price for every model in the run, the progress bar shows money spent (`spent=$0.012`) instead of token counts |
 | `currency` | no | default `USD`; `EUR`, `GBP`, `CNY`, `JPY` print with their symbol |
 | `img_model` | no | the vision model for page-image steps. Stands in for `--img-model` |

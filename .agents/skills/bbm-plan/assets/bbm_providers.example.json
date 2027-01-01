@@ -57,6 +57,13 @@
       "default_models": ["orcarouter/auto"],
       "env_key": "BBM_ORCAROUTER_API_KEY"
     },
+    "xindu": {
+      "api_style": "openai",
+      "base_url": "https://xindu.xyz/v1",
+      "default_models": ["gpt-6.3-astra"],
+      "env_key": "XINDU_API_KEY",
+      "env_key_only": true
+    },
     "siliconflow": {
       "api_style": "openai",
       "base_url": "https://api.siliconflow.cn/v1",

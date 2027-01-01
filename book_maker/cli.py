@@ -759,7 +759,8 @@ def build_parser():
         "~/.bbm/providers.json, or, for a name in neither, from the example "
         "file shipped with the tool: its base_url, api_style, default_models "
         "and env_key stand in for --api_base, --api_format, --model and the "
-        "key. Anything you pass explicitly wins",
+        "key. Set env_key_only to use just that variable for the main "
+        "endpoint. Anything you pass explicitly wins",
     )
     parser.add_argument(
         "--exclude_filelist",

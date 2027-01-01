@@ -37,6 +37,17 @@ bbook_maker \
 
 你自己传入的参数优先于条目。
 
+### Xindu
+
+[获取 API Key](https://xindu.xyz) 后设置 `XINDU_API_KEY`。内置条目使用
+`https://xindu.xyz/v1` 和默认模型 `gpt-6.3-astra`，只读取自己的密钥变量。
+可用 `--model` 指定该密钥有权使用的其他模型，例如 `claude-opus-5-6` 或
+`gemini-4-argon`。
+
+```bash
+bbook_maker --book_name my_book.epub --provider xindu --use_context session
+```
+
 ### 字段
 
 | 字段 | 必填 | 含义 |
@@ -45,6 +56,7 @@ bbook_maker \
 | `base_url` | 否 | 地址；默认是该格式自己的地址 |
 | `default_models` | 否 | 要用的模型；不传 `--model` 时必填 |
 | `env_key` | 否 | 存放 key 的环境变量；不传 `--key` 时必填 |
+| `env_key_only` | 否 | 设为 `true` 时，主端点只读取 `env_key` 指定的变量，仍可用 `--key` 覆盖。默认值为 `false` |
 | `prices` | 否 | 每百万 token 的价格，按模型分列：`{"<model>": {"input": …, "output": …, "cached_input": …}}`。本次运行的每个模型都有价格时，进度条显示已花的钱（`spent=$0.012`），而不是 token 数 |
 | `currency` | 否 | 默认 `USD`；`EUR`、`GBP`、`CNY`、`JPY` 会带各自的符号打印 |
 | `img_model` | 否 | 页面图像步骤所用的视觉模型。相当于 `--img-model` |

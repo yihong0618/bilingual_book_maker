@@ -45,6 +45,8 @@ export BBM_API_KEY=${your_api_key}
 
 `--provider NAME` 从工作目录下的 `bbm_providers.json` 读取端点，没有则读 `~/.bbm/providers.json`，再没有则用工具随附的条目。条目里有 `env_key` 时，会先查它指定的变量，再查 `BBM_API_KEY` 和上面的变量——它指明的是正在调用的端点，所以它自己的 key 才是对的。如果 `--api_base` 或 `--api_format` 把请求移到另一个端点，就不会在那里读取条目的变量：随附 `openai` 条目的 `OPENAI_API_KEY` 只属于 OpenAI。文件里只有地址和变量名，从不存放密钥。见[端点、模型与语言](./model_lang.md#命名端点-provider)。`--model orcarouter` 以同样方式读取 `BBM_ORCAROUTER_API_KEY`。
 
+设置 `"env_key_only": true` 后，主端点只查条目的 `env_key`，不再尝试通用密钥。Xindu 的 HTTPS 端点只读取 `XINDU_API_KEY`，即使直接传入 `--api_base https://xindu.xyz/v1` 也一样。切换到其他地址时不会自动使用这把密钥。显式传入的 `--key` 始终优先。
+
 ## 分类器变量
 
 [Jev 兼容分类器](providers.md#jev-与-jev-兼容分类器)只为它自己的主机读取 key：
