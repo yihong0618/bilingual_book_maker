@@ -247,6 +247,12 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
         "default_models": ["Qwen/Qwen2.5-72B-Instruct"],
         "env_key": "BBM_SILICONFLOW_API_KEY"
       },
+      "martllm": {
+        "api_style": "openai",
+        "base_url": "https://api.martllm.com/v1",
+        "default_models": ["deepseek/deepseek-v3.2"],
+        "env_key": "BBM_MARTLLM_API_KEY"
+      },
       "openai": {
         "api_style": "openai",
         "base_url": "https://api.openai.com/v1",
